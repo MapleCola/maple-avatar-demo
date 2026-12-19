@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Avatar.ico</ApplicationIcon>
+    <AssemblyName>MapleAvatar</AssemblyName>
+    <RootNamespace>Avatar</RootNamespace>
+    <Product>아바타 동작 보기와 산책</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Tests/**/*.cs" />
+    <InternalsVisibleTo Include="WindowsTests" />
+  </ItemGroup>
+</Project>

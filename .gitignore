@@ -8,6 +8,7 @@ DerivedData/
 *.tmp
 *.zip
 !AvatarDemos-1.0-arm64.zip
+!/MapleAvatar-1.0-win-x64.zip
 .env
 .env.*
 *.pem
