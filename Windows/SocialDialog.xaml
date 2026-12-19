@@ -1,0 +1,121 @@
+<Window x:Class="Avatar.SocialDialog" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="산책 설정" Width="572" SizeToContent="Height"
+ ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+ Background="White" Foreground="#193944" FontFamily="Segoe UI, Malgun Gothic" FontSize="14"
+ UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="ComboBox">
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Padding" Value="10,7"/>
+   <Setter Property="FontSize" Value="14"/>
+   <Setter Property="MinHeight" Value="35"/>
+  </Style>
+  <Style TargetType="Button">
+   <Setter Property="Padding" Value="23,8"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Foreground" Value="#193944"/>
+   <Setter Property="Background" Value="#EFF5F4"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border Name="Shape" CornerRadius="8" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shape" Property="Opacity" Value=".82"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shape" Property="Opacity" Value=".68"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+ </Window.Resources>
+ <DockPanel LastChildFill="True">
+  <StackPanel DockPanel.Dock="Top" Margin="22,14,22,0">
+   <TextBlock Text="산책 설정" FontSize="22" FontWeight="Bold"/>
+   <TextBlock Text="걷기와 점프·등반의 빈도를 따로 정하세요. 자동은 성격과 주변 창에 맞춥니다." TextWrapping="Wrap" Foreground="#526972" Margin="0,5,0,10"/>
+  </StackPanel>
+  <StackPanel DockPanel.Dock="Bottom" Margin="22,6,22,14">
+   <TextBlock x:Name="Warning" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,5" Foreground="#992C22"
+    Text="설정을 저장할 수 없어 이번 실행에만 적용했습니다."/>
+   <DockPanel>
+    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+     <Button Content="취소" IsCancel="True" Margin="0,0,8,0"/>
+     <Button x:Name="ApplyButton" Background="#006F62" Foreground="White" Content="저장" Click="Apply" IsDefault="True"/>
+    </StackPanel>
+    <TextBlock Text="캐릭터 이름과 API 키는 이 설정에 저장하지 않습니다." TextWrapping="Wrap" Margin="0,0,10,0"
+     Foreground="#526972" VerticalAlignment="Center" FontSize="12"/>
+   </DockPanel>
+  </StackPanel>
+  <ScrollViewer x:Name="Choices" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="22,0,22,6">
+   <UniformGrid x:Name="Tiles" Rows="1" Columns="2">
+    <Border Background="#E8F7F1" CornerRadius="10" Padding="12" Margin="0,0,5,0">
+     <StackPanel>
+      <TextBlock Text="첫 번째 캐릭터의 성격" Foreground="#046455" FontSize="12" FontWeight="SemiBold"/>
+      <TextBlock x:Name="FirstName" TextTrimming="CharacterEllipsis" FontSize="16" FontWeight="Bold" Margin="0,4,0,10"/>
+      <ComboBox x:Name="First"/>
+      <Grid Margin="0,10,0,1">
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/>
+       </Grid.ColumnDefinitions>
+       <StackPanel>
+        <TextBlock Text="걷기" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <ComboBox x:Name="FirstWalk" ToolTip="얼마나 오래 걷고 쉬는지 정합니다. 이동 속도는 그대로입니다."/>
+       </StackPanel>
+       <StackPanel Grid.Column="2">
+        <TextBlock Text="점프·등반" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <ComboBox x:Name="FirstJump" ToolTip="창으로 뛰거나 오르는 빈도와 바닥에서 가볍게 뛰는 빈도를 정합니다."/>
+       </StackPanel>
+      </Grid>
+      <TextBlock Text="이동 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="FirstSpeed"/>
+      <TextBlock Text="캐릭터 크기" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="FirstSize" MaxDropDownHeight="248"/>
+      <TextBlock Text="걷기 프레임 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="FirstFps" MaxDropDownHeight="248" ToolTip="원본 걷기 네 장을 재생하는 속도입니다. 이동 거리는 그대로입니다."/>
+      <CheckBox x:Name="FirstHigh" Content="높은 창으로 점프" Margin="0,10,0,2" VerticalContentAlignment="Center"
+       ToolTip="점프 높이 한도를 높입니다. 점프·등반을 켰을 때 적용됩니다."/>
+     </StackPanel>
+    </Border>
+    <Border x:Name="SecondTile" Background="#F1EDFB" CornerRadius="10" Padding="12" Margin="5,0,0,0">
+     <StackPanel>
+      <TextBlock Text="두 번째 캐릭터의 성격" Foreground="#664B97" FontSize="12" FontWeight="SemiBold"/>
+      <TextBlock x:Name="SecondName" TextTrimming="CharacterEllipsis" FontSize="16" FontWeight="Bold" Margin="0,4,0,10"/>
+      <ComboBox x:Name="Second"/>
+      <Grid Margin="0,10,0,1">
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/>
+       </Grid.ColumnDefinitions>
+       <StackPanel>
+        <TextBlock Text="걷기" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <ComboBox x:Name="SecondWalk" ToolTip="얼마나 오래 걷고 쉬는지 정합니다. 이동 속도는 그대로입니다."/>
+       </StackPanel>
+       <StackPanel Grid.Column="2">
+        <TextBlock Text="점프·등반" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <ComboBox x:Name="SecondJump" ToolTip="창으로 뛰거나 오르는 빈도와 바닥에서 가볍게 뛰는 빈도를 정합니다."/>
+       </StackPanel>
+      </Grid>
+      <TextBlock Text="이동 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="SecondSpeed"/>
+      <TextBlock Text="캐릭터 크기" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="SecondSize" MaxDropDownHeight="248"/>
+      <TextBlock Text="걷기 프레임 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="SecondFps" MaxDropDownHeight="248" ToolTip="원본 걷기 네 장을 재생하는 속도입니다. 이동 거리는 그대로입니다."/>
+      <CheckBox x:Name="SecondHigh" Content="높은 창으로 점프" Margin="0,10,0,2" VerticalContentAlignment="Center"
+       ToolTip="점프 높이 한도를 높입니다. 점프·등반을 켰을 때 적용됩니다."/>
+     </StackPanel>
+    </Border>
+   </UniformGrid>
+   <TextBlock Text="걷기를 꺼도 제자리에서 뛸 수 있습니다. 점프·등반을 끄면 높은 창으로도 뛰지 않습니다."
+    Foreground="#526972" TextWrapping="Wrap" FontSize="12" Margin="1,8,0,0"/>
+   <StackPanel x:Name="Pair" Margin="0,12,0,0">
+    <TextBlock Text="둘이 만났을 때" FontWeight="Bold" FontSize="16" Margin="0,0,0,8"/>
+    <ComboBox x:Name="Relation" AutomationProperties.Name="두 캐릭터의 관계" SelectionChanged="Describe"/>
+    <TextBlock x:Name="Example" TextWrapping="Wrap" Margin="0,7,0,0" Foreground="#006F62"/>
+   </StackPanel>
+  </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

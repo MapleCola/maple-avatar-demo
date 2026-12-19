@@ -51,25 +51,43 @@
   </Style>
  </Window.Resources>
  <Grid Background="White">
-  <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/></Grid.RowDefinitions>
+  <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
   <Border BorderBrush="#DEE8E6" BorderThickness="0,0,0,1" Padding="20,0">
    <DockPanel VerticalAlignment="Center">
-    <Button x:Name="WalkButton" DockPanel.Dock="Right" Padding="17,8" Margin="10,0,0,0"
+    <Button x:Name="WalkButton" DockPanel.Dock="Right" Padding="12,8" Margin="10,0,0,0"
      Background="{StaticResource Green}" BorderBrush="{StaticResource Green}" Foreground="White"
-     Click="ToggleWalk" Content="산책 시작" ToolTip="작업 표시줄 위에서 산책합니다"/>
-    <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="캐릭터 연결" Padding="16,8" Click="ConnectClick"/>
+     Click="ToggleWalk" Content="산책 시작" ToolTip="창이나 작업 표시줄 위에서 산책합니다"/>
+    <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="캐릭터 연결" Padding="12,8" Click="ConnectClick"/>
+    <Button x:Name="HomeworkButton" DockPanel.Dock="Right" Content="숙제 표시" Margin="0,0,8,0"
+      Padding="10,8" Click="EditHomework" ToolTip="캐릭터별 숙제 배지와 진행도"/>
+    <Button x:Name="SocialButton" DockPanel.Dock="Right" Content="산책 설정" Margin="0,0,8,0"
+      Padding="11,8" Click="EditSocial" ToolTip="캐릭터별 이동 속도, 걷기 프레임, 크기와 관계 설정"/>
     <StackPanel Orientation="Horizontal">
      <Border Background="#DDF4EC" CornerRadius="10" Width="38" Height="38">
       <Image x:Name="Logo" RenderOptions.BitmapScalingMode="NearestNeighbor" Margin="3"/>
      </Border>
      <TextBlock Text="아바타 동작 보기" VerticalAlignment="Center" FontSize="19" FontWeight="Bold" Margin="12,0,15,0"/>
      <Border Background="#F0F5F4" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
-      <TextBlock x:Name="Mode" MaxWidth="144" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+      <TextBlock x:Name="Mode" MaxWidth="82" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
      </Border>
     </StackPanel>
    </DockPanel>
   </Border>
-  <Grid Grid.Row="1">
+  <Border Grid.Row="1" x:Name="PairBar" Background="#F5F8F7" BorderBrush="#DEE8E6" BorderThickness="0,0,0,1"
+    Padding="12,8" Visibility="Collapsed">
+   <StackPanel>
+    <DockPanel Margin="6,0,6,6">
+     <Button x:Name="MoveButton" DockPanel.Dock="Right" Content="드래그로 옮기기" FontSize="12" Padding="10,4" Click="SwitchMove"
+       ToolTip="캐릭터를 원하는 위치로 끌어 놓으면 아래 발판에 서고 클릭 통과로 돌아갑니다."/>
+     <Button x:Name="BondLabel" DockPanel.Dock="Left" FontSize="13" Padding="9,3" Background="#DDF4EC"
+        Foreground="#046455" BorderThickness="0" Click="EditSocial"/>
+     <TextBlock x:Name="PreviewRelation" VerticalAlignment="Center" FontSize="12" Foreground="#526972"
+       TextTrimming="CharacterEllipsis" Margin="10,0"/>
+    </DockPanel>
+    <UniformGrid x:Name="PetCards" Columns="2" Rows="1"/>
+   </StackPanel>
+  </Border>
+  <Grid Grid.Row="2">
    <Grid.ColumnDefinitions><ColumnDefinition Width="244"/><ColumnDefinition/></Grid.ColumnDefinitions>
    <Border Background="#F5F8F7" BorderBrush="#DEE8E6" BorderThickness="0,0,1,0">
     <DockPanel>
@@ -78,6 +96,9 @@
       <TextBlock x:Name="Count" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="{StaticResource Green}"/>
      </Grid>
      <StackPanel DockPanel.Dock="Bottom" Margin="20,14,20,16">
+      <Button x:Name="HideButton" Content="동작 보기 숨기기" Click="HideViewerClick"
+       Visibility="Collapsed" Margin="0,0,0,12" Padding="8,7" FontSize="13"
+       ToolTip="산책을 계속하고 트레이에 남깁니다. 창을 닫으면 앱이 종료됩니다."/>
       <ProgressBar x:Name="Progress" Height="4" BorderThickness="0" Background="#DEEBE8" Foreground="{StaticResource Green}"/>
       <TextBlock x:Name="ProgressLabel" FontSize="12" Margin="0,8,0,0" Foreground="{StaticResource Muted}"/>
      </StackPanel>

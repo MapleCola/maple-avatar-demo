@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace Avatar;
 
-internal enum Problem { Invalid, Connection, Limit }
+internal enum Problem { Invalid, Connection, Limit, Account }
 internal sealed class LoadError(string message, Problem kind = Problem.Invalid) : Exception(message)
 {
     public Problem Kind => kind;
@@ -174,8 +174,19 @@ internal sealed class Nexon : IDisposable
     public async Task<Frame> Load(Slot slot, CancellationToken ct)
     {
         if (imageBase == null) throw new LoadError("연결이 필요합니다.");
-        var bytes = await Fetch($"{imageBase}?action={slot.Code}&emotion=E00", null, ct).ConfigureAwait(false);
-        return await Task.Run(() => Frame.Decode(bytes), ct).ConfigureAwait(false);
+        var bytes = await Fetch($"{imageBase}?action={slot.Code}&emotion={slot.Emotion}", null, ct).ConfigureAwait(false);
+        return await Task.Run(() => Frame.Decode(bytes, slot.Compact), ct).ConfigureAwait(false);
+    }
+
+    public async Task<ScheduleData> ReadScheduler(Selection input, CancellationToken ct)
+    {
+        Selection.ValidateKey(input.Key);
+        if (!Selection.ValidId(input.Id)) throw new LoadError("캐릭터 정보를 확인해 주세요.");
+        ct.ThrowIfCancellationRequested();
+        var url = Host + "/maplestory/v1/scheduler/character-state?ocid=" + Uri.EscapeDataString(input.Id);
+        var data = await Fetch(url, input.Key, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return SchedulerParser.Parse(data);
     }
 
     public void Dispose() => client.Dispose();

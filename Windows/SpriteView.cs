@@ -7,11 +7,16 @@ namespace Avatar;
 public sealed class SpriteView : FrameworkElement
 {
     internal bool Preview { get; init; }
+    private readonly ImageDrawing drawing = new();
     private Frame? frame;
+    internal bool Empty => frame == null && drawing.ImageSource == null;
     private Rect extent;
 
     internal void Show(Frame? next, Rect bounds)
     {
+        if (frame == next && extent == bounds) return;
+        // Hidden WPF visuals may keep the last drawing even without another render.
+        if (frame != next) drawing.ImageSource = null;
         frame = next;
         extent = bounds;
         RenderOptions.SetBitmapScalingMode(this, Preview ? BitmapScalingMode.HighQuality : BitmapScalingMode.NearestNeighbor);
@@ -33,6 +38,9 @@ public sealed class SpriteView : FrameworkElement
             scale = Math.Floor(scale * dpi * step) / (dpi * step);
         }
         if (scale <= 0) return;
-        context.DrawImage(frame.Image, new Rect(x - 150 * scale, y - 200 * scale, 300 * scale, 300 * scale));
+        var rect = new Rect(x - 150 * scale, y - 200 * scale, 300 * scale, 300 * scale);
+        if (drawing.Rect != rect) drawing.Rect = rect;
+        if (drawing.ImageSource != frame.Image) drawing.ImageSource = frame.Image;
+        context.DrawDrawing(drawing);
     }
 }

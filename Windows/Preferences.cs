@@ -1,0 +1,169 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Avatar;
+
+[method: System.Text.Json.Serialization.JsonConstructor]
+internal readonly record struct WalkOptions(bool HighJump, int FramesPerSecond = Stride.DefaultFps,
+    Intensity Walking = Intensity.Auto, Intensity Jumping = Intensity.Auto)
+{
+    public static WalkOptions Default => new(true);
+    public WalkOptions Validated() => this with { Walking=Activity.Valid(Walking),Jumping=Activity.Valid(Jumping) };
+}
+
+internal enum Temper { Lively, Calm, Steady }
+internal enum Bond { Friend, Rival, Shy }
+
+internal static class SocialText
+{
+    public static readonly string[] Traits = ["활발", "조용", "느긋"];
+    public static readonly string[] Bonds = ["친함", "라이벌", "어색함"];
+    public static readonly string[] Examples =
+    [
+        "마주 보고 웃거나 윙크해요. 활발하면 반갑게 뛰어요.",
+        "눈을 흘기며 기세를 겨뤄요. 잠깐 다가갔다가 돌아서요.",
+        "당황해서 시선을 피하고, 한 발 물러서요."
+    ];
+}
+
+// The only persisted values are a per-install salt, opaque lookup hashes, speed and size percentages and enum values.
+// Tests and non-interactive verification use in-memory preferences unless given a scratch path.
+internal sealed class Preferences
+{
+    private sealed class Data
+    {
+        public string Salt { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        public Dictionary<string, Temper> Traits { get; set; } = new();
+        public Dictionary<string, WalkOptions> Options { get; set; } = new();
+        public Dictionary<string, int> Sizes { get; set; } = new();
+        public Dictionary<string, int> Speeds { get; set; } = new();
+        public Dictionary<string, BadgeChoice> Badges { get; set; } = new();
+        public Dictionary<string, Bond> Pairs { get; set; } = new();
+    }
+
+    private readonly string? file;
+    private readonly Data data = new();
+    private bool dirty, readError;
+    public bool Saved => !readError && !dirty;
+    public static Preferences Local() => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MapleAvatar", "social-v1.json"));
+
+    public Preferences(string? path = null)
+    {
+        file = path;
+        if (path == null || !File.Exists(path)) return;
+        try
+        {
+            if (new FileInfo(path).Length > 2_000_000) throw new InvalidDataException();
+            var loaded = JsonSerializer.Deserialize<Data>(File.ReadAllBytes(path));
+            if (loaded?.Salt is not { Length: 32 } || !loaded.Salt.All(char.IsAsciiHexDigit) ||
+                loaded.Traits == null || loaded.Pairs == null || loaded.Badges == null || loaded.Speeds == null ||
+                loaded.Options == null || !loaded.Options.All(p => Valid(p.Key) && Stride.ValidFps(p.Value.FramesPerSecond)) ||
+                loaded.Sizes == null || !loaded.Sizes.All(p => Valid(p.Key) && WalkTrack.ValidSize(p.Value)) ||
+                !loaded.Speeds.All(p => Valid(p.Key) && MotionV4.ValidSpeed(p.Value)) ||
+                !loaded.Badges.All(p => Valid(p.Key) && ((int)p.Value is >= 0 and <= 7)) ||
+                !loaded.Traits.All(p => Valid(p.Key) && Enum.IsDefined(p.Value)) ||
+                !loaded.Pairs.All(p => Valid(p.Key) && Enum.IsDefined(p.Value))) throw new InvalidDataException();
+            data = loaded;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            // A damaged file cannot identify the previous pairs. Preserve it for recovery.
+            readError = true;
+        }
+    }
+
+    private static bool Valid(string key) => key.Length == 64 && key.All(char.IsAsciiHexDigit);
+    private string Hash(string input) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data.Salt + "/" + input)));
+    internal string Identity(PetSpec spec) => Hash(spec.Character is { } c ? "live/" + c.Id : spec.Violet ? "demo/violet" : "demo/mint");
+    private string Pair(string a, string b) => Hash("pair/" + (string.CompareOrdinal(a, b) < 0 ? a + b : b + a));
+
+    public Temper Personality(string id)
+    {
+        if (data.Traits.TryGetValue(id, out var trait)) return trait;
+        dirty = true;
+        return data.Traits[id] = (Temper)Random.Shared.Next(3);
+    }
+
+    public Bond Relation(string a, string b)
+    {
+        string key = Pair(a, b);
+        if (data.Pairs.TryGetValue(key, out var bond)) return bond;
+        dirty = true;
+        return data.Pairs[key] = (Bond)Random.Shared.Next(3);
+    }
+
+    public void Assign(string id, Temper trait)
+    {
+        if (!Enum.IsDefined(trait)) throw new ArgumentException();
+        data.Traits[id] = trait;
+        dirty = true;
+    }
+
+    public void Assign(string a, string b, Bond bond)
+    {
+        if (!Enum.IsDefined(bond)) throw new ArgumentException();
+        data.Pairs[Pair(a,b)] = bond;
+        dirty = true;
+    }
+
+    public WalkOptions Options(string id) => data.Options.GetValueOrDefault(id, WalkOptions.Default);
+    public void Options(string id, WalkOptions options)
+    {
+        if (!Valid(id) || !Stride.ValidFps(options.FramesPerSecond)) throw new ArgumentException();
+        data.Options[id] = options.Validated();
+        dirty = true;
+    }
+
+    public int Size(string id) => data.Sizes.GetValueOrDefault(id, 100);
+    public void Size(string id, int percent)
+    {
+        if (!Valid(id) || !WalkTrack.ValidSize(percent)) throw new ArgumentOutOfRangeException(nameof(percent));
+        data.Sizes[id] = percent;
+        dirty = true;
+    }
+
+    public int Speed(string id) => data.Speeds.GetValueOrDefault(id, 100);
+
+    public void Speed(string id, int percent)
+    {
+        if (!Valid(id) || !MotionV4.ValidSpeed(percent)) throw new ArgumentOutOfRangeException(nameof(percent));
+        data.Speeds[id] = percent;
+        dirty = true;
+    }
+
+    public BadgeChoice Choices(string id) => data.Badges.GetValueOrDefault(id, BadgeChoice.Both);
+
+    public void SetChoices(string id, BadgeChoice options)
+    {
+        if (!Valid(id) || ((int)options is < 0 or > 7)) throw new ArgumentException();
+        data.Badges[id] = options;
+        dirty = true;
+        Save();
+    }
+
+    public void Save()
+    {
+        if (!dirty || readError) return;
+        if (file == null) { dirty = false; return; }
+        string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(data));
+            File.Move(temp, file, true);
+            dirty = false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temp); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}

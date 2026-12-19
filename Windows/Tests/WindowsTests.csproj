@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AvatarDemo.csproj"/>
+    <None Update="motion-v4.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

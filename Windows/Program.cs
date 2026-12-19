@@ -10,8 +10,23 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        var app = new Application();
-        var window = new Gallery();
+        var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+        bool isolated = args.Contains("--sample") && args.Contains("--sample-check");
+        var preferences = isolated
+            ? new Preferences(System.IO.Path.Combine(AppContext.BaseDirectory, "sample-check.json"))
+            : args.Contains("--verify") ? null : Preferences.Local();
+        var saved = isolated || args.Contains("--verify") ? null : SavedKey.Local();
+        var window = new Gallery(new PetGroup(preferences: preferences),
+            (g, commands) => new WalkTray(g, commands), saved);
+        if (isolated)
+        {
+            window.Title += " · 샘플 검사";
+            window.ConnectButton.IsEnabled = false;
+            // An unattended sample-only UI check must not leave its overlays running.
+            var timeout = new DispatcherTimer { Interval = TimeSpan.FromMinutes(4) };
+            timeout.Tick += (_, _) => { timeout.Stop(); window.Close(); };
+            timeout.Start();
+        }
         app.MainWindow = window;
         window.Loaded += Start;
         app.Run(window);
@@ -20,7 +35,8 @@ internal static class Program
         {
             window.Loaded -= Start;
             bool verify = args.Contains("--verify");
-            bool connect = !verify && args.Contains("--connect") && !args.Contains("--sample");
+            var start = ConnectionStart.Decide(args, saved);
+            bool connect = start.Open;
             bool walk = args.Contains("--walk");
             if (verify)
             {
@@ -36,8 +52,14 @@ internal static class Program
                 };
                 check.Start();
             }
-            window.Start(null, walk && !connect);
-            if (connect) window.Dispatcher.InvokeAsync(() => window.OpenPicker(walk));
+            if (args.Contains("--pair") && !connect && !verify)
+                window.Configure(PetSpec.Samples(true), walk);
+            else
+                window.Start(null, walk && !connect);
+            if (connect) window.Dispatcher.InvokeAsync(() =>
+            {
+                if (window.IsVisible) window.OpenPicker(walk, start.Automatic);
+            });
         }
     }
 }

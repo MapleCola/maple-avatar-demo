@@ -1,0 +1,77 @@
+using System;
+using System.Collections.Generic;
+using System.Windows;
+
+namespace Avatar;
+
+internal interface IDropSource
+{
+    DesktopArea? At(Point cursor);
+    DesktopArea? Follow(nint handle);
+    IEnumerable<DesktopArea> Supports(DesktopArea floor);
+    // Inspect just the Z prefix up to a known handle. No match means unverified.
+    IEnumerable<DesktopArea> Through(DesktopArea target) => Supports(target.Floor);
+}
+
+internal readonly record struct DropSite(DesktopArea Area, Ground Ground, bool Near);
+
+// Keep the grabbed point in unscaled sprite coordinates across monitors. A grip has no image cache.
+internal sealed class Grip(Point pointer, double center, double baseline, double scale, Pose pose)
+{
+    private readonly Vector offset = (pointer - new Point(center,baseline)) / scale;
+    public Point Cursor { get; private set; } = pointer;
+    public Pose Pose => pose;
+    public bool Released { get; private set; }
+
+    public void Move(Point cursor)
+    {
+        if (!Released && double.IsFinite(cursor.X) && double.IsFinite(cursor.Y)) Cursor = cursor;
+    }
+    public void Release() => Released=true;
+    public Point Feet(DesktopArea area, WalkTrack path)
+    {
+        Point desired=Cursor-offset*path.Scale;
+        var span=Corridor.For(area.Floor,path,false);
+        return new(span.Clamp(desired.X),Math.Clamp(desired.Y,
+            Math.Min(area.Work.Top+path.AnchorY,area.Work.Bottom),area.Work.Bottom));
+    }
+
+    public static bool Hit(SpriteLayout drawing, Point cursor, double scale, bool mirror, int[] pixel)
+    {
+        if (!drawing.Ink.Contains(cursor) || scale<=0) return false;
+        int x=(int)Math.Floor(150+(cursor.X-drawing.Center)/scale);
+        int y=(int)Math.Floor(200+(cursor.Y-drawing.ContactY)/scale);
+        if (mirror) x=299-x;
+        if (x<0 || x>=drawing.Image.Image.PixelWidth || y<0 || y>=drawing.Image.Image.PixelHeight) return false;
+        drawing.Image.Image.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
+        return (pixel[0] >> 24)!=0;
+    }
+}
+
+internal static class DropPlacement
+{
+    public static DropSite Choose(Scene scene, DesktopArea floor, Point foot, Rect bounds, int lane,
+        bool allowSnap=true, nint exclude=0, bool solo=false, int size=100, Walker? actor=null)
+    {
+        floor=floor.Floor;
+        var path=WalkTrack.Place(floor,bounds,lane,out _,solo,size);
+        var ground=Ground.Of(Corridor.For(floor,path,false));
+        double tolerance=allowSnap ? 12*floor.Dpi : 0;
+        double distance=Math.Abs(foot.Y-ground.Y);
+        DropSite best=new(floor,ground,distance<=tolerance);
+        foreach (var edge in VisibleEdges.All(scene,floor,bounds,lane,solo,size))
+        {
+            var area = edge.Area;
+            var target = edge.Part;
+            if (area.Target == exclude || !target.Supports(foot.X) ||
+                actor!=null && !Passage.CanUse(actor,target,foot.X,edge.Radius) ||
+                scene.Block.Covers(new Rect(foot.X-edge.Radius,target.Y-edge.Body,
+                    2*edge.Radius,edge.Body+1))) continue;
+            double dy=target.Y-foot.Y;
+            if(dy < -tolerance || Math.Abs(dy)>=distance) continue;
+            distance=Math.Abs(dy);
+            best=new(area,target,distance<=tolerance);
+        }
+        return best;
+    }
+}

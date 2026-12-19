@@ -17,7 +17,7 @@ using System.Windows.Media.Imaging;
 
 namespace Avatar;
 
-internal static class Checks
+internal static partial class Checks
 {
     private static int passed;
 
@@ -43,10 +43,135 @@ internal static class Checks
         {
             try
             {
+                if (args.Contains("--intensity-only"))
+                {
+                    CheckIntensity();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--climb-only"))
+                {
+                    await CheckClimb();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--behavior-only"))
+                {
+                    await CheckBehavior();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--cadence-only"))
+                {
+                    await CheckCadence();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--size-only"))
+                {
+                    CheckSizeAndMotion();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--roam-only"))
+                {
+                    await CheckRoam();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--placement-only"))
+                {
+                    CheckPlacement();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--key-only"))
+                {
+                    await CheckKeys();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--motion-desktop"))
+                {
+                    await CheckDesktopMotion();
+                    Console.WriteLine($"PASS  {passed} desktop motion checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--popup-check"))
+                {
+                    CheckPopup();
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--panel-check"))
+                {
+                    CheckSpeedPanel();
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--reference-only"))
+                {
+                    CheckReference();
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--memory"))
+                {
+                    await MeasureMemory();
+                    app.Shutdown(0);
+                    return;
+                }
                 CheckPlayback();
                 await CheckImages();
                 await CheckRequests();
                 await CheckSelectionContrast();
+                if (!args.Contains("--base-only"))
+                {
+                    await CheckPairs();
+                    if (!args.Contains("--duo-only"))
+                    {
+                        await CheckEnvironment();
+                        if (!args.Contains("--walk-only"))
+                        {
+                            await CheckSocial();
+                            if (!args.Contains("--social-only"))
+                            {
+                                await CheckHomework();
+                                if (!args.Contains("--stage5-only"))
+                                {
+                                    CheckReference();
+                                    await CheckMotionV4();
+                                    if (!args.Contains("--stage6-only"))
+                                    {
+                                        await CheckKeys();
+                                        CheckPlacement();
+                                        if (!args.Contains("--stage7-only"))
+                                        {
+                                            await CheckRoam();
+                                            if (!args.Contains("--stage8-only"))
+                                            {
+                                                CheckSizeAndMotion();
+                                                await CheckCadence();
+                                                await CheckBehavior();
+                                                await CheckClimb();
+                                                CheckIntensity();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (args.Contains("--desktop"))
                 {
                     await CheckWindows(args.Contains("--preview"));
@@ -354,10 +479,20 @@ internal static class Checks
             file.Write(22);
             file.Write(png);
         }
-        var walk = new WalkWindow(gallery.Library.ForWalk());
+        // Keep the opt-in desktop check deterministic even when another app has focus.
+        var safe = SystemParameters.WorkArea;
+        double dpi = VisualTreeHelper.GetDpi(gallery).DpiScaleX;
+        var pixels = safe;
+        pixels.Scale(dpi, dpi);
+        var testArea = new DesktopArea(pixels, dpi);
+        var scene = new Scene(new EnvironmentStub { Value = new Reading(testArea, 0) });
+        var frames = gallery.Library.ForWalk();
+        var route = WalkTrack.Place(testArea, Frame.Union(frames), 0, out _);
+        var walk = new WalkWindow(frames, 0, scene);
         var plate = new Window
         {
-            Width = walk.Width + 96, Height = walk.Height + 10, Left = walk.Left - 80, Top = walk.Top - 5,
+            Width = route.Width / dpi + 96, Height = route.Height / dpi + 10,
+            Left = (route.Left + route.Distance) / dpi - 80, Top = route.Top / dpi - 5,
             WindowStyle = WindowStyle.None, Topmost = true, ShowActivated = false, ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize, Background = Brushes.MintCream
         };
@@ -372,8 +507,7 @@ internal static class Checks
         Check(target == new WindowInteropHelper(plate).Handle, "center hit test reaches the underlying test window");
         double start = walk.Left;
         plate.Close();
-        var safe = SystemParameters.WorkArea;
-        Check(safe.Contains(new Rect(walk.Left, walk.Top, walk.Width, walk.Height)), "overlay within taskbar work area");
+        Check(Math.Abs(walk.Top + route.AnchorY / dpi - safe.Bottom) < 2, "foot at taskbar edge");
         double min = start;
         var seen = new HashSet<int>();
         var startTime = System.Diagnostics.Stopwatch.StartNew();

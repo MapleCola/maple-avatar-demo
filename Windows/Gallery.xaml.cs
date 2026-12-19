@@ -1,8 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -14,8 +12,12 @@ namespace Avatar;
 
 public partial class Gallery : Window
 {
-    internal readonly Player Player = new();
-    internal Library Library { get; private set; } = new();
+    private readonly PetGroup group;
+    private readonly Action<Gallery> present;
+    private readonly Func<PetGroup, TrayCommands, IDisposable> createTray;
+    private PetSession Active => group.Current;
+    internal Player Player => Active.Player;
+    internal Library Library => Active.Library;
     private readonly Stopwatch time = Stopwatch.StartNew();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly TextBlock[] alerts = new TextBlock[Motion.All.Length];
@@ -24,25 +26,42 @@ public partial class Gallery : Window
     private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0, 111, 98));
     private static readonly Brush Line = new SolidColorBrush(Color.FromRgb(210, 225, 222));
     private static readonly Brush Soft = new SolidColorBrush(Color.FromRgb(226, 245, 239));
-    private CancellationTokenSource? loading;
-    private Selection? choice;
+    private readonly SavedKey? savedKey;
     private Roster? roster;
-    private string? failure;
+    private IDisposable? tray;
+    private string? failure => Active.Failure;
     private double last;
-    private WalkWindow? walk;
-    internal bool Walking => walk != null;
-    private bool wantWalk, walkOnly;
+    private bool configuring, hideOnWalk, hiddenForWalk, closed, suspended;
+    internal bool Walking => group.Pets.Any(p => p.Walking);
+    private bool Requested => group.Pets.Any(p => p.WantsWalk);
+    private readonly Button[] labels = new Button[2], actions = new Button[2];
+    private readonly TextBlock[] names = new TextBlock[2], states = new TextBlock[2];
     private bool Ready => Library.Groups[Player.Current].All(s => !s.Pending);
 
-    public Gallery()
+    public Gallery() : this(new PetGroup(), (g, commands) => new WalkTray(g, commands)) { }
+
+    internal Gallery(PetGroup sessions, Func<PetGroup, TrayCommands, IDisposable> trayFactory, SavedKey? savedKey = null,
+        Action<Gallery>? present = null)
     {
+        this.savedKey = savedKey;
+        group = sessions;
+        createTray = trayFactory;
+        this.present = present ?? PresentViewer;
         InitializeComponent();
+        group.Configure(PetSpec.Samples(false), false, false);
+        group.Changed += OnPetChanged;
+        group.Space.ModeChanged += UpdateCards;
+        BuildCards();
         var work = SystemParameters.WorkArea;
         Width = Math.Min(Width, work.Width);
         Height = Math.Min(Height, work.Height);
         Progress.Maximum = Motion.Total;
         var logo = new CroppedBitmap(Sample.Make(Library.Groups[0][0]).Image, new Int32Rect(116, 108, 70, 64));
-        Icon = Logo.Source = logo;
+        var iconBytes = new byte[70 * 64 * 4];
+        logo.CopyPixels(iconBytes, 70 * 4, 0);
+        var icon = BitmapSource.Create(70, 64, 96, 96, PixelFormats.Pbgra32, null, iconBytes, 70 * 4);
+        icon.Freeze();
+        Icon = Logo.Source = icon;
         foreach (var m in Motion.All)
         {
             var row = new DockPanel { ToolTip = $"{m.Code}  {m.Official} · {m.Count}장" };
@@ -67,85 +86,207 @@ public partial class Gallery : Window
             System.Windows.Automation.AutomationProperties.SetName(b, $"{k+1}번째 프레임 고정");
             Thumbs.Children.Add(b);
         }
-        timer.Tick += (_, _) => Tick();
-        timer.Start();
-        Closing += (_, e) =>
+        timer.Tick += OnTick;
+        void RegisterSupport() => group.RegisterGallery(!closed && IsVisible &&
+            WindowState == WindowState.Normal ? new System.Windows.Interop.WindowInteropHelper(this).Handle : 0);
+        SourceInitialized += (_, _) => RegisterSupport();
+        IsVisibleChanged += (_, _) => { RegisterSupport(); UpdateTimer(); };
+        StateChanged += (_, _) =>
         {
-            if (walk == null) return;
-            e.Cancel = true;
-            Hide();
+            RegisterSupport();
+            if (WindowState == WindowState.Minimized) SuspendViewer();
+            else if (IsVisible && suspended && !hiddenForWalk && !hideOnWalk) ResumeViewer();
         };
+        // Closing the taskbar window ends this instance. Background walking is explicit.
         Closed += (_, _) =>
         {
+            closed = true;
+            group.RegisterGallery(0);
             timer.Stop();
-            loading?.Cancel();
-            loading?.Dispose();
+            timer.Tick -= OnTick;
+            group.Changed -= OnPetChanged;
+            group.Space.ModeChanged -= UpdateCards;
+            ClearImages();
+            roster = null;
+            tray?.Dispose();
+            tray = null;
+            group.Dispose();
         };
     }
 
-    internal async void Start(Selection? input, bool onlyWalk = false, bool resume = false)
+    private void ClearImages()
     {
-        loading?.Cancel();
-        loading?.Dispose();
-        loading = new();
-        var ct = loading.Token;
-        if (!resume) walk?.Close();
-        choice = input;
-        failure = null;
-        wantWalk = walkOnly = onlyWalk;
-        if (!resume) Library = new Library();
-        foreach (var mark in alerts) mark.Text = "";
-        Player.Select(4);
-        Player.Playing = true;
-        Mode.ToolTip = null;
-        Mode.Text = input == null ? "오프라인 샘플" : "연결 중";
+        Stage.Show(null, Rect.Empty);
+        foreach (var preview in previews) preview.Show(null, Rect.Empty);
+        foreach (var button in thumbs) button.Content = null;
+    }
+
+    internal bool ReleasedViewer => !timer.IsEnabled && Stage.Empty && previews.All(preview => preview.Empty)
+        && thumbs.All(button => button.Content == null);
+
+    private void HideViewerClick(object sender, RoutedEventArgs e) => HideViewer();
+    internal void HideViewer()
+    {
+        if (closed || !Walking) return;
+        hiddenForWalk = true;
+        SuspendViewer();
+        if (IsVisible) Hide();
+    }
+
+    internal void SuspendViewer()
+    {
+        suspended = true;
+        timer.Stop();
+        ClearImages();
+        group.SetViewer(false);
+    }
+
+    internal void ResumeViewer()
+    {
+        suspended = false;
+        group.SetViewer(true);
+        last = time.Elapsed.TotalSeconds;
         Refresh();
-        try
+    }
+
+    private void UpdateTimer()
+    {
+        timer.IsEnabled = !closed && !suspended && IsVisible && WindowState != WindowState.Minimized && Player.Playing;
+    }
+
+    private void OnTick(object? sender, EventArgs args) => Tick();
+
+    private void BuildCards()
+    {
+        for (int i = 0; i < 2; i++)
         {
-            using var source = input == null ? null : new Nexon();
-            if (source != null)
+            int k = i;
+            var card = new DockPanel { Margin = new Thickness(5, 0, 5, 0) };
+            var action = actions[i] = new Button { Width = 88, Margin = new Thickness(6,0,0,0), Padding = new Thickness(4,6,4,6) };
+            action.Click += (_, _) =>
             {
-                await source.Connect(input!, ct);
-                ct.ThrowIfCancellationRequested();
-                Mode.Text = input!.Name;
-                Mode.ToolTip = input.World;
-            }
-            int consecutive = 0;
-            while (Library.Next(Player.Current, wantWalk) is { } slot)
+                var pet = group.Pets[k];
+                pet.SetWalk(!pet.WantsWalk);
+            };
+            DockPanel.SetDock(action, Dock.Right);
+            card.Children.Add(action);
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            names[i] = new TextBlock { MaxWidth = 122, TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center };
+            states[i] = new TextBlock { FontSize = 12, Margin = new Thickness(10,0,0,0),
+                VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(names[i]);
+            row.Children.Add(states[i]);
+            var label = labels[i] = new Button { Content = row, Padding = new Thickness(5,8,5,8) };
+            label.Click += (_, _) =>
             {
-                ct.ThrowIfCancellationRequested();
-                var previous = Library.Bounds;
-                try
-                {
-                    var frame = source == null ? await Task.Run(() => Sample.Make(slot), ct) : await source.Load(slot, ct);
-                    ct.ThrowIfCancellationRequested();
-                    Library.Store(slot, frame);
-                    consecutive = 0;
-                }
-                catch (LoadError ex)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    consecutive = ex.Kind == Problem.Connection ? consecutive + 1 : 0;
-                    if (ex.Kind == Problem.Limit || consecutive >= 3) throw;
-                    Library.Fail(slot, ex.Message);
-                    alerts[slot.Motion.Id].Text = "!";
-                }
-                if (wantWalk && !Library.WalkSlots.Any(s => s.Pending)) BeginWalk();
-                if (slot.Motion.Id == Player.Current || previous != Library.Bounds) Refresh();
-                else UpdateProgress();
-                if (walkOnly && walk != null) return;
-                if (source != null) await Task.Delay(225, ct);
-            }
-            Refresh();
+                FocusPet(k);
+            };
+            card.Children.Add(label);
+            PetCards.Children.Add(card);
         }
-        catch (Exception) when (ct.IsCancellationRequested) { }
-        catch (LoadError ex)
+    }
+
+    internal void FocusPet(int index)
+    {
+        group.Focus(group.Pets[index]);
+        last = time.Elapsed.TotalSeconds;
+        Refresh();
+    }
+
+    private void UpdateCards()
+    {
+        bool pair = group.Pets.Count == 2;
+        HideButton.Visibility = Walking ? Visibility.Visible : Visibility.Collapsed;
+        PairBar.Visibility = pair ? Visibility.Visible : Visibility.Collapsed;
+        Mode.Text = Active.Spec.Character == null ? (pair ? Active.Spec.Name : "오프라인 샘플") : Active.Spec.Name;
+        Mode.ToolTip = Active.Spec.Caption;
+        WalkButton.Content = pair ? (Requested ? "모두 중지" : "함께 산책") :
+            (Walking ? "산책 종료" : Requested ? "준비 취소" : "산책 시작");
+        if (!pair) return;
+        var space = group.Space;
+        BondLabel.Content = "둘의 관계   ·   " + SocialText.Bonds[(int)space.Relationship] + "  ›";
+        PreviewRelation.Text = space.Moving ? "한 명을 원하는 위치로 끌어 놓으세요. 20초 뒤 꺼집니다." :
+            SocialText.Examples[(int)space.Relationship];
+        MoveButton.IsEnabled = Walking;
+        MoveButton.Content = space.Moving ? "옮기기 취소" : "드래그로 옮기기";
+        MoveButton.Background = space.Moving ? Soft : Brushes.White;
+        for (int i = 0; i < 2; i++)
         {
-            failure = ex.Message;
-            wantWalk = false;
-            Mode.Text = "연결 중단";
-            Refresh();
+            var pet = group.Pets[i];
+            var error = pet.WalkError ?? pet.Failure;
+            var state = pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
+            names[i].Text = pet.Spec.Name;
+            states[i].Text = SocialText.Traits[(int)pet.Actor.Trait] + " · " + state;
+            states[i].Foreground = !pet.Walking && error != null ? Brushes.Firebrick : Accent;
+            labels[i].Background = Active == pet ? Soft : Brushes.White;
+            labels[i].BorderBrush = Active == pet ? Accent : Line;
+            labels[i].ToolTip = pet.Spec.Caption + " · " + (error ?? "동작 보기");
+            actions[i].Content = pet.Walking ? "중지" : pet.WantsWalk ? "취소" : error != null ? "다시 시도" : "시작";
+            System.Windows.Automation.AutomationProperties.SetName(labels[i], $"{pet.Spec.Caption} 동작 보기 · {state}");
+            System.Windows.Automation.AutomationProperties.SetName(actions[i], $"{pet.Spec.Name} 산책 {actions[i].Content}");
         }
+    }
+
+    internal void Start(Selection? input, bool onlyWalk = false)
+        => Configure([new PetSpec(input)], onlyWalk);
+
+    internal void Configure(PetSpec[] choices, bool onlyWalk)
+    {
+        configuring = true;
+        hideOnWalk = suspended = onlyWalk;
+        if (onlyWalk) { timer.Stop(); ClearImages(); }
+        try { group.Configure(choices, !onlyWalk, onlyWalk || choices.Length == 2); }
+        finally { configuring = false; }
+        last = time.Elapsed.TotalSeconds;
+        OnPetChanged(Active);
+    }
+
+    private void OnPetChanged(PetSession pet)
+    {
+        if (closed || configuring) return;
+        if (Walking)
+        {
+            tray ??= createTray(group, new TrayCommands(ShowViewer, () => SetAll(false), Close));
+            if (hideOnWalk)
+            {
+                hideOnWalk = false;
+                HideViewer();
+            }
+        }
+        else if (!Requested)
+        {
+            if (tray != null)
+            {
+                tray.Dispose();
+                tray = null;
+                // The last individual stop also removes the notification icon.
+                if (hiddenForWalk) { ShowViewer(); return; }
+            }
+            if (hideOnWalk)
+            {
+                hideOnWalk = false;
+                ResumeViewer();
+            }
+        }
+        if (suspended) return;
+        if (Active == pet) Refresh();
+        else UpdateCards();
+    }
+
+    private static void PresentViewer(Gallery viewer)
+    {
+        viewer.Show();
+        viewer.WindowState = WindowState.Normal;
+        viewer.Activate();
+    }
+
+    private void ShowViewer()
+    {
+        if (closed) return;
+        hiddenForWalk = false;
+        present(this);
+        ResumeViewer();
     }
 
     private void Tick()
@@ -171,7 +312,9 @@ public partial class Gallery : Window
 
     internal void Refresh()
     {
+        if (suspended) return;
         var m = Player.Motion;
+        Library.Display(m.Id);
         if (List.SelectedIndex != m.Id)
         {
             List.SelectedIndex = m.Id;
@@ -180,14 +323,22 @@ public partial class Gallery : Window
         Heading.Text = m.Name;
         Code.Text = $"{m.Code}   {m.Official}";
         Count.Text = $"{m.Id + 1} / {Motion.All.Length}";
-        WalkButton.Content = walk != null ? "산책 종료" : wantWalk ? "준비 취소" : "산책 시작";
+        UpdateCards();
+        if (Library.Failed > 0 || alerts.Any(a => a.Text == "!"))
+            for (int i = 0; i < alerts.Length; i++)
+                alerts[i].Text = Library.Groups[i].Any(s => s.Error != null) ? "!" : "";
         var group = Library.Groups[m.Id];
         var extent = Frame.Union(group.Select(s => s.Frame).OfType<Frame>());
         for (int i = 0; i < thumbs.Length; i++)
         {
             var button = thumbs[i];
             button.Visibility = i < m.Count ? Visibility.Visible : Visibility.Collapsed;
-            if (i >= m.Count) continue;
+            if (i >= m.Count)
+            {
+                previews[i].Show(null, Rect.Empty);
+                button.Content = null;
+                continue;
+            }
             var slot = group[i];
             button.ToolTip = $"{slot.Code} · " + (slot.Error ?? "이 장면에서 멈추기");
             button.Content = slot.Frame == null ? slot.Pending ? "…" : "!" : previews[i];
@@ -199,6 +350,7 @@ public partial class Gallery : Window
 
     private void ShowFrame()
     {
+        UpdateTimer();
         int i = Player.Showing;
         var item = Library.Groups[Player.Current][i];
         Stage.Show(item.Frame, Library.Bounds);
@@ -210,7 +362,7 @@ public partial class Gallery : Window
             thumbs[j].Background = i == j ? Soft : Brushes.White;
         }
         Play.Content = failure != null && !Ready ? "다시 시도" : Player.Playing ? "Ⅱ   일시정지" : "▶   재생";
-        Info.Text = failure ?? item.Error ?? (item.Duplicate != null ? $"{item.Code}  ·  {item.Duplicate}와 같은 이미지" :
+        Info.Text = Active.WalkError ?? failure ?? item.Error ?? (item.Duplicate != null ? $"{item.Code}  ·  {item.Duplicate}와 같은 이미지" :
             !Player.Playing ? $"{item.Code}  ·  일시정지" : Player.Motion.Count == 1 ?
             "한 장으로 된 동작입니다" : "프레임을 클릭하면 해당 장면에서 멈춥니다");
     }
@@ -232,7 +384,7 @@ public partial class Gallery : Window
     {
         if (failure != null && !Ready)
         {
-            Start(choice, walkOnly);
+            Active.Retry();
             return;
         }
         Player.Playing = !Player.Playing;
@@ -253,63 +405,45 @@ public partial class Gallery : Window
         e.Handled = true;
     }
 
+    private void EditHomework(object sender, RoutedEventArgs e) => HomeworkDialog.Edit(group, this);
+
+    private void EditSocial(object sender, RoutedEventArgs e) => SocialDialog.Edit(group, this);
+
+    private void SwitchMove(object sender, RoutedEventArgs e) =>
+        group.Space.SetMove(!group.Space.Moving, MeetingSpace.Clock);
+
     private void ConnectClick(object sender, RoutedEventArgs e) => OpenPicker();
 
-    internal void OpenPicker(bool onlyWalk = false)
+    internal void OpenPicker(bool onlyWalk = false, bool automatic = false)
     {
-        var dialog = new ConnectWindow(roster) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
+        group.Space.SetMove(false, 0);
+        var selected = group.Pets.Select(p => p.Spec.Character).OfType<Selection>().ToArray();
+        var dialog = new ConnectWindow(roster, selected: selected, saved: savedKey, automatic: automatic) { Owner = this };
+        if (dialog.ShowDialog() != true)
+        {
+            if (dialog.InvalidatePrevious)
+            {
+                roster = null;
+                ConnectButton.Content = "캐릭터 연결";
+            }
+            return;
+        }
         roster = dialog.Roster;
         ConnectButton.Content = roster == null ? "캐릭터 연결" : "캐릭터 변경";
-        Start(dialog.Choice, onlyWalk);
+        Configure(dialog.Choices, onlyWalk);
     }
 
-    private void ToggleWalk(object sender, RoutedEventArgs e)
-    {
-        if (walk != null) { walk.Close(); return; }
-        if (wantWalk) { wantWalk = walkOnly = false; Refresh(); return; }
-        if (Library.WalkSlots.Any(s => s.Pending))
-        {
-            if (failure != null)
-            {
-                Start(choice, true);
-                return;
-            }
-            wantWalk = true;
-            Refresh();
-        }
-        else BeginWalk();
-    }
+    private void ToggleWalk(object sender, RoutedEventArgs e) => SetAll(!Requested);
 
-    private void BeginWalk()
+    internal void SetAll(bool start)
     {
-        wantWalk = false;
+        if (closed) return;
+        configuring = true;
         try
         {
-            var overlay = new WalkWindow(Library.ForWalk());
-            overlay.Show();
-            walk = overlay;
-            walk.Closed += (_, _) =>
-            {
-                walk = null;
-                if (!IsVisible) Close();
-                else Refresh();
-            };
-            overlay.AddTray(() =>
-            {
-                Show();
-                WindowState = WindowState.Normal;
-                Activate();
-                if (walkOnly) Start(choice, resume: true);
-            });
-            if (walkOnly) Hide();
-            Refresh();
+            foreach (var pet in group.Pets) pet.SetWalk(start);
         }
-        catch (LoadError error)
-        {
-            walkOnly = false;
-            Refresh();
-            MessageBox.Show(this, error.Message, "산책을 시작할 수 없습니다", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
+        finally { configuring = false; }
+        OnPetChanged(Active);
     }
 }

@@ -17,6 +17,7 @@ DerivedData/
 nexon_api_key*
 watched_characters*
 *.json
+!/Windows/Tests/motion-v4.json
 *.png
 *.jpg
 *.jpeg

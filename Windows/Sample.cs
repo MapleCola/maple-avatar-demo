@@ -10,10 +10,17 @@ internal static class Sample
     private const int Ink = 0x183349, Deep = 0x295270, Shade = 0x6FB8BA, Teal = 0x20B8A5,
         Snow = 0xFAFFF4, Mist = 0xDCF3EA, Gold = 0xFFB343, Orange = 0xF26B37, Glow = 0x76FFDF;
 
-    public static Frame Make(Slot slot)
+    public static Frame Make(Slot slot, bool violet = false)
     {
         int id = slot.Motion.Id, index = slot.Index;
-        int[] pixels = new int[90000];
+        int[] pixels = System.Buffers.ArrayPool<int>.Shared.Rent(90000);
+        Array.Clear(pixels, 0, 90000);
+        try { return Draw(slot, violet, id, index, pixels); }
+        finally { System.Buffers.ArrayPool<int>.Shared.Return(pixels); }
+    }
+
+    private static Frame Draw(Slot slot, bool violet, int id, int index, int[] pixels)
+    {
         int unit = 2;
         bool ghost = id >= 34, prone = id is 4 or 12 or 33 or 37;
         bool walking = id is 2 or 3 or 34, sitting = id is 7 or 41, climbing = id is 8 or 9 or 38 or 39;
@@ -29,6 +36,11 @@ internal static class Sample
 
         void Box(int x, int y, int w, int h, int color)
         {
+            if (violet) color = color switch
+            {
+                Teal => 0x9164D9, Shade => 0xAF96DC, Glow => 0xFFE193, Orange => 0xE44981,
+                Gold => 0xFF91BC, Mist => 0xEADFFB, Deep => 0x59406E, Ink => 0x392552, _ => color
+            };
             for (int row = cy + y * unit; row < cy + (y + h) * unit; row++)
                 for (int col = cx + x * unit; col < cx + (x + w) * unit; col++)
                     if ((uint)row < 300 && (uint)col < 300)
@@ -67,11 +79,13 @@ internal static class Sample
         }
         if (!prone)
         {
-            Tile(-8, -13, 16, 10, Ink);
+            Tile(-8, -13, 16, sitting ? 9 : 10, Ink);
             if (!ghost)
             {
-                Boot(1 - stride, -6 - (index == 3 || jumping ? 2 : 0) - (sitting ? 4 : 0));
-                Boot(-9 + stride, -6 - (index == 1 && walking || climbing ? 2 : 0) - (sitting ? 4 : 0));
+                // The body bobs, but the planted boot remains on the 200px baseline.
+                int ground = id is 0 or 2 ? bob : 0;
+                Boot(1 - stride, -6 + ground - (index == 3 || jumping ? 2 : 0) - (sitting ? 4 : 0));
+                Boot(-9 + stride, -6 + ground - (index == 1 && walking || climbing ? 2 : 0) - (sitting ? 4 : 0));
             }
             else Tile(-6 + phase, -6, 10, 5, Shade);
         }
@@ -109,12 +123,50 @@ internal static class Sample
         Box(12, h + 8, 3, 4, Glow);
         foreach (int x in new[] { -10, 1 })
         {
-            int eyelid = (index == 2 && !walking && !attack) || id == 33 ? 3 : 0;
+            int eyelid = slot.Emotion switch { "E06.0" => 2, "E06.1" => 4, "E06.2" => 3, _ => (index == 2 && !walking && !attack) || id == 33 ? 3 : 0 };
+            if (slot.Emotion == "E01.0" && x == 1) eyelid = 4;
+            if (slot.Emotion == "E09.0")
+            {
+                Box(x, h + 9, 3, 1, Glow);
+                Box(x - 1, h + 10, 1, 2, Glow);
+                Box(x + 3, h + 10, 1, 2, Glow);
+                continue;
+            }
+            if (slot.Emotion == "E19.0")
+            {
+                for (int j = 0; j < 5; j++)
+                    Box(x + (x < 0 ? 2 - Math.Abs(j-2) : Math.Abs(j-2)), h + 8 + j, 1, 1, Glow);
+                continue;
+            }
+            if (slot.Emotion == "E03.0")
+            {
+                Box(x, h + 10, 3, 1, Glow);
+                Box(x + 1, h + 11, 2, 5, Snow);
+                continue;
+            }
+            if (slot.Emotion == "E04.0")
+            {
+                eyelid = 2;
+                for (int j = 0; j < 4; j++) Box(x + j, h + 7 + (x < 0 ? j : 3 - j) / 2, 1, 1, Orange);
+            }
+            if (slot.Emotion == "E05.0")
+            {
+                Box(x + 1, h + 10, 2, 2, Snow);
+                Box(x - 1, h + 13, 4, 1, Orange);
+                continue;
+            }
             Box(x, h + 8 + eyelid, 3, 5 - eyelid, Glow);
             if (eyelid == 0) Box(x, h + 8, 2, 2, Snow);
             Box(x - 1, h + 13, 4, 1, Orange);
         }
         Box(-5, h + 12, 3, 1, Glow);
+        if (slot.Emotion == "E05.0") Tile(12, h + 2, 3, 5, Glow);
+        if (slot.Emotion == "E09.0") Box(-5, h + 13, 3, 2, Glow);
+        if (slot.Emotion is "E02.0" or "E01.0")
+        {
+            Box(-6, h + 11, 1, 1, Glow);
+            Box(-2, h + 11, 1, 1, Glow);
+        }
         if (prone) cx += 8 * unit;
         int arm = (jumping || climbing) ? -23 + phase * 3 : -13 - stride / 2;
         int handX = attack ? -17 - index * 2 : -12 - stride / 2;
@@ -141,6 +193,6 @@ internal static class Sample
         // Five small indicators identify the active diagnostic motion variant.
         for (int i = 0; i < 6; i++)
             Box(-8 + 2 * i, h + 2, 1, 2, (id & (1 << i)) == 0 ? Shade : Orange);
-        return new Frame(BitmapSource.Create(300, 300, 96, 96, PixelFormats.Bgra32, null, pixels, 1200)) { IsSample = true };
+        return new Frame(BitmapSource.Create(300, 300, 96, 96, PixelFormats.Bgra32, null, pixels, 1200), slot.Compact) { IsSample = true };
     }
 }

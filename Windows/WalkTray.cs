@@ -1,0 +1,71 @@
+using System;
+using Forms = System.Windows.Forms;
+
+namespace Avatar;
+
+internal sealed record TrayCommands(Action Show, Action StopWalks, Action Exit);
+
+internal sealed class WalkTray : IDisposable
+{
+    private readonly Forms.ContextMenuStrip menu = new();
+    private readonly Forms.NotifyIcon icon;
+    private readonly System.Drawing.Icon? custom;
+
+    public WalkTray(PetGroup group, TrayCommands commands)
+    {
+        custom = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Show());
+        menu.Items.Add("숙제 표시 및 새로 고침", null, (_, _) => HomeworkDialog.Edit(group));
+        var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => SocialDialog.Edit(group));
+        var move = menu.Items.Add("캐릭터 드래그로 옮기기", null, (_, _) => group.Space.SetMove(!group.Space.Moving, MeetingSpace.Clock));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        var items = new Forms.ToolStripMenuItem[2];
+        for (int i = 0; i < items.Length; i++)
+        {
+            int index = i;
+            var button = items[i] = new Forms.ToolStripMenuItem();
+            button.Click += (_, _) =>
+            {
+                if (index >= group.Pets.Count) return;
+                var pet = group.Pets[index];
+                pet.SetWalk(!pet.WantsWalk);
+            };
+            menu.Items.Add(button);
+        }
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("산책만 중지", null, (_, _) => commands.StopWalks());
+        menu.Items.Add("앱 종료", null, (_, _) => commands.Exit());
+        menu.Opening += (_, _) =>
+        {
+            bool pair = group.Pets.Count == 2;
+            edit.Text = pair ? "산책 설정 · 크기와 동작  ·  " + SocialText.Bonds[(int)group.Space.Relationship] : "산책 설정 · 크기와 동작";
+            move.Text = group.Space.Moving ? "옮기기 취소" : "캐릭터 드래그로 옮기기 (20초)";
+            for (int i = 0; i < items.Length; i++)
+            {
+                items[i].Visible = pair;
+                if (!pair) continue;
+                var p = group.Pets[i];
+                items[i].Text = p.Spec.Caption.Replace("&", "&&") + "   ·   " +
+                    (p.WantsWalk ? "산책 중지" : p.Failure != null || p.WalkError != null ? "다시 시도" : "산책 시작");
+            }
+        };
+        icon = new Forms.NotifyIcon
+        {
+            Icon = custom ?? System.Drawing.SystemIcons.Application,
+            Text = "아바타 산책 · 두 번 클릭하면 동작 보기",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        icon.DoubleClick += (_, _) => commands.Show();
+    }
+
+    internal bool Registered => icon.Visible;
+
+    public void Dispose()
+    {
+        icon.Visible = false;
+        icon.Dispose();
+        menu.Dispose();
+        custom?.Dispose();
+    }
+}

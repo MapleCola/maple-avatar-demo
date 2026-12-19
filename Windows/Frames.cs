@@ -1,5 +1,7 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -12,39 +14,85 @@ namespace Avatar;
 
 internal sealed class Frame
 {
-    public BitmapSource Image { get; }
+    private const int Size = 300 * 300 * 4;
+    private BitmapSource? image;
+    private readonly byte[]? packed;
+    internal BitmapSource? Resident => image;
+    internal int StoredBytes => packed?.Length ?? 0;
+    public BitmapSource Image
+    {
+        get
+        {
+            if (image != null) return image;
+            var buffer = ArrayPool<byte>.Shared.Rent(Size);
+            try
+            {
+                if (!BrotliDecoder.TryDecompress(packed, buffer, out int length) || length != Size)
+                    throw new LoadError("프레임을 복원할 수 없습니다.");
+                return image = Create(buffer);
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer, true); }
+        }
+    }
+
+    private static BitmapSource Create(byte[] bytes)
+    {
+        var bitmap = BitmapSource.Create(300, 300, 96, 96, PixelFormats.Pbgra32, null, bytes, 1200);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    internal void ReleaseImage()
+    {
+        if (packed != null) image = null;
+    }
     public Int32Rect Bounds { get; }
     public string Fingerprint { get; }
     public bool Walkable { get; }
     public bool IsSample { get; init; }
 
-    public Frame(BitmapSource source)
+    public Frame(BitmapSource source, bool compact = false)
     {
         if (source.PixelWidth != 300 || source.PixelHeight != 300) throw new LoadError("이미지 크기 오류");
-        var converted = new FormatConvertedBitmap(source, PixelFormats.Pbgra32, null, 0);
-        byte[] raw = new byte[300 * 300 * 4];
-        converted.CopyPixels(raw, 1200, 0);
-        int left = 300, top = 300, right = -1, bottom = -1, solid = 0, clear = 0;
-        for (int i = 0; i < 90000; i++)
+        var converted = source.Format == PixelFormats.Pbgra32 ? source : new FormatConvertedBitmap(source, PixelFormats.Pbgra32, null, 0);
+        var raw = ArrayPool<byte>.Shared.Rent(Size);
+        try
         {
-            var a = raw[4 * i + 3];
-            if (a == 0) { clear++; continue; }
-            if (a > 64) solid++;
-            int x = i % 300, y = i / 300;
-            left = Math.Min(left, x);
-            top = Math.Min(top, y);
-            right = Math.Max(right, x);
-            bottom = Math.Max(bottom, y);
+            converted.CopyPixels(raw, 1200, 0);
+            int left = 300, top = 300, right = -1, bottom = -1, solid = 0, clear = 0;
+            for (int i = 0; i < 90000; i++)
+            {
+                var a = raw[4 * i + 3];
+                if (a == 0) { clear++; continue; }
+                if (a > 64) solid++;
+                int x = i % 300, y = i / 300;
+                left = Math.Min(left, x);
+                top = Math.Min(top, y);
+                right = Math.Max(right, x);
+                bottom = Math.Max(bottom, y);
+            }
+            if (right < 0) throw new LoadError("빈 이미지");
+            Walkable = solid > 100 && clear > 100;
+            Bounds = new(left, top, right - left + 1, bottom - top + 1);
+            Fingerprint = Convert.ToHexString(SHA256.HashData(raw.AsSpan(0, Size)));
+            if (!compact) image = Create(raw);
+            else
+            {
+                // Viewer-only images stay lossless in memory. No decoder, source stream or full bitmap retained.
+                var temp = ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(Size));
+                try
+                {
+                    if (!BrotliEncoder.TryCompress(raw.AsSpan(0, Size), temp, out int length, 1, 19))
+                        throw new LoadError("프레임을 저장할 수 없습니다.");
+                    packed = temp.AsSpan(0, length).ToArray();
+                }
+                finally { ArrayPool<byte>.Shared.Return(temp, true); }
+            }
         }
-        if (right < 0) throw new LoadError("빈 이미지");
-        Walkable = solid > 100 && clear > 100;
-        Bounds = new(left, top, right - left + 1, bottom - top + 1);
-        Fingerprint = Convert.ToHexString(SHA256.HashData(raw));
-        Image = BitmapSource.Create(300, 300, 96, 96, PixelFormats.Pbgra32, null, raw, 1200);
-        Image.Freeze();
+        finally { ArrayPool<byte>.Shared.Return(raw, true); }
     }
 
-    public static Frame Decode(byte[] data)
+    public static Frame Decode(byte[] data, bool compact = false)
     {
         ReadOnlySpan<byte> signature = [137, 80, 78, 71, 13, 10, 26, 10];
         if (data.Length is < 33 or >= 2_000_000 || !data.AsSpan().StartsWith(signature)
@@ -57,7 +105,7 @@ internal sealed class Frame
             using var stream = new MemoryStream(data, false);
             var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
             if (decoder.Frames.Count != 1) throw new LoadError("이미지 형식 오류");
-            return new Frame(decoder.Frames[0]);
+            return new Frame(decoder.Frames[0], compact);
         }
         catch (Exception ex) when (ex is not LoadError and not OutOfMemoryException)
         {
@@ -77,9 +125,11 @@ internal sealed class Frame
     }
 }
 
-internal sealed class Slot(Motion motion, int index)
+internal sealed class Slot(Motion motion, int index, string emotion = "E00")
 {
     public string Code => motion.Action(index);
+    public string Emotion => emotion;
+    public bool Compact => emotion != "E00" || motion.Id is not (0 or 2);
     public Motion Motion => motion;
     public int Index => index;
     public Frame? Frame { get; set; }
@@ -130,6 +180,53 @@ internal sealed class Library
         if (!slot.Pending) return;
         slot.Error = message;
         Failed++;
+    }
+
+    public void ReopenFailures(bool retryWalk)
+    {
+        foreach (var slot in Groups.SelectMany(g => g))
+        {
+            if (slot.Error == null) continue;
+            slot.Error = null;
+            Failed--;
+        }
+        if (!retryWalk) return;
+        var walk = WalkSlots.ToArray();
+        var names = new HashSet<string>();
+        foreach (var slot in walk)
+        {
+            if (slot.Frame is not { } f || f.Walkable && names.Add(f.Fingerprint)) continue;
+            slot.Frame = null;
+            slot.Duplicate = null;
+        }
+        seen.Clear();
+        Loaded = 0;
+        Bounds = Rect.Empty;
+        foreach (var slot in Groups.SelectMany(g => g))
+        {
+            if (slot.Frame is not { } good) continue;
+            slot.Frame = null;
+            slot.Duplicate = null;
+            Store(slot, good);
+        }
+    }
+
+    private int displayed = -1;
+    public void Display(int motion)
+    {
+        if (displayed == motion) return;
+        if (displayed >= 0)
+            foreach (var slot in Groups[displayed]) slot.Frame?.ReleaseImage();
+        displayed = motion;
+    }
+
+    public void Clear()
+    {
+        Display(-1);
+        foreach (var group in Groups)
+            foreach (var slot in group) slot.Frame = null;
+        seen.Clear();
+        Loaded = 0;
     }
 
     public Frame[] ForWalk()
