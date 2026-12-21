@@ -12,8 +12,29 @@ internal sealed class ClimbFrames(Library library)
     public Frame? Jump => Air.Frame;
     public bool Active => motion!=0;
     private static bool Usable(Slot s) => s.Error==null && s.Frame?.Walkable!=false;
-    public bool Enabled(bool rope) => !blocked && Usable(Air) &&
-        Usable(library.Groups[rope?9:8][0]) && Usable(library.Groups[rope?9:8][1]);
+    public bool Loaded(bool rope)
+    {
+        var slots=library.Groups[rope?9:8];
+        return Jump!=null && slots[0].Frame!=null && slots[1].Frame!=null;
+    }
+    public bool Enabled(bool rope)
+    {
+        var slots=library.Groups[rope?9:8];
+        if (!Usable(Air) || !Usable(slots[0]) || !Usable(slots[1])) return false;
+        // A transient request failure must not start another request loop. A
+        // different, already cached family remains usable without network access.
+        if (!Loaded(rope)) return !blocked;
+        var first=slots[0].Frame!;
+        var second=slots[1].Frame!;
+        if(first.Fingerprint==second.Fingerprint) return false;
+        foreach(int id in WalkIds)
+            foreach(var slot in library.Groups[id])
+                if(slot.Frame is { } f && (f.Fingerprint==first.Fingerprint ||
+                    f.Fingerprint==second.Fingerprint || f.Fingerprint==Jump!.Fingerprint))
+                    return false;
+        return true;
+    }
+    private static readonly int[] WalkIds=[0,2];
     public void Request(bool rope)
     {
         int id = rope ? 9 : 8;
@@ -39,14 +60,10 @@ internal sealed class ClimbFrames(Library library)
     // Also allow for equipment outside the normal walking envelope.
     public FrameRoute? Fit(FrameRoute route,double scale)
     {
-        if(!Ready) return null;
-        var first=Frame(0)!;
-        var second=Frame(1)!;
-        if(first.Fingerprint==second.Fingerprint) return null;
-        foreach(var slot in library.WalkSlots)
-            if(slot.Frame!=null && (slot.Frame.Fingerprint==first.Fingerprint ||
-                slot.Frame.Fingerprint==second.Fingerprint || slot.Frame.Fingerprint==Jump!.Fingerprint))
-                return null;
+        if(!Loaded(route.Rope) || !Enabled(route.Rope)) return null;
+        var slots=library.Groups[route.Rope?9:8];
+        var first=slots[0].Frame!;
+        var second=slots[1].Frame!;
         var work=route.Area.Work;
         double high=work.Top+4*route.Area.Dpi;
         bool FitsWidth(Frame frame)

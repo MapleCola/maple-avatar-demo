@@ -79,6 +79,28 @@ internal sealed class MeetingSpace
     private Walker? drag;
     private double grabOffset;
     public Bond Relationship { get; set; }
+    // A session-wide safety switch. Enabling direct hit testing never arms a
+    // gesture, schedules images, or suspends normal movement.
+    public bool DirectDrag { get; private set; } = true;
+    public void SetDirectDrag(bool enabled)
+    {
+        if (DirectDrag==enabled) return;
+        DirectDrag=enabled;
+        if (Moving) SetMove(false,0);
+        else ModeChanged?.Invoke();
+    }
+    public bool BeginDrag(Walker actor,double x,double now)
+    {
+        if (!DirectDrag || Moving || actors[actor.Lane]!=actor ||
+            actor is not { Ready:true, Idle:false, Occluded:false, InTransit:false }) return false;
+        Cancel();
+        Moving=true;
+        expires=now+20;
+        if (!Grab(actor,x,now)) { SetMove(false,now); return false; }
+        ModeChanged?.Invoke();
+        return true;
+    }
+
     public bool Moving { get; private set; }
     public bool Dragging => drag != null;
     public bool IsHeld(Walker actor) => drag == actor;

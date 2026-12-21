@@ -43,6 +43,13 @@ internal static partial class Checks
         {
             try
             {
+                if (args.Contains("--direct-only"))
+                {
+                    await CheckDirect();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
                 if (args.Contains("--intensity-only"))
                 {
                     CheckIntensity();
@@ -164,6 +171,7 @@ internal static partial class Checks
                                                 await CheckBehavior();
                                                 await CheckClimb();
                                                 CheckIntensity();
+                                                await CheckDirect();
                                             }
                                         }
                                     }

@@ -231,7 +231,7 @@ internal sealed class PetSession : IDisposable
                 catch (LoadError error) when (optional)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (climbing) Actor.Rails.Fail();
+                    if (climbing && error.Kind!=Problem.Invalid) Actor.Rails.Fail();
                     if (grip) Actor.Faces.Complete(slot, version, null, error.Kind);
                     else if (flight)
                     {
