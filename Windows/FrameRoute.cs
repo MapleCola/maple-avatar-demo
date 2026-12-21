@@ -65,7 +65,7 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
 
     // Try side travel for windows whose real top is unreachable or too close to the screen.
     public static IEnumerable<FrameRoute> Routes(Scene scene, DesktopArea home, Rect bounds,
-        int lane,int size,Ground from,bool rope)
+        int lane,int size,Ground from,bool rope,nint repeat=0)
     {
         if(from.Id!=0) yield break;
         var body=WalkTrack.Place(home.Floor,bounds,lane,out _,false,size);
@@ -76,7 +76,10 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
             var fit=WalkTrack.Place(a,bounds,lane,out bool ok,true,size);
             double s=body.TravelScale;
             double head=a.Frame.Top-a.Work.Top-body.AnchorY;
-            if (head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height))
+            // A safe high window may also have an accessible side. On a repeat visit
+            // offer that side without pre-empting the first jump or a fresh destination.
+            bool repeatHigh=a.Target==repeat && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
+            if (repeatHigh || head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height))
             {
                 var c=Corridor.For(a,fit,true);
                 var parts=ok ? WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,covers):null;
@@ -88,7 +91,7 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
                         route=Make(a,from,body,covers,side,rope,p);
                         if(route.HasValue)break;
                     }
-                    route??=Make(a,from,body,covers,side,rope,null);
+                    if (!repeatHigh) route??=Make(a,from,body,covers,side,rope,null);
                     if(route is {} r)yield return r;
                 }
             }

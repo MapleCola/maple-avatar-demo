@@ -79,18 +79,23 @@ internal sealed class ClimbPlanner(Rect bounds,int lane)
         Preferred=false;
     }
 
-    public FrameRoute? Pick(Scene scene,DesktopArea home,Walker actor,Ground from,int size)
+    public FrameRoute? Pick(Scene scene,DesktopArea home,Walker actor,Ground from,int size,nint repeat=0)
     {
         bool rope=((completed+lane)&1)==0;
         if (!actor.Rails.Enabled(rope)) rope=!rope;
         if (!actor.Rails.Enabled(rope)) return null;
         double score=double.PositiveInfinity;
         FrameRoute? chosen=null;
-        foreach(var route in FrameRoute.Routes(scene,home,bounds,lane,size,from,rope))
+        foreach(var route in FrameRoute.Routes(scene,home,bounds,lane,size,from,rope,repeat))
         {
             if (!actor.CanWalk && Math.Abs(route.X-actor.X)>.001 ||
                 Passage.StopAtPeer(actor,route.X)!=route.X) continue;
             if (!Passage.Free(actor,route)) continue;
+            if (actor.Rails.Loaded(rope))
+            {
+                var body=WalkTrack.Place(home.Floor,bounds,lane,out _,actor.Space.Registered==1,size);
+                if(actor.Rails.Fit(route,body.Scale)==null) continue;
+            }
             double cost=Math.Abs(route.X-actor.X)/home.Work.Width +
                 (last?.X==route.X ? 4 : older?.X==route.X ? 2 : 0) +
                 (last?.Area.Target==route.Area.Target ? .65 : 0);

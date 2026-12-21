@@ -205,7 +205,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             var body=WalkTrack.Place(home.Floor,bounds,lane,out _,solo,SizePercent);
             if (actor.Rails.Fit(rail,body.Scale) is not { } fitted)
             {
-                actor.Rails.Fail();
+                // Geometry can fail on just this side. Do not poison other routes.
                 Cancel(actor);
                 return null;
             }
@@ -261,7 +261,8 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         var normal=Select(scene,home,actor,ground,solo);
         origin=ground;
         if (ground.Id==0 && (Climber.Preferred || normal==null) &&
-            Climber.Pick(scene,home,actor,ground,SizePercent) is { } rail)
+            Climber.Pick(scene,home,actor,ground,SizePercent,
+                normal is {HighLimit:>0} again && again.Area.Target==last ? last : 0) is { } rail)
         {
             clearFloor=false;
             climbing=rail;

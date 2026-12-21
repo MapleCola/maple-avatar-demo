@@ -206,11 +206,11 @@ public partial class Gallery : Window
         if (!pair) return;
         var space = group.Space;
         BondLabel.Content = "둘의 관계   ·   " + SocialText.Bonds[(int)space.Relationship] + "  ›";
-        PreviewRelation.Text = space.Moving ? "한 명을 원하는 위치로 끌어 놓으세요. 20초 뒤 꺼집니다." :
+        PreviewRelation.Text = space.Moving ? "원하는 위치에서 마우스 버튼을 놓으세요." :
             SocialText.Examples[(int)space.Relationship];
         MoveButton.IsEnabled = Walking;
-        MoveButton.Content = space.Moving ? "옮기기 취소" : "드래그로 옮기기";
-        MoveButton.Background = space.Moving ? Soft : Brushes.White;
+        MoveButton.Content = space.DirectDrag ? "바로 드래그 켜짐" : "바로 드래그 꺼짐";
+        MoveButton.Background = space.DirectDrag ? Soft : Brushes.White;
         for (int i = 0; i < 2; i++)
         {
             var pet = group.Pets[i];
@@ -410,7 +410,7 @@ public partial class Gallery : Window
     private void EditSocial(object sender, RoutedEventArgs e) => SocialDialog.Edit(group, this);
 
     private void SwitchMove(object sender, RoutedEventArgs e) =>
-        group.Space.SetMove(!group.Space.Moving, MeetingSpace.Clock);
+        group.Space.SetDirectDrag(!group.Space.DirectDrag);
 
     private void ConnectClick(object sender, RoutedEventArgs e) => OpenPicker();
 

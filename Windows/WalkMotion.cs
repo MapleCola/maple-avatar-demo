@@ -145,8 +145,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         walkedSeconds = 0;
         if (ascentRun is { } run)
         {
-            bool activeTrip = actor.CanJump && !idle && !returned && !step.Waking && !scene.Block.Present &&
-                !actor.Occluded && !actor.Space.Moving && !actor.Space.Reacting && actor.Rails.Ready &&
+            bool activeTrip = actor.CanJump && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
+                !actor.Occluded && (!actor.Space.Moving || actor.Space.Dragging && !actor.Space.IsHeld(actor)) && !actor.Space.Reacting && actor.Rails.Ready &&
                 actor.SizePercent==size && run.Tick(scene,excursion.Climber,actor,size,now,dt);
             if (activeTrip && run.Pose.Phase is not (RailPhase.Arrive or RailPhase.Back))
                 return run.Draw(actor);
@@ -211,7 +211,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             pinned = area;
         }
         var block = scene.Block;
-        bool interrupted = idle || step.Waking || returned || block.Present || actor.Space.IsHeld(actor) || actor.Occluded;
+        bool interrupted = idle || step.Waking || returned || block.BlocksTravel(area.Work) || actor.Space.IsHeld(actor) || actor.Occluded;
         bool deferTrip = actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging;
         if (takeoff != null && (interrupted || deferTrip || !actor.Options.HighJump && highFlight ||
             !actor.CanJump && transit.Point.Mode==TravelMode.Prepare))
@@ -268,7 +268,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             }
         }
         DisplayArea = area;
-        if (!started) firstBlock = block;
+        if (!started) firstBlock = block.BlocksTravel(area.Work) ? block : default;
         bool release = avoid && firstBlock != block;
         if (release) { avoid = false; firstBlock = default; }
         if (area != previous || release)

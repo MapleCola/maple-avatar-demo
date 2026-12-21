@@ -15,10 +15,10 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     internal static extern int GetStyle(IntPtr window, int index = ExtendedStyle);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
-    private static extern int SetStyle(IntPtr window, int index, int style);
+    internal static extern int SetStyle(IntPtr window, int index, int style);
 
     [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(nint hwnd, nint order, int x, int y, int width, int height, uint flags);
+    internal static extern bool SetWindowPos(nint hwnd, nint order, int x, int y, int width, int height, uint flags);
 
     private Frame[] frames;
     private readonly Canvas canvas = new() { ClipToBounds = true };
@@ -49,8 +49,9 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private Walker? actor;
     private Homework? homework;
     private TaskBadge? badge;
+    private BadgeOverlay? badgeHost;
     private Size previousSize;
-    private Point spriteOffset = new(double.NaN, double.NaN), badgeOffset = new(double.NaN, double.NaN);
+    private Point spriteOffset = new(double.NaN, double.NaN);
     public void BindHomework(Homework tracker)
     {
         homework = tracker;
@@ -63,7 +64,6 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (badge == null && homework.Enabled)
         {
             badge = new TaskBadge();
-            canvas.Children.Add(badge);
         }
         badge?.Update(homework);
     }
@@ -76,77 +76,120 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     internal double SourceScale => path.Scale;
     internal TravelMode Travel { get; private set; }
     internal bool Released => closed && painted == null && source == null && !subscribed && setAir == null && air == null && actor == null && rest == null &&
-        setRest == null && homework == null && badge == null && sprite.Source == null && frames.Length == 0 && hwnd == 0;
+        setRest == null && homework == null && badge == null && badgeHost==null && !gesture.Pressed && sprite.Source == null && frames.Length == 0 && hwnd == 0;
 
     public void Bind(Walker walker)
     {
         actor = walker;
         walker.Interactive += SetInteractive;
+        walker.Space.ModeChanged += RefreshInput;
     }
 
     internal static int InputStyle(int style, bool move) =>
         (move ? style & ~PassThrough : style | PassThrough) | ToolWindow | NoActivate;
 
+    private readonly DirectDrag gesture=new();
+    private bool accepting;
     private void SetInteractive(bool move)
     {
-        if (closed || hwnd == 0) return;
-        if (!move) driver.Release();
-        if (move && badge != null) badge.Visibility = Visibility.Collapsed;
-        int style = InputStyle(GetStyle(hwnd), move);
-        SetStyle(hwnd, ExtendedStyle, style);
-        IsHitTestVisible = move;
-        Cursor = move ? Cursors.SizeAll : null;
-        if (!move && IsMouseCaptured) ReleaseMouseCapture();
+        if (closed) return;
+        if (!move)
+        {
+            driver.Release();
+            CancelPress();
+        }
+        RefreshInput();
+    }
+
+    private void RefreshInput()
+    {
+        if (closed || hwnd==0) return;
+        bool active=actor!=null && (actor.Space.IsHeld(actor) ||
+            painted.HasValue && DirectDrag.Available(actor));
+        if (accepting==active) return;
+        SetStyle(hwnd,ExtendedStyle,InputStyle(GetStyle(hwnd),active));
+        if (((GetStyle(hwnd)&PassThrough)==0)!=active) return;
+        accepting=IsHitTestVisible=active;
+        Cursor=active ? Cursors.SizeAll : null;
     }
 
     private Point Physical(MouseEventArgs args) => PointToScreen(args.GetPosition(this));
 
     private bool HasPixel(Point pointer) =>
-        painted is { } drawing && actor is { Ready:true, InTransit:false, Idle:false, Occluded:false } &&
-        Grip.Hit(drawing,pointer,path.Scale,Current.Right,hitPixel);
+        painted is { } drawing && actor!=null && DirectDrag.Available(actor) &&
+        DirectDrag.Hits(drawing,pointer,path.Scale,Current.Right,actor.Badge,hitPixel);
 
     private IntPtr HitTestOverlay(IntPtr handle, int message, IntPtr w, IntPtr l, ref bool handled)
     {
-        if (message != 0x84 || IsMouseCaptured) return IntPtr.Zero; // WM_NCHITTEST
-        long packed = l.ToInt64();
-        var pointer = new Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
-        if (IsHitTestVisible && HasPixel(pointer)) return IntPtr.Zero;
-        handled = true;
-        return new IntPtr(-1); // HTTRANSPARENT for padding, alpha holes and badge space
+        if (message==0x1f) CancelPress(); // WM_CANCELMODE
+        if (message==0x21 && accepting) // WM_MOUSEACTIVATE
+        {
+            handled=true;
+            return new IntPtr(3); // MA_NOACTIVATE
+        }
+        if (message!=0x84 || IsMouseCaptured) return IntPtr.Zero;
+        long packed=l.ToInt64();
+        var pointer=new Point(unchecked((short)packed),unchecked((short)(packed>>16)));
+        if (accepting && HasPixel(pointer)) return IntPtr.Zero;
+        handled=true;
+        return new IntPtr(-1);
+    }
+
+    private void CancelPress()
+    {
+        if (actor!=null) gesture.End(actor,driver);
+        if (IsMouseCaptured) ReleaseMouseCapture();
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (actor == null || !actor.Space.Moving || painted is not { } drawing) return;
-        var pointer = Physical(e);
-        if (!HasPixel(pointer) || !actor.Space.Grab(actor, pointer.X, MeetingSpace.Clock)) return;
-        driver.Grab(pointer,drawing,path.Scale,Current);
-        if (!CaptureMouse()) actor.Space.SetMove(false, MeetingSpace.Clock);
-        e.Handled = true;
+        if (actor==null || !accepting || painted is not { } drawing ||
+            !gesture.Press(actor,Physical(e),drawing,path.Scale,Current,dpi,MeetingSpace.Clock,hitPixel)) return;
+        if (!CaptureMouse()) CancelPress();
+        e.Handled=true;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (actor == null || !IsMouseCaptured || !actor.Space.IsHeld(actor)) return;
-        driver.Move(Physical(e));
-        e.Handled = true;
+        if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
+        if (e.LeftButton!=MouseButtonState.Pressed || !gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock))
+            CancelPress();
+        e.Handled=true;
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (actor == null || !IsMouseCaptured || !actor.Space.IsHeld(actor)) return;
-        driver.Move(Physical(e));
-        actor.Space.SetMove(false, MeetingSpace.Clock);
-        e.Handled = true;
+        if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
+        gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock);
+        CancelPress();
+        e.Handled=true;
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        if (!gesture.Pressed) return;
+        CancelPress();
+        e.Handled=true;
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         base.OnLostMouseCapture(e);
-        if (actor != null && actor.Space.IsHeld(actor)) actor.Space.SetMove(false, MeetingSpace.Clock);
+        if (actor!=null) gesture.End(actor,driver);
+    }
+
+    // Non-activating HWNDs may receive fewer moves outside the client area.
+    // Only sample the pointer during our own capture, using the existing draw clock.
+    private void UpdatePress(double now)
+    {
+        if (actor==null || !gesture.Pressed) return;
+        if (!IsMouseCaptured || !gesture.Valid(actor,now) || Mouse.LeftButton!=MouseButtonState.Pressed ||
+            !gesture.Track(actor,driver,PointToScreen(Mouse.GetPosition(this)),now))
+            CancelPress();
     }
 
     public void Bind(RestFrames stack, Action<bool> callback)
@@ -186,7 +229,6 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             SetStyle(handle, ExtendedStyle, GetStyle(handle) | flags);
             if ((GetStyle(handle) & flags) != flags)
                 throw new LoadError("산책 창의 클릭 통과 설정에 실패했습니다.");
-            if (actor?.Space.Moving == true) SetInteractive(true);
             UpdatePosition(MeetingSpace.Clock);
         };
         DpiChanged += (_, _) => resize = true;
@@ -201,6 +243,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         Closed += (_, _) =>
         {
             closed = true;
+            CancelPress();
             if (source is { IsDisposed: false }) source.RemoveHook(HitTestOverlay);
             source = null;
             painted = null;
@@ -208,11 +251,16 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             subscribed = false;
             air = null;
             setAir = null;
-            if (actor != null) actor.Interactive -= SetInteractive;
+            if (actor != null)
+            {
+                actor.Interactive -= SetInteractive;
+                actor.Space.ModeChanged -= RefreshInput;
+            }
             actor = null;
             if (homework != null) homework.Changed -= BadgeChanged;
             homework = null;
-            if (badge != null) canvas.Children.Remove(badge);
+            badgeHost?.Dispose();
+            badgeHost=null;
             badge = null;
             guide.Update(null,Rect.Empty,1,1);
             sprite.Source = null;
@@ -256,6 +304,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private void UpdatePosition(double now)
     {
         if (closed || hwnd == 0) return;
+        UpdatePress(now);
         scene.Update(now);
         var area = scene.Area;
         if (area == null)
@@ -309,7 +358,8 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
                     areaValue.Dpi, lane, neighbor?.Body ?? Rect.Empty, neighbor?.Badge ?? Rect.Empty);
             }
         }
-        var host = GuideLayout.View(scene.Block.Present ? null : result.Climbing,placed.Host,areaValue.Work,path.Scale);
+        var climbing=scene.Block.BlocksTravel(areaValue.Work) ? null : result.Climbing;
+        var host = GuideLayout.View(climbing,original,areaValue.Work,path.Scale);
         // The badge and transparent walking envelope must not decide visibility of the body.
         var mask = Occlusion.For(scene.Block, drawing.Ink, placed.Badge);
         if (mask.HideBadge) placed = placed with { Badge = Rect.Empty };
@@ -318,13 +368,17 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         {
             actor.Badge = placed.Badge;
             actor.Occluded = mask.BodyHit;
-            if (mask.BodyHit && actor.Space.IsHeld(actor)) actor.Space.SetMove(false, 0);
+            if (gesture.Pressed && (mask.BodyHit || !gesture.Valid(actor,now))) CancelPress();
         }
-        guide.Update(scene.Block.Present ? null : result.Climbing,host,path.Scale,device);
+        guide.Update(climbing,host,path.Scale,device);
         ApplyOcclusion(mask,host,device);
+        if (badge!=null && IsLoaded && !placed.Badge.IsEmpty && !mask.Full)
+            (badgeHost??=new BadgeOverlay(this,badge)).Place(placed.Badge);
+        else badgeHost?.Conceal();
         if (mask.Full)
         {
             painted = null;
+            RefreshInput();
             driver.ForgetDrawing();
             return;
         }
@@ -349,24 +403,10 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             else resize = true;
         }
 
-        if (badge != null)
-        {
-            var visibility = placed.Badge.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
-            if (badge.Visibility != visibility) badge.Visibility = visibility;
-            if (!placed.Badge.IsEmpty)
-            {
-                var offset = new Point((placed.Badge.X - x) / device, (placed.Badge.Y - y) / device);
-                if (offset != badgeOffset)
-                {
-                    badgeOffset = offset;
-                    Canvas.SetLeft(badge, offset.X);
-                    Canvas.SetTop(badge, offset.Y);
-                }
-            }
-        }
         if (!resize && actor != null)
             driver.RecordDrawing(drawing.Center, drawing.ContactY);
         painted = drawing;
+        RefreshInput();
         var bitmap = chosen.Image;
         if (sprite.Source != bitmap) sprite.Source = bitmap;
         double direction = Current.Right ? -1 : 1;

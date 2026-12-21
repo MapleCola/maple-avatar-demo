@@ -17,7 +17,11 @@ internal sealed class WalkTray : IDisposable
         menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Show());
         menu.Items.Add("숙제 표시 및 새로 고침", null, (_, _) => HomeworkDialog.Edit(group));
         var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => SocialDialog.Edit(group));
-        var move = menu.Items.Add("캐릭터 드래그로 옮기기", null, (_, _) => group.Space.SetMove(!group.Space.Moving, MeetingSpace.Clock));
+        var move = new Forms.ToolStripMenuItem("캐릭터 바로 드래그") {
+            ToolTipText = "끄면 캐릭터 위의 클릭도 아래 창으로 전달됩니다."
+        };
+        move.Click += (_, _) => group.Space.SetDirectDrag(!group.Space.DirectDrag);
+        menu.Items.Add(move);
         menu.Items.Add(new Forms.ToolStripSeparator());
         var items = new Forms.ToolStripMenuItem[2];
         for (int i = 0; i < items.Length; i++)
@@ -39,7 +43,7 @@ internal sealed class WalkTray : IDisposable
         {
             bool pair = group.Pets.Count == 2;
             edit.Text = pair ? "산책 설정 · 크기와 동작  ·  " + SocialText.Bonds[(int)group.Space.Relationship] : "산책 설정 · 크기와 동작";
-            move.Text = group.Space.Moving ? "옮기기 취소" : "캐릭터 드래그로 옮기기 (20초)";
+            move.Checked = group.Space.DirectDrag;
             for (int i = 0; i < items.Length; i++)
             {
                 items[i].Visible = pair;

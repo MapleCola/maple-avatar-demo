@@ -77,8 +77,8 @@
     Padding="12,8" Visibility="Collapsed">
    <StackPanel>
     <DockPanel Margin="6,0,6,6">
-     <Button x:Name="MoveButton" DockPanel.Dock="Right" Content="드래그로 옮기기" FontSize="12" Padding="10,4" Click="SwitchMove"
-       ToolTip="캐릭터를 원하는 위치로 끌어 놓으면 아래 발판에 서고 클릭 통과로 돌아갑니다."/>
+     <Button x:Name="MoveButton" DockPanel.Dock="Right" Content="바로 드래그 켜짐" FontSize="12" Padding="10,4" Click="SwitchMove"
+       ToolTip="걷는 캐릭터를 바로 끌어 놓으세요. 끄면 몸 위의 클릭도 아래 창으로 전달됩니다."/>
      <Button x:Name="BondLabel" DockPanel.Dock="Left" FontSize="13" Padding="9,3" Background="#DDF4EC"
         Foreground="#046455" BorderThickness="0" Click="EditSocial"/>
      <TextBlock x:Name="PreviewRelation" VerticalAlignment="Center" FontSize="12" Foreground="#526972"

@@ -88,8 +88,12 @@ internal static partial class Checks
             Check(dx0>8 && dx1>5 && dx0>dx1 && Math.Abs((actor.Walked-d0)/(peer.Walked-d1)-1.6)<.1,
                 "both sample overlays physically move at distinct selected rates");
             int mask=WalkWindow.NoActivate|WalkWindow.PassThrough|WalkWindow.ToolWindow|0x80000;
+            Check(surfaces.All(w=>(WalkWindow.GetStyle(new WindowInteropHelper(w).Handle)&mask)==(mask&~WalkWindow.PassThrough)
+                && !w.IsActive),"walking pets accept direct drag without activation");
+            group.Space.SetDirectDrag(false);
             Check(surfaces.All(w=>(WalkWindow.GetStyle(new WindowInteropHelper(w).Handle)&mask)==mask && !w.IsActive),
                 "both overlay HWNDs are transparent, nonactivating tool windows");
+            group.Space.SetDirectDrag(true);
             double originalY=ledge.PointToScreen(new Point()).Y;
             Check(Math.Abs(a.DrawnContactY-originalY)<=1 && Math.Abs(b.DrawnContactY-originalY)<=1,
                 "both painted feet at the physical ledge");

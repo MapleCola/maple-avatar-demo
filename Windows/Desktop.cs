@@ -18,6 +18,10 @@ internal readonly record struct DesktopArea(Rect Work, double Dpi, nint Target =
 
 internal readonly record struct ScreenBlock(bool Present, Rect? Bounds)
 {
+    // A taskbar touches Work.Bottom without covering a single work pixel.
+    // A popup of unknown extent still blocks planning on every monitor.
+    public bool BlocksTravel(Rect work) => Present && (Bounds is not { } b ||
+        b.Left<work.Right && b.Right>work.Left && b.Top<work.Bottom && b.Bottom>work.Top);
     public bool Covers(Rect area) => Present && (Bounds == null || area.IntersectsWith(Bounds.Value));
 
     public Corridor AvoidAtStart(Corridor route)
@@ -101,7 +105,7 @@ internal sealed class Scene(IEnvironmentSource source)
         foreach(var item in Supports(floor))
         {
             list.Add(item);
-            if(list.Count==64) break;
+            if(list.Count==WindowBand.MaxSurfaces) break;
         }
         surveyed=floor;
         snapshot=list;
@@ -167,6 +171,32 @@ internal sealed class Scene(IEnvironmentSource source)
             Area = incoming;
             candidate = null;
         }
+    }
+}
+
+// Count physical handles separately from viable surfaces. Hidden tool windows
+// are common above foreground applications. Never confirm an incomplete Z prefix.
+internal static class WindowBand
+{
+    internal const int MaxHandles=256, MaxSurfaces=64;
+    public static IEnumerable<DesktopArea> Read(nint first,Func<nint,nint> next,
+        Func<nint,DesktopArea?> inspect,Func<nint,bool> maximized,DesktopArea floor,DesktopArea? target)
+    {
+        nint h=first;
+        int seen=0;
+        int limit=MaxHandles-(target.HasValue?1:0);
+        for(int i=0;i<limit && h!=0;i++,h=next(h))
+        {
+            if(inspect(h) is not { } area || area.Work!=floor.Work) continue;
+            if(area.Target==0)
+            {
+                if(maximized(h)) yield break;
+                continue;
+            }
+            yield return area;
+            if(++seen>=MaxSurfaces) yield break;
+        }
+        if(h==0 && target is { } t && inspect(t.Target)==t) yield return t;
     }
 }
 
@@ -238,35 +268,16 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     // Stop without confirming the handle on overflow, stale geometry or a maximized cover.
     public IEnumerable<DesktopArea> Through(DesktopArea target)
     {
-        nint shell = GetShellWindow();
-        nint h = GetWindow(target.Target,3); // GW_HWNDPREV
-        for (int i=1; i<64 && h!=0; i++, h=GetWindow(h,3))
-        {
-            if (Inspect(h,shell) is not { } window || window.Work != target.Work) continue;
-            if (window.Target == 0)
-            {
-                if (IsZoomed(h)) yield break;
-                continue;
-            }
-            yield return window;
-        }
-        if (h == 0 && Inspect(target.Target,shell) == target) yield return target;
+        nint shell=GetShellWindow();
+        return WindowBand.Read(GetWindow(target.Target,3),h=>GetWindow(h,3),
+            h=>Inspect(h,shell),IsZoomed,target.Floor,target);
     }
 
     public IEnumerable<DesktopArea> Supports(DesktopArea floor)
     {
-        nint shell = GetShellWindow();
-        nint h = GetTopWindow(0);
-        for (int i=0; i<64 && h!=0; i++, h=GetWindow(h,2))
-        {
-            if (Inspect(h,shell) is not { } window || window.Work != floor.Work) continue;
-            if (window.Target == 0)
-            {
-                if (IsZoomed(h)) yield break;
-                continue;
-            }
-            yield return window;
-        }
+        nint shell=GetShellWindow();
+        return WindowBand.Read(GetTopWindow(0),h=>GetWindow(h,2),
+            h=>Inspect(h,shell),IsZoomed,floor,null);
     }
 
     private static DesktopArea? Describe(nint monitor, nint hwnd, Rect frame)
@@ -316,7 +327,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         if (!blocked && Inspect(foreground, shell) is { } front) return front;
         // Our viewer may still be on top. Scan only if the active window is ineligible.
         nint h = GetTopWindow(0);
-        for (int count = 0; count < 64 && h != 0; count++, h = GetWindow(h, 2))
+        for (int count = 0; count < WindowBand.MaxHandles && h != 0; count++, h = GetWindow(h, 2))
             if (h != foreground && Inspect(h, shell) is { } window) return window;
         return Measure(foreground);
     }
