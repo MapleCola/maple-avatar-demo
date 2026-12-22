@@ -70,7 +70,7 @@ internal static partial class Checks
     {
         using var mock = new Nexon(new Stub(_ => Json(RosterFixture())));
         var roster = await mock.ListCharacters("fixture", default);
-        var picker = new ConnectWindow(roster);
+        var picker = new ConnectionPanel(roster);
         try
         {
             var rows = picker.Members.SelectedItems;
@@ -87,7 +87,7 @@ internal static partial class Checks
             var next = picker.SelectedPets();
             Check(next.Any(p => p.Character?.Id == roster.Members[9].Id) &&
                 next.Any(p => p.Character?.Id == roster.Members[2].Id), "replace only one of two selected rows");
-            var reopened = new ConnectWindow(roster, selected: next.Select(s => s.Character!).ToArray());
+            var reopened = new ConnectionPanel(roster, selected: next.Select(s => s.Character!).ToArray());
             try
             {
                 Check(reopened.SelectedPets().Length == 2 && reopened.Confirm.IsEnabled, "reopen with both selections preserved");
@@ -325,9 +325,10 @@ internal static partial class Checks
         });
         try
         {
+            gallery.Navigate(StudioPage.Motions);
             gallery.Configure(PetSpec.Samples(true), false);
             await Until(() => group.Pets.All(p => !p.Loading));
-            Check(trays.Count == 1 && windows.Count == 2 && gallery.Walking && gallery.PairBar.Visibility == Visibility.Visible,
+            Check(trays.Count == 1 && windows.Count == 2 && gallery.Walking && gallery.SettingsPage.PairBar.Visibility == Visibility.Visible,
                 "one shared tray for two gallery walkers");
             gallery.Select(2);
             gallery.Player.Freeze(2);
@@ -351,7 +352,7 @@ internal static partial class Checks
             gallery.SetAll(true);
             Check(trays.Count == 2 && windows.Count(w => w.Open) == 2, "global restart reuses loaded frames");
             gallery.Configure(PetSpec.Samples(false), false);
-            Check(gallery.PairBar.Visibility == Visibility.Collapsed && group.Pets.Count == 1 &&
+            Check(gallery.SettingsPage.PairBar.Visibility == Visibility.Collapsed && group.Pets.Count == 1 &&
                 gallery.Walking && !gallery.Player.Playing && gallery.Player.Showing == 2, "return to solo without resetting survivor");
         }
         finally

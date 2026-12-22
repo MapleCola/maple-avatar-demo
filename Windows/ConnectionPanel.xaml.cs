@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace Avatar;
 
-public partial class ConnectWindow : Window
+public partial class ConnectionPanel : UserControl
 {
     private readonly SavedKey? saved;
     private KeySnapshot snapshot;
@@ -23,7 +23,7 @@ public partial class ConnectWindow : Window
     internal Selection? Choice => Choices.FirstOrDefault()?.Character;
     internal Roster? Roster { get; private set; }
 
-    internal ConnectWindow(Roster? existing = null, Nexon? source = null, Selection[]? selected = null,
+    internal ConnectionPanel(Roster? existing = null, Nexon? source = null, Selection[]? selected = null,
         SavedKey? saved = null, bool automatic = false)
     {
         InitializeComponent();
@@ -32,37 +32,31 @@ public partial class ConnectWindow : Window
         this.saved = saved;
         RememberPanel.Visibility = saved == null ? Visibility.Collapsed : Visibility.Visible;
         RefreshSaved();
-        MaxHeight = SystemParameters.WorkArea.Height - 12;
         if (existing != null) ShowMembers(existing);
         Loaded += async (_, _) =>
         {
+            if (closed) return;
             FocusStep();
             if (automatic) await TryAutomaticAsync();
         };
-        Closed += (_, _) =>
-        {
-            closed = true;
-            CancelLookup();
-            api.Dispose();
-            Secret.Clear();
-        };
+    }
+
+    internal event Action? Confirmed;
+
+    internal void Close()
+    {
+        if (closed) return;
+        closed = true;
+        CancelLookup();
+        api.Dispose();
+        Secret.Clear();
+        Confirmed = null;
     }
 
     private void FocusStep()
     {
         if (Roster == null) Secret.Focus();
         else Members.Focus();
-    }
-
-    private void Recenter()
-    {
-        if (!IsLoaded) return;
-        UpdateLayout();
-        var area = SystemParameters.WorkArea;
-        if (Owner == null || !area.Contains(new Point(Owner.Left, Owner.Top))) return;
-        Top = Math.Clamp(Owner.Top + (Owner.ActualHeight - ActualHeight) / 2,
-            area.Top, Math.Max(area.Top, area.Bottom - ActualHeight));
-        FocusStep();
     }
 
     private void Error(string message)
@@ -74,7 +68,7 @@ public partial class ConnectWindow : Window
     private void OpenKey(object sender, RoutedEventArgs args)
     {
         var dialog = new OpenFileDialog { Title = "넥슨 API 키 파일 열기", Filter = "텍스트 파일 (*.txt)|*.txt" };
-        if (dialog.ShowDialog(this) == true) AcceptFile(dialog.FileName);
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true) AcceptFile(dialog.FileName);
     }
 
     internal void AcceptFile(string? path)
@@ -104,9 +98,7 @@ public partial class ConnectWindow : Window
             _ => ""
         };
         Remember.IsEnabled = saved != null && request == null && snapshot.State != KeyState.Unavailable;
-        RememberHint.Text = snapshot.State == KeyState.Unavailable ? "저장 위치를 확인한 뒤 연결 창을 다시 여세요." :
-            present ? "선택하면 목록 조회 성공 후 저장 키를 교체하고 자동 연결을 켭니다. 선택하지 않으면 기존 설정을 유지합니다." :
-            "목록 조회에 성공하면 이 Windows 사용자용으로 암호화해 저장하고 다음 실행부터 자동 연결합니다.";
+        Remember.Content = present ? "저장 키 교체 및 자동 연결" : "키 저장 및 자동 연결";
         UseSaved.Visibility = snapshot.Ready && Roster == null ? Visibility.Visible : Visibility.Collapsed;
         UseSaved.IsEnabled = request == null;
         ToggleAuto.Visibility = snapshot.Ready ? Visibility.Visible : Visibility.Collapsed;
@@ -119,7 +111,7 @@ public partial class ConnectWindow : Window
         Secret.IsEnabled = FileButton.IsEnabled = !busy;
         Remember.IsEnabled = !busy && saved != null && snapshot.State != KeyState.Unavailable;
         UseSaved.IsEnabled = !busy;
-        Lookup.Content = busy ? "조회 취소" : "캐릭터 목록 불러오기";
+        Lookup.Content = busy ? "조회 취소" : "목록 조회";
     }
 
     private async void LookupClick(object sender, RoutedEventArgs args)
@@ -222,7 +214,7 @@ public partial class ConnectWindow : Window
         Status.Visibility = Visibility.Collapsed;
         if (!saved.Toggle(snapshot)) Error("자동 연결 설정을 바꾸지 못했습니다. 저장 상태를 확인하세요.");
         RefreshSaved();
-        Recenter();
+        if (IsLoaded) FocusStep();
     }
 
     private void ForgetClick(object sender, RoutedEventArgs args) => DeleteSaved();
@@ -238,7 +230,7 @@ public partial class ConnectWindow : Window
         }
         else Error("저장 키를 삭제하지 못했습니다. 저장 상태를 확인하고 다시 시도하세요.");
         RefreshSaved();
-        Recenter();
+        if (IsLoaded) FocusStep();
     }
 
     private void ShowMembers(Roster roster)
@@ -256,7 +248,7 @@ public partial class ConnectWindow : Window
             if (previous.Any(s => s.Id == row.Id && s.Key == roster.Choose(row).Key))
                 Members.SelectedItems.Add(row);
         UpdateSelection();
-        Recenter();
+        if (IsLoaded) FocusStep();
     }
 
     private void ChangeKey(object sender, RoutedEventArgs args) => ReturnToEntry();
@@ -274,7 +266,7 @@ public partial class ConnectWindow : Window
         Entry.Visibility = Visibility.Visible;
         Confirm.IsDefault = false;
         Lookup.IsDefault = true;
-        Recenter();
+        if (IsLoaded) FocusStep();
     }
 
     private void SelectRow(object sender, SelectionChangedEventArgs args)
@@ -294,10 +286,10 @@ public partial class ConnectWindow : Window
     private void UpdateSelection(bool over = false)
     {
         int count = Members.SelectedItems.Count;
-        Summary.Text = over ? "최대 두 명까지 선택할 수 있습니다. 바꿀 캐릭터를 먼저 해제하세요." :
-            $"선택 {count} / 2    ·    한 명은 동작 보기, 두 명은 함께 산책을 시작합니다.";
+        Summary.Text = over ? "최대 2명까지 선택 가능" :
+            $"선택 {count} / 2";
         Confirm.IsEnabled = count is 1 or 2;
-        Confirm.Content = count == 2 ? "두 명 산책 시작" : "선택한 캐릭터로 시작";
+        Confirm.Content = "선택한 캐릭터로 산책";
     }
 
     private void DoubleClickRow(object sender, MouseButtonEventArgs args)
@@ -317,7 +309,7 @@ public partial class ConnectWindow : Window
     private void ConfirmClick(object sender, RoutedEventArgs args)
     {
         Choices = SelectedPets();
-        if (Choices.Length > 0) DialogResult = true;
+        if (Choices.Length > 0) Confirmed?.Invoke();
     }
 
     private void SampleClick(object sender, RoutedEventArgs args) => Samples(false);
@@ -327,6 +319,6 @@ public partial class ConnectWindow : Window
     {
         Choices = PetSpec.Samples(pair);
         Roster = null;
-        DialogResult = true;
+        Confirmed?.Invoke();
     }
 }

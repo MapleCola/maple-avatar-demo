@@ -158,7 +158,7 @@ final class Overlay {
     init(_ lane:Int) {
         self.lane=lane
         host.contentView=sprite
-        host.title="아바타 산책 \(lane+1)"
+        host.title="메이플 펫 \(lane+1)"
         label.textColor = .white;label.font = .systemFont(ofSize:11,weight:.medium);label.alignment = .center
         let holder=NSView();holder.wantsLayer=true;holder.layer?.backgroundColor=NSColor(white:0.08,alpha:0.82).cgColor
         holder.layer?.cornerRadius=8;holder.addSubview(label);badge.contentView=holder

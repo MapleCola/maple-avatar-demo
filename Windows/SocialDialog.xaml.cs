@@ -73,11 +73,6 @@ public partial class SocialDialog : Window
         dialog.ShowDialog();
     }
 
-    private void Describe(object sender, SelectionChangedEventArgs e)
-    {
-        if (Relation.SelectedIndex >= 0) Example.Text = SocialText.Examples[Relation.SelectedIndex];
-    }
-
     internal void SaveChoices()
     {
         bool pair = group.Pets.Count == 2;

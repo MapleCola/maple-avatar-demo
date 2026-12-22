@@ -217,7 +217,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         bounds = Frame.Union(frames);
         driver = new WalkMotion(bounds, lane);
         Width = Height = 1;
-        Title = "아바타 산책";
+        Title = "메이플 펫";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;

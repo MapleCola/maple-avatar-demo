@@ -5,10 +5,10 @@
 <key>CFBundleIdentifier</key><string>local.maplecola.AvatarWalkMac</string>
 <key>CFBundleExecutable</key><string>MapleAvatar</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleName</key><string>아바타 산책</string>
-<key>CFBundleDisplayName</key><string>아바타 산책</string>
-<key>CFBundleShortVersionString</key><string>1.18.0</string>
-<key>CFBundleVersion</key><string>11800</string>
+<key>CFBundleName</key><string>메이플 펫</string>
+<key>CFBundleDisplayName</key><string>메이플 펫</string>
+<key>CFBundleShortVersionString</key><string>1.19.0</string>
+<key>CFBundleVersion</key><string>11900</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
 <key>CFBundleIconFile</key><string>Pet</string>
 <key>NSHighResolutionCapable</key><true/>

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Avatar;
 
@@ -26,15 +27,9 @@ internal static class SocialText
     public static readonly string[] Traits = ["활발", "조용", "느긋"];
     public static readonly string[] Ranges = ["바로 옆", "가까이 · 기본", "조금 멀리"];
     public static readonly string[] Bonds = ["친함", "라이벌", "어색함"];
-    public static readonly string[] Examples =
-    [
-        "마주 보고 웃거나 윙크해요. 활발하면 반갑게 뛰어요.",
-        "눈을 흘기며 기세를 겨뤄요. 잠깐 다가갔다가 돌아서요.",
-        "당황해서 시선을 피하고, 한 발 물러서요."
-    ];
 }
 
-// The only persisted values are a per-install salt, opaque lookup hashes, speed and size percentages and enum values.
+// Profiles use opaque lookup hashes. Tray alerts are a local, app-wide preference.
 // Tests and non-interactive verification use in-memory preferences unless given a scratch path.
 internal sealed class Preferences
 {
@@ -42,6 +37,8 @@ internal sealed class Preferences
     {
         [System.Text.Json.Serialization.JsonConverter(typeof(TempoJson))]
         public int MotionFps { get; set; }=MotionTempo.Default;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool SkipTrayNotice { get; set; }
         public string Salt { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         public Dictionary<string, Temper> Traits { get; set; } = new();
         public Dictionary<string, WalkOptions> Options { get; set; } = new();
@@ -127,6 +124,16 @@ internal sealed class Preferences
         if (!Enum.IsDefined(bond)) throw new ArgumentException();
         data.Pairs[Pair(a,b)] = bond;
         dirty = true;
+    }
+
+    public bool ShowTrayNotice => !data.SkipTrayNotice;
+
+    public void SetTrayNotice(bool enabled)
+    {
+        if (enabled == ShowTrayNotice && Saved) return;
+        data.SkipTrayNotice = !enabled;
+        dirty = true;
+        Save();
     }
 
     public int MotionFps

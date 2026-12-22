@@ -7,10 +7,11 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Avatar.ico</ApplicationIcon>
-    <AssemblyName>MapleAvatar</AssemblyName>
-    <Version>1.18.0</Version>
+    <AssemblyName>메이플 펫</AssemblyName>
+    <AssemblyTitle>메이플 펫</AssemblyTitle>
+    <Version>1.19.0</Version>
     <RootNamespace>Avatar</RootNamespace>
-    <Product>아바타 동작 보기와 산책</Product>
+    <Product>메이플 펫</Product>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Tests/**/*.cs" />

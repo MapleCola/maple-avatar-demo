@@ -110,7 +110,7 @@ public static class Mac
             badges=(int)s.Homework.Choices, status=s.Homework.Status, boss=s.Homework.Boss.Badge,park=s.Homework.Park.Badge
         }),
         range=(int)group.Space.Range,bond=(int)group.Space.Relationship,drag=group.Space.DirectDrag,
-        saved=group.Settings.Saved, busy=listing!=null,message,
+        trayNotice=group.Settings.ShowTrayNotice, saved=group.Settings.Saved, busy=listing!=null,message,
         names=roster?.Members.Select(m=>$"{m.Name} · {m.World} · {m.LevelLabel}").ToArray()??[],
         motions=Motion.All.Select(m=>m.Name), counts=Motion.All.Select(m=>m.Count)
     });
@@ -180,6 +180,9 @@ public static class Mac
                 case 23:
                     if(d.Length!=1 || d[0]!=(int)d[0] || !MotionTempo.Valid((int)d[0]))return -1;
                     group.SetMotionFps((int)d[0]);group.Settings.Save();break;
+                case 24:
+                    if(d.Length!=1 || (d[0]!=0 && d[0]!=1))return -1;
+                    group.Settings.SetTrayNotice(d[0]==1);break;
                 default:return -1;
             }
             if(op>9)revision++;
