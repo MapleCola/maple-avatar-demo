@@ -11,7 +11,20 @@ internal interface IRestSurface
 internal sealed class RestFrames(Library library)
 {
     public ClimbFrames Rails { get; } = new(library);
+    public Slot[] MotionFrames(int id)=>library.Groups[id];
     public Slot Seat => library.Groups[7][0];
+    // Preserve duplicates for the 113-slot viewer. Do not call a standing
+    // fallback a seated pose or apply the overhang to it.
+    public Frame? Sitting
+    {
+        get
+        {
+            if(Seat.Frame is not {Walkable:true} frame)return null;
+            foreach(var s in library.Groups[0])if(s.Frame==frame)return null;
+            foreach(var s in library.Groups[2])if(s.Frame==frame)return null;
+            return frame;
+        }
+    }
     public Slot[] Expressions { get; } =
     [
         new(Motion.All[7], 0, "E06.0"),
@@ -33,7 +46,7 @@ internal sealed class RestFrames(Library library)
     {
         if (!Active || Blocked) return null;
         if (Seat.Pending) return Seat;
-        if (Seat.Frame?.Walkable == true)
+        if (Sitting!=null)
             for (int i = 0; i < 3; i++)
             {
                 if (Expressions[i].Error != null) break;
@@ -95,7 +108,7 @@ internal sealed class WalkCycle(int lane)
         double t = (restingFor + (lane == 0 ? 0 : 13.2)) % (lane == 0 ? 18.6 : 20.1);
         var still = pose with { Index = MotionV4.Stand(restingFor * 1000) };
         if (frames == null) return new(still, null);
-        if (t is >= .48 and < 12.5 && frames.Seat.Frame is { Walkable: true } seat)
+        if (t is >= .48 and < 12.5 && frames.Sitting is { } seat)
         {
             double blink = (t + (lane == 0 ? 1.1 : .5)) % 4.6;
             if (blink < .30 && frames.Expressions[0].Frame != null &&

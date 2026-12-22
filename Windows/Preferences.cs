@@ -22,6 +22,7 @@ internal enum Bond { Friend, Rival, Shy }
 internal static class SocialText
 {
     public static readonly string[] Traits = ["활발", "조용", "느긋"];
+    public static readonly string[] Ranges = ["바로 옆", "가까이 · 기본", "조금 멀리"];
     public static readonly string[] Bonds = ["친함", "라이벌", "어색함"];
     public static readonly string[] Examples =
     [
@@ -44,6 +45,7 @@ internal sealed class Preferences
         public Dictionary<string, int> Speeds { get; set; } = new();
         public Dictionary<string, BadgeChoice> Badges { get; set; } = new();
         public Dictionary<string, Bond> Pairs { get; set; } = new();
+        public Dictionary<string, NoticeRange> Ranges { get; set; } = new();
     }
 
     private readonly string? file;
@@ -69,6 +71,7 @@ internal sealed class Preferences
                 !loaded.Speeds.All(p => Valid(p.Key) && MotionV4.ValidSpeed(p.Value)) ||
                 !loaded.Badges.All(p => Valid(p.Key) && ((int)p.Value is >= 0 and <= 7)) ||
                 !loaded.Traits.All(p => Valid(p.Key) && Enum.IsDefined(p.Value)) ||
+                loaded.Ranges == null || !loaded.Ranges.All(p => Valid(p.Key) && Enum.IsDefined(p.Value)) ||
                 !loaded.Pairs.All(p => Valid(p.Key) && Enum.IsDefined(p.Value))) throw new InvalidDataException();
             data = loaded;
         }
@@ -97,6 +100,15 @@ internal sealed class Preferences
         if (data.Pairs.TryGetValue(key, out var bond)) return bond;
         dirty = true;
         return data.Pairs[key] = (Bond)Random.Shared.Next(3);
+    }
+
+    public NoticeRange Distance(string a, string b) =>
+        data.Ranges.GetValueOrDefault(Pair(a,b), NoticeRange.Normal);
+    public void Distance(string a, string b, NoticeRange range)
+    {
+        if (!Enum.IsDefined(range)) throw new ArgumentOutOfRangeException(nameof(range));
+        data.Ranges[Pair(a,b)] = range;
+        dirty = true;
     }
 
     public void Assign(string id, Temper trait)

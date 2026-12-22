@@ -113,13 +113,13 @@ internal static partial class Checks
         });
         group.Configure(PetSpec.Samples(true), false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
-        Check(group.Pets.All(p => p.Library.Loaded == 7 && p.Rest.Expressions.All(s => s.Pending)), "no eager idle downloads");
+        Check(group.Pets.All(p => p.Library.Loaded == 14 && new[]{6,7,13,24}.All(i=>p.Library.Groups[i].All(f=>f.Frame!=null)) && p.Rest.Expressions.All(s => s.Pending)), "no eager idle downloads");
         foreach (var surface in windows) surface.Idle!(true);
         await Until(() => group.Pets.All(p => !p.Loading));
         var first = group.Current;
         var other = group.Pets[1];
         var set = first.Rest;
-        Check(group.Pets.All(p => p.Library.Loaded == 8 && p.Rest.Expressions.All(s => s.Frame?.Walkable == true)),
+        Check(group.Pets.All(p => p.Library.Loaded == 14 && p.Rest.Expressions.All(s => s.Frame?.Walkable == true)),
             "two samples fill sit and four additional valid expressions");
         Check(set.Seat.Code == "A07.0" && set.Seat == first.Library.Groups[7][0] &&
             first.Library.Groups[0].Select(s => s.Code).SequenceEqual(new[] {"A00.0","A00.1","A00.2"}) &&

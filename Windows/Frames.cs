@@ -42,9 +42,12 @@ internal sealed class Frame
         return bitmap;
     }
 
+    // One walker per library. Ordinary release requests (for instance when
+    // changing gallery tabs) must not invalidate its small active working set.
+    internal bool KeptForWalk { get; set; }
     internal void ReleaseImage()
     {
-        if (packed != null) image = null;
+        if (packed != null && !KeptForWalk) image = null;
     }
     public Int32Rect Bounds { get; }
     public string Fingerprint { get; }
@@ -237,5 +240,61 @@ internal sealed class Library
         if (frames.DistinctBy(f => f.Fingerprint).Count() != 7)
             throw new LoadError("서기와 걷기에 중복된 프레임이 있어요.");
         return frames;
+    }
+}
+
+// Fixed-size per-walker cache. Only admit a compact frame on a second
+// presentation, never for a long single pose or a viewer thumbnail.
+internal sealed class WalkImageCache
+{
+    private readonly Frame?[] recent=new Frame?[16];
+    private readonly Frame?[] hot=new Frame?[6];
+    private Frame? current;
+    private int cursor;
+    internal int Count { get; private set; }
+
+    public BitmapSource Show(Frame frame)
+    {
+        if(current!=frame)
+        {
+            current=frame;
+            if(frame.StoredBytes!=0)
+            {
+                if(frame.KeptForWalk || Array.IndexOf(recent,frame)>=0)
+                {
+                    int pos=Array.IndexOf(hot,frame);
+                    if(pos<0)
+                    {
+                        if(Count==hot.Length) Drop(--Count);
+                        pos=Count++;
+                        frame.KeptForWalk=true;
+                    }
+                    for(int i=pos;i>0;i--)hot[i]=hot[i-1];
+                    hot[0]=frame;
+                }
+                else
+                {
+                    recent[cursor]=frame;
+                    cursor=(cursor+1)%recent.Length;
+                }
+            }
+        }
+        return frame.Image;
+    }
+
+    private void Drop(int i)
+    {
+        var frame=hot[i]!;
+        hot[i]=null;
+        frame.KeptForWalk=false;
+        frame.ReleaseImage();
+    }
+
+    public void Clear()
+    {
+        while(Count>0) Drop(--Count);
+        current=null;
+        cursor=0;
+        Array.Clear(recent);
     }
 }

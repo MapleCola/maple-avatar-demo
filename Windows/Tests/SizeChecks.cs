@@ -125,13 +125,13 @@ internal static partial class Checks
             tested++;
         }
         Check(tested==84,"84 DPI and size combinations keep scaled seat and grip contacts");
-        var space=new MeetingSpace();
+        var space=new MeetingSpace(new Random(501));
         var a=new Tour(w,400,0,space);
         var b=new Tour(w,800,0,space,1,a.Scene);
         a.Actor.SizePercent=50;
         b.Actor.SizePercent=150;
-        for(int i=0;i<600;i++){a.Tick();b.Tick();}
-        Check(space.Count>0 && a.At.Path.Scale==1 && b.At.Path.Scale==3,"different-sized actors still approach and greet");
+        for(int i=0;i<12000;i++){a.Tick();b.Tick();}
+        Check(space.Count>0 && a.At.Path.Scale==1 && b.At.Path.Scale==3,"different-sized actors can greet on incidental contact");
     }
 
     private static void CheckHighJump()

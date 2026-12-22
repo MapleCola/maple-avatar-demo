@@ -9,7 +9,7 @@ internal sealed class WalkGoals(Random random)
     private readonly (double Start, double Stop)[] history = new (double, double)[4];
     private int count, write;
     private double start, goal;
-    private bool active, depart, paired;
+    private bool active, depart;
     private double? oldX;
     private nint? platform;
     public double? Approach { get; private set; }
@@ -19,7 +19,7 @@ internal sealed class WalkGoals(Random random)
         count = write = 0;
         platform = null;
         oldX = from;
-        active = depart = paired = false;
+        active = depart = false;
         Approach = null;
     }
 
@@ -37,11 +37,16 @@ internal sealed class WalkGoals(Random random)
         depart = true;
     }
 
-    private double Pick(double origin, bool right, double? old)
+    private double Pick(double origin, bool right, double? old, Temper trait)
     {
         // Use varied lengths. Reward continuing through a stop when there is room.
         bool far = count > 0 && (write % 2 == 1);
         double wanted = (far ? .48 : .14) + random.NextDouble() * (far ? .41 : .19);
+        if(count>0)
+        {
+            // Keep short and long walks in the mix even for a quiet pet.
+            wanted=Math.Clamp(wanted+(trait==Temper.Lively?.055:trait==Temper.Calm?-.045:0),.1,.9);
+        }
         double best = double.NegativeInfinity, result = origin;
         for (int i = 0; i < 28; i++)
         {
@@ -61,6 +66,9 @@ internal sealed class WalkGoals(Random random)
                 double overlap = Math.Max(0, Math.Min(Math.Max(end,origin), Math.Max(previous.Stop,previous.Start))
                     - Math.Max(Math.Min(end,origin), Math.Min(previous.Stop,previous.Start)));
                 double gap = Math.Min(Math.Abs(end - previous.Stop), Math.Abs(end - previous.Start));
+                // Repeated visits to the same strip matter even when approached
+                // in the opposite direction after a short interruption.
+                if ((int)(end*8)==(int)(previous.Stop*8)) score-=.38/(1+j);
                 score -= (Math.Max(0, .1 - gap) * 18 + .54 * overlap / length) / (1 + j);
             }
             if (score > best) { best = score; result = end; }
@@ -68,22 +76,17 @@ internal sealed class WalkGoals(Random random)
         return result;
     }
 
-    public double Destination(Ground ground, double x, bool right, bool together)
+    public double Destination(Ground ground, double x, bool right, Temper trait)
     {
         if (Approach is double aim) return ground.Clamp(aim);
         if (platform != null && platform != ground.Id) Reset();
         platform = ground.Id;
         double span = ground.Right - ground.Left;
         if (span < 1) return ground.Clamp(x);
-        if (together != paired)
-        {
-            paired = together;
-            active = false;
-        }
         if (!active)
         {
             start = (x - ground.Left) / span;
-            // After greeting, leave space on the outside before a subsequent approach.
+            // After a greeting, leave room, then return to independent goals.
             if (depart)
             {
                 double room = right ? 1 - start : start;
@@ -91,10 +94,9 @@ internal sealed class WalkGoals(Random random)
                     room * (.35 + random.NextDouble() * .65)));
                 goal = start + (right ? distance : -distance);
             }
-            else if (together && oldX == null && write == 0)
-                goal = start < .5 ? .82 + random.NextDouble() * .15 : .03 + random.NextDouble() * .15;
             else
-                goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null);
+                goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null,
+                    trait);
             oldX = null;
             active = true;
             depart = false;

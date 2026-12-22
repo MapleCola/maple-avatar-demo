@@ -33,7 +33,7 @@ internal static partial class Checks
         public Hiker(World world,int lane=0,Hiker? first=null,int seed=77,Library? images=null)
         {
             Library=images??new Library();
-            Space=first?.Space??new MeetingSpace();
+            Space=first?.Space??new MeetingSpace(new Random(seed+303));
             Scene=first?.Scene??new Scene(world);
             Motion=new WalkMotion(Profile12,lane,new Random(seed+7*lane));
             Actor=new Walker(lane,Space,new GreetingFrames(new RestFrames(Library)),Load,new Random(seed+11+lane));
@@ -163,12 +163,25 @@ internal static partial class Checks
                 if(c.Pose.Phase==RailPhase.Edge) borders[i].Add(c.Route.X);
                 if(c.Pose.Phase==RailPhase.Rope && prev.Climbing?.Pose.Phase!=RailPhase.Rope) rope[i]++;
                 if(c.Pose.Phase==RailPhase.Ladder && prev.Climbing?.Pose.Phase!=RailPhase.Ladder) ladder[i]++;
-                if(r.Foot.Y<204 || r.Foot.Y>1392 || r.Foot.X!=c.Route.X) throw new Exception("clipped or drifting rail");
+                // After the cover closes the newly reachable chat window can
+                // be revisited by its real border. Only the crest shifts X.
+                bool crest=c.Pose.Phase==RailPhase.Crest;
+                if(crest)
+                {
+                    if(!revealed || c.Route.Area.Target!=4 || c.Route.Exit is not { } exit ||
+                        exit.Y!=773 || !exit.Supports(c.Route.LandX) || r.Foot.Y<exit.Y-20 ||
+                        r.Foot.Y>c.Route.Top || r.Foot.X<Math.Min(c.Route.X,c.Route.LandX) ||
+                        r.Foot.X>Math.Max(c.Route.X,c.Route.LandX) ||
+                        Math.Abs(r.Foot.X-prev.Foot.X)>30)
+                        throw new Exception("unverified or discontinuous exposed chat crest");
+                }
+                else if(r.Foot.Y<204 || r.Foot.Y>1392 || r.Foot.X!=c.Route.X)
+                    throw new Exception("clipped or drifting rail");
                 var picture=r.Picture(h.Actor.Rails.Jump);
                 if(picture==null || !picture.Walkable || r.Foot.Mode!=TravelMode.Climb) throw new Exception("standing rail");
                 var layout=SpriteLayout.Plan(w.Floor,r,stand,picture);
                 if(layout.Image!=picture || Math.Abs(layout.ContactY-r.Foot.Y)>.51 ||
-                    GuideLayout.Plan(c,layout.Box,r.Path.Scale)==null) throw new Exception("lost guide, pose or contact");
+                    (GuideLayout.Plan(c,layout.Box,r.Path.Scale)==null)!=crest) throw new Exception("lost guide, pose or contact");
             }
             else if(prev.Climbing!=null && r.Foot.Mode==TravelMode.Land) back[i]++;
             if(r.Foot.Mode==TravelMode.Land && prev.Foot.Mode==TravelMode.Jump)
