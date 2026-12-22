@@ -87,7 +87,7 @@ internal readonly record struct WalkStep(Pose Pose, Frame? Extra, bool Seated = 
 internal sealed class WalkCycle(int lane,Random? source=null)
 {
     private readonly Random rng=source ?? Random.Shared;
-    private double elapsed, restingFor, wake, until, blinkAt;
+    private double elapsed, restingFor, wake, until, blinkAt, idlePhase,blinkSpeed=10;
     private int phase, last, stretches;
     private void Next()
     {
@@ -104,12 +104,12 @@ internal sealed class WalkCycle(int lane,Random? source=null)
         blinkAt=restingFor+1.6+3.3*rng.NextDouble();
     }
     public bool Resting { get; private set; }
-    public WalkStep Advance(double delta, bool idle, RestFrames? frames)
+    public WalkStep Advance(double delta, bool idle, RestFrames? frames,double scale=1)
     {
         if (idle != Resting)
         {
             Resting = idle;
-            restingFor = 0;
+            restingFor = idlePhase = 0;
             if(idle)
             {
                 // Short smile or quiet observation before settling down. An
@@ -130,16 +130,22 @@ internal sealed class WalkCycle(int lane,Random? source=null)
             return new(pose with { Index = 0 }, null, Waking: true);
         }
         restingFor += delta;
-        if(restingFor>=until)Next();
-        var still = pose with { Index = MotionV4.Stand(restingFor * 1000) };
+        idlePhase=(idlePhase+delta*scale)%1.2;
+        if(restingFor>=until) {
+            Next();
+            // Only ten screen updates a second in background rest.
+            blinkSpeed=Math.Min(10,MotionTempo.BlinkRate(scale));
+            if(phase==2)until=restingFor+(until-restingFor)/Math.Clamp(scale,.72,1.6);
+        }
+        var still = pose with { Index = MotionV4.Stand(idlePhase * 1000) };
         if (frames == null) return new(still, null);
         if (phase==1 && frames.Sitting is { } seat)
         {
-            double blink = restingFor-blinkAt;
-            if(blink>=.30)blinkAt=restingFor+2.4+4.4*rng.NextDouble();
-            if (blink>=0 && blink < .30 && frames.Expressions[0].Frame != null &&
+            double blink = (restingFor-blinkAt)*blinkSpeed;
+            if(blink>=3){blinkSpeed=Math.Min(10,MotionTempo.BlinkRate(scale));blinkAt=restingFor+2.4+4.4*rng.NextDouble();}
+            if (blink>=0 && blink < 3 && frames.Expressions[0].Frame != null &&
                 frames.Expressions[1].Frame != null && frames.Expressions[2].Frame != null)
-                return new(still, frames.Expressions[(int)(blink * 10)].Frame, true);
+                return new(still, frames.Expressions[(int)blink].Frame, true);
             return new(still, seat, true);
         }
         if (phase==2 && frames.Expressions[3].Frame is { Walkable: true } smile)

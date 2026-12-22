@@ -60,7 +60,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         NotificationCenter.default.addObserver(self,selector:#selector(power),name:.NSProcessInfoPowerStateDidChange,object:nil)
         power()
         #if QA
-        if testing {test=Inspection(self);test?.setup()}
+        if testing {data=[Double](repeating:0,count:76);test=Inspection(self);test?.setup()}
         #endif
         if testing || !args.contains("--walk"){show()}
         if !isolated && model.reconnect {model.page=3;show();model.stored()}

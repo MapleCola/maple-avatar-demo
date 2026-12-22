@@ -30,7 +30,7 @@ internal static class Sample
         int stride = walking ? new[] { -5, 0, 5, 1 }[index] : 0;
         int bob = walking ? index % 2 : index == 1 ? 1 : 0;
         int cx = 150, cy = 200 - unit * ((jumping ? 10 : 0) + (ghost ? 4 : 0) + bob);
-        if (prone) cy += unit * 12;
+        if (prone) cy += unit * 3;
         else if (sitting) cy += unit * 4;
         else if (attack) cx -= (index == 1 ? 4 : 0) * unit;
 
@@ -63,6 +63,7 @@ internal static class Sample
             Tile(x + 1, y + 1, 7, 3, Snow);
             Box(x + 2, y + 3, 6, 1, Shade);
         }
+        if(id==3)stride+=index==0?-1:index==2?1:0;
         if (climbing)
         {
             Box(-6, -48, 2, 48, Shade);
@@ -125,6 +126,11 @@ internal static class Sample
         {
             int eyelid = slot.Emotion switch { "E06.0" => 2, "E06.1" => 4, "E06.2" => 3, _ => (index == 2 && !walking && !attack) || id == 33 ? 3 : 0 };
             if (slot.Emotion == "E01.0" && x == 1) eyelid = 4;
+            if (slot.Emotion == "E02.0") {
+                Box(x-1,h+11,1,2,Glow);Box(x,h+10,3,1,Glow);Box(x+3,h+11,1,2,Glow);
+                Box(x-1,h+13,4,1,Orange);
+                continue;
+            }
             if (slot.Emotion == "E09.0")
             {
                 Box(x, h + 9, 3, 1, Glow);
@@ -160,6 +166,10 @@ internal static class Sample
             Box(x - 1, h + 13, 4, 1, Orange);
         }
         Box(-5, h + 12, 3, 1, Glow);
+        if (id==4) {
+            Box(-12,h+8,21,5,0x204058);
+            Box(-10,h+11,4,1,Glow);Box(1,h+11,4,1,Glow);
+        }
         if (slot.Emotion == "E05.0") Tile(12, h + 2, 3, 5, Glow);
         if (slot.Emotion == "E09.0") Box(-5, h + 13, 3, 2, Glow);
         if (slot.Emotion is "E02.0" or "E01.0")
@@ -170,9 +180,14 @@ internal static class Sample
         if (prone) cx += 8 * unit;
         int arm = (jumping || climbing) ? -23 + phase * 3 : -13 - stride / 2;
         int handX = attack ? -17 - index * 2 : -12 - stride / 2;
+        if(id==1){arm-=4+phase*2;handX-=3;}
+        if(id==3)arm-=4;
+        if(id==10){arm=-21-3*index;handX=-15;}
+        if(id==11){arm=-27+phase;handX=-16;}
+        if(prone){arm=-10;handX=-19;}
         Tile(handX, arm, 7, 7, Ink);
         Tile(handX + 1, arm + 1, 5, 5, Snow);
-        var rightX = 6 + stride;
+        var rightX = Math.Min(11,6 + stride);
         Tile(rightX, -13 + phase, 8, 7, Ink);
         Tile(rightX + 1, -12 + phase, 6, 5, Mist);
         Box(rightX + 2, -12 + phase, 4, 2, Snow);
@@ -189,7 +204,19 @@ internal static class Sample
             }
             Spark(handX - length - index, arm - 1 - id % 3, Orange);
         }
-        if (id is 10 or 11) Spark(-20, -13 - index * 5, Teal);
+        if (id==10) {
+            Spark(-20, -19 - index * 6,Glow);
+            Spark(19,-24-index*6,Gold);
+        }
+        if(slot.Emotion=="E05.0"){
+            Tile(-19,-42,5,11,Ink);
+            Box(-18,-41,3,6,Gold);Box(-18,-34,3,2,Gold);
+        }
+        if (id==11) {
+            int y=-46-(index==1?2:0);
+            Tile(-22,y,9,12,Ink);Box(-20,y+1,5,2,Gold);Box(-17,y+3,2,3,Gold);
+            Box(-19,y+5,3,2,Gold);Box(-19,y+7,2,1,Gold);Box(-19,y+9,2,2,Gold);
+        }
         // Five small indicators identify the active diagnostic motion variant.
         for (int i = 0; i < 6; i++)
             Box(-8 + 2 * i, h + 2, 1, 2, (id & (1 << i)) == 0 ? Shade : Orange);

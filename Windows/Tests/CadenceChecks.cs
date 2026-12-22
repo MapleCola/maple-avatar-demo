@@ -32,10 +32,10 @@ internal static partial class Checks
         var originals = lib.ForWalk();
         Walker Start(int speed, int fps)
         {
-            var space = new MeetingSpace();
+            var space = new MeetingSpace {MotionFps=fps};
             var a = new Walker(0,space,new GreetingFrames(new RestFrames(lib)),()=>{},new Random(50))
             {
-                Trait = Temper.Steady, SpeedPercent = speed, Options = new WalkOptions(true,fps)
+                Trait = Temper.Steady, SpeedPercent = speed, Options = new WalkOptions(true,Lifestyle:Intensity.Off)
             };
             space.Attach(a);
             a.Advance(route,path,default,false,0,0);
@@ -45,7 +45,7 @@ internal static partial class Checks
             return a;
         }
 
-        int[] rates = [4,10,20];
+        int[] rates = [4,6,8,10,12];
         bool exact = true, ordered = true;
         foreach (int speed in new[]{75,100,125})
         foreach (int fps in rates)
@@ -65,17 +65,17 @@ internal static partial class Checks
             Console.WriteLine($"WALK speed={speed} fps={fps} elapsed=4s units={a.Walked:F2} changes={changes}");
         }
         Check(exact,"real Walker covers 75 source units per second at 100 percent independently of FPS");
-        Check(ordered,"4, 10 and 20 FPS follow original A02.0 through A02.3 at all movement rates");
+        Check(ordered,"all five frame rates follow original A02.0 through A02.3 at all movement rates");
         Check(originals.Length==7 && lib.Loaded==7 && Motion.Total==113 &&
             MotionV4.UnitsPerSecond==125*.6,"seven originals, separate viewer table and 60 percent of prior travel");
-        var walker = Start(100,10);
+        var walker = Start(100,8);
         double now=.2;
         int Next(double dt, bool idle=false) =>
             walker.Advance(route,path,default,idle,dt,now+=dt).Pose.Index;
         int pose=Next(.05);
         double x=walker.X;
-        walker.Options = new WalkOptions(true,20);
-        Check(Next(0)==pose && walker.X==x && Next(.024)==pose && Next(.001)==pose+1,
+        walker.Space.MotionFps=12;
+        Check(Next(0)==pose && walker.X==x && Next(.049)==pose && Next(.001)==pose+1,
             "rate edit preserves current frame and fractional progress");
         x=walker.X;
         Next(.19,true);
@@ -83,13 +83,13 @@ internal static partial class Checks
         walker.Place(route,x+57,true);
         Next(.18);
         walker.Place(route,x+57,false);
-        Check(Next(0)==4 && Next(.049)==4 && Next(.001)==5,"carried distance and time do not advance walking pose");
+        Check(Next(0)==4 && Next(.083)==4 && Next(1.0/3000)==5,"carried distance and time do not advance walking pose");
         x=walker.X;
         walker.Aim(x+3);
         Next(.23);
         Check(CloseTo(walker.X,x+3) && Next(.2)==0,"reaching goal starts standing without extra distance");
         walker.Aim(1600);
-        Check(Next(.029)==5 && Next(.001)==6,"only 20ms of the tick at the edge contributes to the next frame");
+        Check(Next(.063)==5 && Next(1.0/3000)==6,"only 20ms of the tick at the edge contributes to the next frame");
         Check(!Stride.ValidFps(3) && Stride.ValidFps(4) && Stride.ValidFps(20) && !Stride.ValidFps(21),
             "walking frame selector bounds");
     }
@@ -124,8 +124,8 @@ internal static partial class Checks
                 group.Configure([petA,petB],false,false);
                 var first=group.Pets[0].Actor;
                 var second=group.Pets[1].Actor;
-                Check(group.Settings.Saved && first.Options==new WalkOptions(false,10) &&
-                    second.Options==new WalkOptions(true,10) && group.Space.Relationship==Bond.Shy,
+                Check(group.Settings.Saved && first.Options==new WalkOptions(false,8) &&
+                    second.Options==new WalkOptions(true,8) && group.Space.Relationship==Bond.Shy,
                     "missing frame rate in both kinds of legacy profile defaults without resetting jump or bond");
                 Check(first.SizePercent==75 && second.SizePercent==145 && first.SpeedPercent==80 && second.SpeedPercent==120 &&
                     first.Trait==Temper.Lively && second.Trait==Temper.Calm &&
@@ -134,21 +134,20 @@ internal static partial class Checks
                 var panel=new SocialDialog(group);
                 try
                 {
-                    Check(!panel.IsVisible && panel.FirstFps.Items.Count==17 && panel.SecondFps.Items.Count==17 &&
-                        panel.FirstFps.SelectedIndex==6 && panel.SecondFps.SelectedIndex==6,"unshown UI offers 4 to 20 FPS with 10 selected");
-                    panel.FirstFps.SelectedIndex=0;
-                    panel.SecondFps.SelectedIndex=16;
+                    Check(!panel.IsVisible && panel.MotionRate.Items.Count==5 && panel.MotionRate.SelectedIndex==2,
+                        "one common selector defaults to 8 FPS");
+                    panel.MotionRate.SelectedIndex=4;
                     panel.SaveChoices();
                 }
                 finally { panel.Close(); }
             }
             using var reverse=Open();
             reverse.Configure([petB,petA],false,false);
-            Check(reverse.Pets[0].Actor.Options==new WalkOptions(true,20) &&
-                reverse.Pets[1].Actor.Options==new WalkOptions(false,4) &&
+            Check(reverse.Space.MotionFps==12 && reverse.Pets.All(p=>p.Actor.Tempo.Fps==12) &&
+                reverse.Pets[0].Actor.Options.HighJump && !reverse.Pets[1].Actor.Options.HighJump &&
                 reverse.Pets[0].Actor.SpeedPercent==120 && reverse.Pets[1].Actor.SizePercent==75 &&
                 reverse.Settings.Choices(a)==ShowBoth && reverse.Settings.Choices(b)==BadgeChoice.Park &&
-                reverse.Space.Relationship==Bond.Shy,"reversed selection after restart restores each walking cadence");
+                reverse.Space.Relationship==Bond.Shy,"reversed selection after restart restores common cadence");
             string stored=File.ReadAllText(file);
             Check(!stored.Contains("Smooth") && !stored.Contains("mock-stage9") && !stored.Contains("fixture-only"),
                 "saving preferences drops retired switch and contains no raw identity or access token");
@@ -156,16 +155,16 @@ internal static partial class Checks
             var single=new SocialDialog(reverse);
             try
             {
-                if (single.SecondFps.SelectedIndex!=-1) throw new Exception("expected empty second selection");
-                single.FirstFps.SelectedIndex=9;
+                if (single.MotionRate.SelectedIndex!=4) throw new Exception("expected shared cadence");
+                single.MotionRate.SelectedIndex=1;
                 single.SaveChoices();
             }
             finally { single.Close(); }
             using var again=Open();
             again.Configure([petA,petB],false,false);
-            Check(again.Settings.Saved && again.Pets[0].Actor.Options==new WalkOptions(false,13) &&
-                again.Pets[1].Actor.Options==new WalkOptions(true,20),
-                "solo save and restart leaves other pet intact and never writes a placeholder rate");
+            Check(again.Settings.Saved && again.Space.MotionFps==6 && again.Pets.All(p=>p.Actor.Tempo.Fps==6)
+                && !again.Pets[0].Actor.Options.HighJump && again.Pets[1].Actor.Options.HighJump,
+                "solo save changes tempo for both, retaining individual jump switches");
         }
         finally { File.Delete(file); dir.Delete(); }
     }

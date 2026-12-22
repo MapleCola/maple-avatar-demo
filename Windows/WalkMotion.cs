@@ -152,7 +152,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
     {
         actor.Space.Expire(now);
         actor.Life.Needs.Advance(MotionV4.Delta(dt),actor.Walked,actor.Trait,idle,
-            actor.Life.Current==BreakPose.Sit,actor.Space.IsHeld(actor));
+            actor.Life.Restoring,actor.Space.IsHeld(actor));
+        actor.Tempo.Update(MotionV4.Delta(dt),actor.Life.Needs.Curiosity,actor.Life.Needs.Fatigue);
         excursion.Sync(actor);
         lostSupport = carried = false;
         double active = walkedSeconds;
@@ -386,7 +387,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         }
         actor.Place(route, contact.X, contact.Hold);
         double before = actor.Walked;
-        var action = actor.Advance(route, track, step, idle, dt, now);
+        var action = actor.Advance(route, track, step, idle, dt, now, !interrupted && !deferTrip);
         if (!interrupted && !deferTrip && !contact.Hold && !actor.Space.Reacting &&
             !actor.Space.Moving && !actor.Approach.HasValue)
             walkedSeconds = actor.CanWalk ? (actor.Walked-before) / MotionV4.Rate(actor.SpeedPercent)

@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import Counter
 import sys
 res=Path(sys.argv[1]).resolve()/'Contents'/'Resources'
-rt=res/'Runtime'; core=(Path(sys.argv[2]).resolve() if len(sys.argv)>2 and sys.argv[2]!="--mirror" else res/'Core')/'PetCore'
+rt=res/'Runtime'; core=(Path(sys.argv[2]).resolve() if len(sys.argv)>2 and not sys.argv[2].startswith("--") else res/'Core')/'PetCore'
 fx=C.CDLL(str(rt/'host/fxr/8.0.34/libhostfxr.dylib'))
 v=C.c_void_p;i=C.c_int;p=C.c_char_p;d=C.c_double
 class Args(C.Structure):
@@ -23,6 +23,57 @@ def snap():
  buf=C.create_string_buffer(65536)
  n=api(5,None,0,buf,len(buf));assert n>0
  return json.loads(buf.raw[:n])
+def check_settings():
+ from tempfile import TemporaryDirectory
+ from itertools import product
+ def verify(w,j,l):
+  state=snap()
+  assert state['saved'] and len(state['people'])==2
+  assert [(p['walk'],p['jump'],p['life']) for p in state['people']]==[(w,j,l),(4-w,4-j,4-l)]
+ with TemporaryDirectory(prefix='pet-options-') as folder:
+  path=bytes(Path(folder)/'options.json')
+  def reopen():
+   assert api(1,(d*1)(2),1,path,len(path))>0
+  reopen()
+  try:
+   def both(fps):
+    assert [p['fps'] for p in snap()['people']]==[fps,fps]
+   both(8)
+   for fps in (4,6,8,10,12):
+    send(23,[fps]);both(fps)
+    send(13,[1]);send(6,[1,1,125,100,19,1,4,4,1,2,0,3]);both(fps)
+    send(11,[-1]);assert snap()['people'][0]['fps']==fps
+    send(11,[-2]);both(fps)
+    send(15,[]);reopen();both(fps)
+   assert api(23,(d*1)(7),1,None,0)<0
+   both(12)
+   send(15,[])
+   saved=json.loads(Path(path.decode()).read_text())
+   for entry in saved['Options'].values(): entry['FramesPerSecond']=19
+   for wrong in (None,0,20,6.4,'five',{},[]):
+    saved['MotionFps']=wrong
+    Path(path.decode()).write_text(json.dumps(saved))
+    reopen();both(8)
+    assert snap()['people'][1]['speed']==125 and snap()['saved']
+    send(15,[])
+   del saved['MotionFps']
+   Path(path.decode()).write_text(json.dumps(saved))
+   reopen();both(8)
+   assert snap()['people'][1]['life']==3
+   send(23,[6])
+   print('PASS shared tempo: 5 rates, solo/pair, older or damaged preferences and restart')
+   for w,j,l in product(range(5),repeat=3):
+    send(6,[0,0,100,100,10,1,w,j,0,1,0,l])
+    send(6,[1,1,100,100,10,1,4-w,4-j,0,1,0,4-l])
+    verify(w,j,l)
+    send(15,[]);reopen();verify(w,j,l)
+    send(6,[0,0,100,100,10,1,w,j,0,1,0]) # older calls preserve lifestyle
+    verify(w,j,l);both(6)
+  finally:send(15,[])
+ print('PASS 125 settings on two samples, including save, reopen and the older call')
+if '--settings' in sys.argv:
+ check_settings()
+ sys.exit()
 def area(windows,inspector=0):
  send(2,[0,inspector,1,len(windows),0,0,0,0,0,39,1800,1056,0,0,1800,1169]+[n for a in windows for n in a])
 lake=[(19,0,432,691,936,386)]
@@ -40,14 +91,14 @@ def init(n=2):
  return frame,snap()
 def run(scene,seconds=240,n=2,adjust=None):
  f,s=init(n)
- assert all(x['walk']==4 and x['jump']==4 and x['loaded']>=14 for x in s['people']),s
+ assert all(x['walk']==4 and x['jump']==4 and x.get('life',4)==4 and x['loaded']>=14 for x in s['people']),s
  changes=[[],[]]; seats=[[],[]]; moves=[[],[]]; meets=[]
  windows={'changing':lake,'video':panel,'open':lake,'empty':[],'pair':pair}[scene]
  area(windows,14)
  prior=[(-1,-1,-1),(-1,-1,-1)]
  was=[0,0];t0=[0.,0.];counts=Counter();priorvis=[-1,-1]
  if adjust is not None:
-  for idx,trait in enumerate(adjust[:2]):send(6,[idx,trait,100,100,10,1,4,4,adjust[2],1,6])
+  for idx,trait in enumerate(adjust[:2]):send(6,[idx,trait,100,100,10,1,4,4,adjust[2],1,6,4])
  for k in range(1,seconds*40+1):
   if scene=='video' and k==201:area(lake,14)
   if scene=='changing' and k%800==0:area([lake,pair,[],panel][k//800%4])

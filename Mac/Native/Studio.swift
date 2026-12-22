@@ -3,7 +3,7 @@ import AppKit
 
 private let teal=Color(red:0.04,green:0.51,blue:0.45)
 private let purple=Color(red:0.50,green:0.32,blue:0.73)
-private let levels=["안 함","낮음","보통","높음","자동"]
+let levels=["안 함","낮음","보통","높음","자동"]
 struct ControlRoom:View {
     @ObservedObject var model:Studio
     let pages=["산책 설정","동작 보기","숙제 표시","캐릭터 연결"]
@@ -43,7 +43,7 @@ struct ControlRoom:View {
                 Spacer()
                 if !model.info.saved {Text("설정을 저장하지 못했어요.").foregroundStyle(.orange).font(.caption)}
                 Button{model.onVisibility?(false)} label:{Label("창 숨기고 산책",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
-                Text("1.14.0  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
+                Text("1.17.0  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
             }.padding(.horizontal,13).padding(.vertical,21).frame(width:181).background(.regularMaterial)
             Divider()
             VStack(alignment:.leading,spacing:12){
@@ -87,18 +87,36 @@ struct WalkControl:View{
         }
     }
     var body:some View{
-        VStack(alignment:.leading,spacing:11){
+        VStack(alignment:.leading,spacing:9){
             line("성격",["활발","조용","느긋"],m.field(\.trait))
             line("걷기",levels,m.field(\.walk))
             line("점프·등반",levels,m.field(\.jump))
+            VStack(alignment:.leading,spacing:5) {
+                line("생활 행동",levels,m.field(\.life))
+                    .help("앉기, 두리번거리기, 꼼지락거리기 같은 몸짓의 빈도입니다. 인사와 무입력 휴식은 유지됩니다.")
+                Text(m.pet.life==0 ? "혼자 하는 몸짓만 쉬어요. 인사와 무입력 휴식은 유지돼요." :
+                         "걷기와 점프·등반을 꺼도 제자리에서 앉거나 꼼지락거려요.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.leading,89)
+            }
             percent("이동 속도",\.speed,75...125,5,"%")
             percent("크기",\.size,50...150,5,"%")
-            percent("걷기 그림",\.fps,4...20,1,"장/초")
             HStack(spacing:24) {
                 Toggle("높은 창으로 점프",isOn:m.field(\.high))
                 Toggle("바로 드래그",isOn:Binding(get:{m.info.drag},set:{v in m.engine.send(14,[v ? 1:0]);m.refresh()}))
             }.padding(.vertical,3)
             Divider()
+            VStack(alignment:.leading,spacing:5) {
+                let rates=[4,6,8,10,12]
+                let names=["매우 느리게","느리게","보통 · 기본","빠르게","매우 빠르게"]
+                let band=["3∼5","4.5∼7.5","6∼10","7.5∼12.5","9∼15"]
+                let index=rates.firstIndex(of:m.pet.fps) ?? 2
+                line("모션 속도",rates.map{"\($0) FPS"},Binding(get:{index},set:{i in
+                    if rates.indices.contains(i){m.motionSpeed(rates[i])}
+                }))
+                .help("모든 캐릭터의 모션과 표정에 적용돼요. 이동 속도와 행동 빈도는 유지돼요.")
+                Text("전체 적용  ·  \(names[index])  ·  호기심과 피로에 따라 걸을 때 \(band[index]) FPS")
+                    .font(.caption).foregroundStyle(.secondary).padding(.leading,89).fixedSize(horizontal:false,vertical:true)
+            }
             if m.info.people.count==2 {
                 Text("둘이 만났을 때").font(.headline)
                 line("관계",["친함","라이벌","어색함"],Binding(get:{m.info.bond},set:{v in m.info.bond=v;m.edit{_ in }}))

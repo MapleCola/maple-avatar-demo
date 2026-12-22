@@ -22,25 +22,64 @@ final class Inspection {
         let sky=Painted();sky.sky=true;wall.contentView=sky;wall.isReleasedWhenClosed=false
         wall.animationBehavior = .none;wall.orderFrontRegardless()
         a.desktop.wall=wall.windowNumber;a.desktop.qaIdle=0
-        let dual=args.contains("--two")
-        let f=dual ? CGRect(x:work.minX+work.width*0.08,y:work.minY+32,width:work.width*0.40,height:work.height*0.40).integral :
+        let dual=args.contains("--two"), story=args.contains("--story")
+        let f=dual ? CGRect(x:work.minX+work.width*0.08,y:work.minY+32,width:work.width*0.40,height:work.height*(story ? 0.32:0.40)).integral :
             CGRect(x:work.minX+work.width*0.24,y:work.minY+18,width:work.width*0.52,height:work.height*0.335).integral
         lake=NSWindow(contentRect:f,styleMask:[.titled,.resizable,.closable,.miniaturizable],backing:.buffered,defer:false)
         lake.title="저녁 호수";lake.contentView=Painted();lake.isReleasedWhenClosed=false
         if dual {
-            let g=CGRect(x:work.minX+work.width*0.55,y:work.minY+work.height*0.14,width:work.width*0.38,height:work.height*0.54).integral
+            let g=CGRect(x:work.minX+work.width*0.55,y:work.minY+work.height*(story ? 0.06:0.14),width:work.width*0.38,height:work.height*(story ? 0.31:0.54)).integral
             let view=Painted();view.alternate=true
             let w=NSWindow(contentRect:g,styleMask:lake.styleMask,backing:.buffered,defer:false)
             w.title="여름 언덕";w.contentView=view;w.isReleasedWhenClosed=false;w.animationBehavior = .none
             hills=w
         }
         lake.animationBehavior = .none;a.panel.animationBehavior = .none
-        a.panel.setFrameOrigin(CGPoint(x:work.midX-367,y:work.midY-a.panel.frame.height/2+28))
+        a.panel.setFrameOrigin(CGPoint(x:work.midX-367,y:work.midY-a.panel.frame.height/2+(story ? -16:28)))
+        if args.contains("--life") { lifePhase(0) }
+        if args.contains("--story") {
+            for i in [1,0] {
+                a.model.select(i)
+                a.model.edit { p in
+                    p.trait=i;p.size=125;p.life=self.args.contains("--tempo") ? 2 : 3;p.walk=4;p.jump=4
+                }
+            }
+            sky.legend=["민트와 보라의 저녁 산책","보라    ·    조용","민트    ·    활발","생활 행동 높음    ·    걷기와 점프 자동"]
+            for i in 0..<2 {
+                let badge=Portrait(frame:CGRect(x:work.width/2+(i==1 ? -422:12),y:116,width:410,height:118))
+                badge.lane=i;sky.addSubview(badge);portraits.append(badge)
+            }
+        }
         if args.contains("--record"),#available(macOS 15.0,*) {
             let recorder=Movie();movie=recorder
             DispatchQueue.main.asyncAfter(deadline:.now()+0.65){Task{@MainActor in await recorder.start(self.dest.appendingPathExtension("mp4"))}}
         }
         DispatchQueue.main.asyncAfter(deadline:.now()+(Double(args[2]) ?? 10)+15){NSApp.terminate(nil)}
+    }
+    // Only exercise settings through the native model. No input to motion,
+    // timing, random choice, poses, coordinates or destinations.
+    func lifePhase(_ stage:Int) {
+        let model=a.model!
+        for i in [1,0] {
+            model.select(i)
+            model.edit { pet in
+                pet.trait=0
+                pet.speed=100
+                pet.walk=(stage==0 && i==0) ? 0 : 3
+                pet.jump=stage==2 ? 3 : 0
+                pet.life=(stage<2 && i==1) ? 0 : 3
+            }
+        }
+        let titles=["제자리에서도 생활해요","같이 걸어도 쉬는 모습은 달라요","창 위까지 자유롭게"]
+        let info=model.info.people
+        let rows=[1,0].map { i in
+            let p=info[i]
+            return p.name+"     걷기 "+levels[p.walk]+"    ·    생활 행동 "+levels[p.life]
+        }
+        let sky=wall.contentView as! Painted
+        sky.legend=[titles[stage],rows[0],rows[1],"점프·등반 "+levels[info[0].jump]]
+        sky.needsDisplay=true
+        print("settings",stage,sky.legend)
     }
     func shot(_ v:NSView,_ name:String){
         let b=v.bounds
@@ -48,6 +87,19 @@ final class Inspection {
             v.cacheDisplay(in:b,to:rep)
             try? rep.representation(using:.png,properties:[:])?.write(to:dest.appendingPathExtension(name+".png"))
         }
+    }
+    var portraits=[Portrait]()
+    var lastArt=[-1,-1]
+    var lastTexture=[0.0,0.0]
+    // The demo edits the same Studio control as the UI. Never inject
+    // a mood, a step, a destination or an animation into either walker.
+    func tempoStage(_ name:String,_ value:Int?) {
+        if let v=value {a.model.motionSpeed(v)}
+        let state=a.model.info.people.map{$0.fps}
+        let sky=wall.contentView as! Painted
+        sky.legend=["\(name)    ·    기준 \(state[0]) FPS","","","걷는 동안 각자의 그림 속도가 표시돼요"]
+        sky.needsDisplay=true
+        print("tempo-stage",name,state)
     }
     var pointer:CGPoint?
     var phase=0.0
@@ -106,6 +158,23 @@ final class Inspection {
             modes[i].insert(Int(d[24*i+18]));rests[i].insert(Int(d[24*i+20]))
             if d[24*i+16] != 0 {seats[i]+=1}
             let b=24*i
+            if args.contains("--story") {
+                let k=64+5*i
+                let art=Int(d[k]),face=Int(d[k+1]),dream=Int(d[k+2])
+                let code=art+100*face+10000*(dream+1)
+                if code != lastArt[i] {
+                    lastArt[i]=code
+                    print("draw",String(format:"%.3f",t),i,art,face,dream,Int(d[b+20]),Int(d[k+3]*100),Int(d[k+4]*100))
+                }
+                portraits[i].update(a.layers[i].sprite,d,i)
+                if args.contains("--tempo") {
+                    let key=a.layers[i].sprite.key
+                    if key != lastTexture[i] {
+                        lastTexture[i]=key
+                        print("sprite",String(format:"%.4f",t),i,art,Int(key),String(format:"%.4f",d[74+i]),Int(d[k+3]*100),Int(d[k+4]*100),a.model.info.people[0].fps)
+                    }
+                }
+            }
             let flag=Int(d[b+18])*10000 + Int(d[b+20])*100 + Int(d[b+16]) + 2*Int(d[b+17]) + 4*Int(d[b+19]) + 8*Int(d[b+10])
             if flag != flags[i] {
                 flags[i]=flag
@@ -122,7 +191,48 @@ final class Inspection {
         if last==Int(t){return};last=Int(t)
         print(last,"win",a.desktop.frontCount,a.hz,"xy mode pose ledge", [1,2,18,20,21,25,26,42,44,45,53,54,55,57].map{Int(d[$0])})
         if last==1 {print("frames",a.model.info.people.map{$0.loaded},a.model.info.motions.count,"drag",a.model.info.drag,"ids",a.desktop.inspector,lake.windowNumber)}
-        if args.contains("--profile") {
+        if args.contains("--tempo-ui") {
+            switch last {
+            case 1: shot(a.panel.contentView!,"normal"); a.model.motionSpeed(6)
+            case 2: a.model.select(1); print("slow",a.model.info.people.map{$0.fps})
+            case 3: shot(a.panel.contentView!,"slow"); a.model.motionSpeed(12)
+            case 4: shot(a.panel.contentView!,"fast"); a.model.samples(1)
+            case 5: shot(a.panel.contentView!,"solo"); print("solo",a.model.pet.fps); a.model.samples(2)
+            case 6: print("pair",a.model.info.people.map{$0.fps});a.model.motionSpeed(8)
+            default:break
+            }
+        }else if args.contains("--tempo") {
+            switch last {
+            case 0: tempoStage("보통",nil)
+            case 2: shot(a.panel.contentView!,"settings")
+            case 4: a.hide()
+            case 22: tempoStage("느리게",6)
+            case 41: tempoStage("빠르게",10)
+            case 60: tempoStage("보통",8)
+            case 63: lake.makeKeyAndOrderFront(nil)
+            case 75: hills?.orderFrontRegardless()
+            case 93: lake.orderOut(nil)
+            case 102: hills?.orderOut(nil)
+            default:break
+            }
+        }else if args.contains("--story") {
+            switch last {
+            case 0:a.hide()
+            case 21:lake.makeKeyAndOrderFront(nil)
+            case 53:hills?.orderFrontRegardless()
+            case 82:lake.orderOut(nil)
+            case 102:hills?.orderOut(nil)
+            default:break
+            }
+        }else if args.contains("--life") {
+            switch last {
+            case 1: shot(a.panel.contentView!,"settings")
+            case 4: a.hide()
+            case 30: lifePhase(1)
+            case 64: lifePhase(2);lake.makeKeyAndOrderFront(nil)
+            default: break
+            }
+        }else if args.contains("--profile") {
             switch last{
             case 3: a.hide();lake.makeKeyAndOrderFront(nil)
             case 5: measure(t,"start")

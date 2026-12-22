@@ -129,6 +129,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         if(jumping==Intensity.Auto && actor.CanWalk && actor.Space.Registered>1 &&
            actor.Walked<MotionV4.Rate(actor.SpeedPercent)*1.55) return null;
         actor.Life.Needs.NoticeChange();
+        actor.Tempo.Notice();
         // A new window is an opportunity, not a synchronised summons. Leave a
         // reserved destination or a deliberate break intact in paired auto mode.
         if(jumping==Intensity.Auto && actor.Space.Registered>1 &&

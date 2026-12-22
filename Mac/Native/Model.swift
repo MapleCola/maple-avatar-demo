@@ -109,9 +109,12 @@ final class Studio:ObservableObject {
         editing(false);engine.clear()
         if engine.send(11,choices.sorted().map(Double.init))>0 {select(0);page=0}
     }
+    func motionSpeed(_ fps:Int) {
+        if engine.send(23,[Double(fps)])>0 {refresh()}
+    }
     func edit(_ apply:(inout Pet)->Void){
         var p=pet;apply(&p)
-        let vals=[focus,p.trait,p.speed,p.size,p.fps,p.high ? 1:0,p.walk,p.jump,info.bond,info.range,p.badges]
+        let vals=[focus,p.trait,p.speed,p.size,p.fps,p.high ? 1:0,p.walk,p.jump,info.bond,info.range,p.badges,p.life]
         engine.send(6,vals.map(Double.init));refresh()
     }
     func field<T>(_ path:WritableKeyPath<Pet,T>)->Binding<T> {

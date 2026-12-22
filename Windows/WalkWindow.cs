@@ -323,7 +323,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         }
         double dt = last == 0 ? 0 : MotionV4.Delta(now - last);
         last = now;
-        var step = cycle.Advance(dt, idle, rest);
+        var step = cycle.Advance(dt, idle, rest,actor?.Tempo.Scale??1);
         var areaValue = area.Value;
         var result = actor != null
             ? driver.Advance(scene, areaValue, actor, step, idle, returned, dt, now)
@@ -407,7 +407,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             driver.RecordDrawing(drawing.Center, drawing.ContactY);
         painted = drawing;
         RefreshInput();
-        var bitmap = actor is { Idle:false,CanWalk:true } && !idle && !actor.Space.Moving
+        var bitmap = actor is { ReuseImages:true } && !idle
             ? actor.Images.Show(chosen) : chosen.Image;
         if (sprite.Source != bitmap) sprite.Source = bitmap;
         double direction = Current.Right ? -1 : 1;

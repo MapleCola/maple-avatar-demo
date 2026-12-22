@@ -296,7 +296,7 @@ public partial class Gallery : Window
         last = t;
         if (!IsVisible || WindowState == WindowState.Minimized || !Player.Playing || !Ready) return;
         int id = Player.Current, frame = Player.Showing;
-        Player.Advance(delta);
+        Player.Advance(delta,Active.Actor.Tempo.Scale);
         if (id != Player.Current) Refresh();
         else if (frame != Player.Showing) ShowFrame();
     }

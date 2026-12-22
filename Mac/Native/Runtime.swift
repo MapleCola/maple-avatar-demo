@@ -101,7 +101,7 @@ struct Pet:Decodable,Equatable {
     let problem:String
     var trait,speed,size,fps:Int
     var high:Bool
-    var walk,jump,badges:Int
+    var walk,jump,life,badges:Int
     let status,boss,park:String
 }
 struct Snapshot:Decodable,Equatable {

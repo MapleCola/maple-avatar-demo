@@ -337,8 +337,8 @@ internal static partial class Checks
         {
             var slow=new Tour(new World(),913);
             var fast=new Tour(new World(),913);
-            slow.Actor.Options=new(false,4);
-            fast.Actor.Options=new(false,20);
+            slow.Actor.Options=new(false);slow.Actor.Space.MotionFps=4;
+            fast.Actor.Options=new(false);fast.Actor.Space.MotionFps=12;
             slow.Actor.SpeedPercent=fast.Actor.SpeedPercent=speed;
             int airborne=0;
             for(int i=0;i<6000;i++)
@@ -351,7 +351,7 @@ internal static partial class Checks
                 if(!CloseTo(Math.Abs(a.X-prior.X),MotionV4.Rate(speed)*2*.025)) throw new Exception("air speed");
                 airborne++;
             }
-            Check(airborne>60,$"skip travel at {speed}% speed is identical at 4 and 20 walking fps");
+            Check(airborne>60,$"skip travel at {speed}% speed is identical at 4 and 12 walking fps");
         }
 
         // Insert a window behind the unchanged foreground shortly before the
