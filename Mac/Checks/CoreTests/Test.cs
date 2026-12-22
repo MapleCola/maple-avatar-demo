@@ -4,7 +4,7 @@ internal static partial class Checks {
   static void Check(bool ok,string msg) { if(!ok)throw new Exception(msg);passed++;Console.WriteLine("PASS "+msg); }
   public static void Run(){
      var cases=new Dictionary<string,Action>{
-         ["tempo"]=CheckTempo,["stories"]=CheckStories,["pair-timing"]=CheckPairTiming,["motivation"]=CheckMotivation,["life-frequency"]=CheckLifeFrequency,
+         ["drop"]=CheckRelease,["window-drop"]=CheckMovedWindow,["tempo"]=CheckTempo,["stories"]=CheckStories,["pair-timing"]=CheckPairTiming,["motivation"]=CheckMotivation,["life-frequency"]=CheckLifeFrequency,
          ["distance"]=CheckDistantWalk,["encounters"]=CheckEncounters,["cooldown"]=CheckGreetingCooldown,["storage"]=CheckDistanceStorage,["pass"]=CheckPassing,["life"]=CheckLifeRelations,["roam"]=CheckPairRoam,["skips"]=CheckSkips,
          ["size"]=CheckSizedWalk,["jump"]=CheckHighJump,["intensity"]=CheckSwitches,["sequence"]=CheckLifeSequences,
          ["wander"]=CheckWander,["boarding"]=CheckBoarding,["interruption"]=CheckRouteInterruptions,

@@ -37,11 +37,12 @@ internal sealed class WalkTray : IDisposable
             menu.Items.Add(button);
         }
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("산책만 중지", null, (_, _) => commands.StopWalks());
+        var stop = menu.Items.Add("산책만 중지", null, (_, _) => commands.StopWalks());
         menu.Items.Add("앱 종료", null, (_, _) => commands.Exit());
         menu.Opening += (_, _) =>
         {
             bool pair = group.Pets.Count == 2;
+            stop.Enabled = group.Pets[0].WantsWalk || pair && group.Pets[1].WantsWalk;
             edit.Text = pair ? "산책 설정 · 크기와 동작  ·  " + SocialText.Bonds[(int)group.Space.Relationship] : "산책 설정 · 크기와 동작";
             move.Checked = group.Space.DirectDrag;
             for (int i = 0; i < items.Length; i++)

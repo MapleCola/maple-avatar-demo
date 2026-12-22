@@ -82,6 +82,7 @@ internal sealed class DrawClock
 internal interface IEnvironmentSource
 {
     Reading Read();
+    bool IsMoving(nint handle) => false;
 }
 
 internal interface IGallerySource
@@ -150,15 +151,40 @@ internal sealed class Scene(IEnvironmentSource source)
     private double quietSince, nextRead, changedAt, lastIdleRead = double.NegativeInfinity;
     private nint? candidate;
     public DesktopArea? Front { get; private set; }
+    private nint moving;
+    public DesktopArea? PlacedWindow { get; private set; }
+    public long Placement { get; private set; }
+
+    // Use the existing foreground sample. A focus change or a new window alone
+    // is not a placement. Wait for a stable frame and the end of the drag.
+    private void TrackWindow(DesktopArea? next)
+    {
+        PlacedWindow=null;
+        if (next is not { Target:not 0 } live || Front is not { } old ||
+            old.Target!=live.Target || old.Work!=live.Work)
+        {
+            moving=0;
+            return;
+        }
+        if (old.Frame.Left!=live.Frame.Left || old.Frame.Top!=live.Frame.Top)
+            moving=live.Target;
+        else if (moving==live.Target && old==live && !source.IsMoving(live.Target))
+        {
+            moving=0;
+            PlacedWindow=live;
+            Placement++;
+        }
+    }
     public DesktopArea? Area { get; private set; }
     public bool Resting { get; private set; }
 
     // A single shared sample per interval, independent of rendering speed and pet count.
-    public void Update(double now)
+    public void Update(double now, bool force=false)
     {
-        if (now < nextRead) return;
+        if (!force && now < nextRead) return;
         sampled=now;
         var reading = source.Read();
+        TrackWindow(reading.Area);
         Front=reading.Area;
         bool changed=reading.Block!=Block || reading.Area!=Area;
         if(changed) Invalidate();
@@ -293,6 +319,21 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
 
     [StructLayout(LayoutKind.Sequential)]
     private struct LastInput { public uint Size, Tick; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThread
+    {
+        public uint Size, Flags;
+        public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Box CaretBounds;
+    }
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
+    public bool IsMoving(nint handle)
+    {
+        const uint InMoveSize=0x0002;
+        var info=new GuiThread { Size=(uint)Marshal.SizeOf<GuiThread>() };
+        return GetGUIThreadInfo(0,ref info) && info.MoveSize==handle && (info.Flags & InMoveSize)!=0;
+    }
 
     [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput value);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();

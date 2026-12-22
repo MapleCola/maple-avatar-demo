@@ -143,8 +143,42 @@ final class Inspection {
                 let f=min(1,max(0,(t-1.1)/1.1))
                 mouse(.leftMouseDragged,CGPoint(x:p.x-435*f,y:p.y-260*sin(f*Double.pi*0.75)))
             }else{
-                print("held",d[18],d[1],d[2]);mouse(.leftMouseUp,p);pointer=nil
+                print("held",d[18],d[1],d[2])
+                mouse(.leftMouseUp,CGPoint(x:p.x-435,y:p.y-260*sin(Double.pi*0.75)))
+                pointer=nil
             }
+        }
+    }
+    // Exercise the AppKit event path with a sample and an actual test window.
+    // The final mouse-up position intentionally differs from the last move.
+    private func checkLanding(_ second:Int) {
+        let d=a.data, frame=flip(lake.frame,topY())
+        let x=frame.midX, y=frame.minY
+        let onTop=d[0]>0 && Int(d[21])==lake.windowNumber &&
+            abs(d[1]-x)<=1 && abs(d[2]-y)<=1 && a.layers[0].host.isVisible
+        switch second {
+        case 0:
+            a.model.samples(1)
+            a.model.edit { $0.walk=0; $0.life=0; $0.jump=0 }
+        case 1: a.hide();lake.makeKeyAndOrderFront(nil)
+        case 2:
+            mouse(.leftMouseDown,CGPoint(x:d[1],y:d[2]-32*d[3]))
+            mouse(.leftMouseDragged,CGPoint(x:x-55,y:y-32*d[3]-55))
+        case 3: mouse(.leftMouseUp,CGPoint(x:x,y:y-32*d[3]+26))
+        case 4:
+            print("landing release",onTop)
+            lake.setFrameOrigin(CGPoint(x:lake.frame.minX+45,y:lake.frame.minY+30))
+        case 5:
+            print("landing follow",onTop)
+            lake.orderOut(nil)
+        case 7:
+            print("landing recover",d[0]>0 && d[21]==0 && d[22]==0 && d[57]==0)
+            lake.orderFrontRegardless()
+        case 8:
+            lake.setFrameTopLeftPoint(CGPoint(x:lake.frame.minX,y:topY()-d[2]+26))
+        case 10:
+            print("landing window",onTop,"expected",x,y,"actual",d[1],d[2])
+        default: break
         }
     }
     func check(_ now:Double){
@@ -191,7 +225,8 @@ final class Inspection {
         if last==Int(t){return};last=Int(t)
         print(last,"win",a.desktop.frontCount,a.hz,"xy mode pose ledge", [1,2,18,20,21,25,26,42,44,45,53,54,55,57].map{Int(d[$0])})
         if last==1 {print("frames",a.model.info.people.map{$0.loaded},a.model.info.motions.count,"drag",a.model.info.drag,"ids",a.desktop.inspector,lake.windowNumber)}
-        if args.contains("--tempo-ui") {
+        if args.contains("--landing") { checkLanding(last) }
+        else if args.contains("--tempo-ui") {
             switch last {
             case 1: shot(a.panel.contentView!,"normal"); a.model.motionSpeed(6)
             case 2: a.model.select(1); print("slow",a.model.info.people.map{$0.fps})

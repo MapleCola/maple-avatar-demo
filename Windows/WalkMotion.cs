@@ -31,6 +31,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
     private double inspectAt, walkedSeconds;
     private bool lostSupport, carried;
     private DesktopArea? seenFront;
+    private long placement;
     internal (nint Last,nint Older) Visits => excursion.Visits;
     private double fromX;
     private Grip? grip;
@@ -100,7 +101,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             double contact = airborne ? transit.LandingX : moved
                 ? updated.Frame.Left + (actor.X-attached.Frame.Left)*updated.Dpi/attached.Dpi
                 : actor.X;
-            if (VisibleEdges.At(scene,updated,contact,bounds,lane,solo,size) is { } safe &&
+            if (VisibleEdges.At(scene,updated,contact,bounds,lane,solo,size,manual:true) is { } safe &&
                 (!airborne || Passage.CanUse(actor,safe,contact,actor.Route.Radius)) &&
                 (airborne || actor.Lane==0 || actor.Space.Other(actor) is not { Ready:true } peer ||
                  peer.Route.Platform.Window!=updated.Target || !safe.Supports(peer.X) ||
@@ -158,6 +159,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         lostSupport = carried = false;
         double active = walkedSeconds;
         walkedSeconds = 0;
+        bool placed=placement!=scene.Placement;
+        placement=scene.Placement;
         if (ascentRun is { } run)
         {
             bool activeTrip = actor.CanJump && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
@@ -213,6 +216,9 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                     new TransitPoint(Ground.Of(dragRoute),point.X,point.Y,TravelMode.Held,0),true,false);
             }
             if (actor.Space.IsHeld(actor)) actor.Space.SetMove(false,now);
+            // A popup may have opened since the last shared desktop sample.
+            scene.Update(now,force:true);
+            placement=scene.Placement;
             Pin(DropPlacement.Choose(scene,monitor,point,bounds,lane,solo:solo,size:size,actor:actor),point,now);
             excursion.Cancel(actor,true);
             actor.NewPath(fromX);
@@ -220,6 +226,25 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             actor.X = point.X;
             grip = null;
             dt = 0;
+        }
+        else if (placed && started && pinned is { } baseArea && scene.PlacedWindow is { } moved &&
+            moved.Target!=baseArea.Target && moved.Floor==baseArea.Floor && !actor.Space.Moving &&
+            !actor.Space.Reacting && !actor.Occluded && !idle && !returned && !step.Waking &&
+            !resized && transit.Point.Mode==TravelMode.Walking && moved.Frame.Left<=actor.X &&
+            actor.X<=moved.Frame.Right && moved.Frame.Top>=transit.Point.Y-DropPlacement.TitleDepth*moved.Dpi &&
+            moved.Frame.Top<=transit.Point.Y+DropPlacement.SnapGap*moved.Dpi)
+        {
+            // Consume once per walker, even if blocked. Never carry a bystander
+            // along just because a window is sliding past or has gained focus.
+            var foot=new Point(actor.X,transit.Point.Y);
+            var site=DropPlacement.Choose(scene,moved.Floor,foot,bounds,lane,solo:solo,size:size,actor:actor);
+            if (site.Near && site.Area==moved)
+            {
+                excursion.Cancel(actor,true);
+                actor.NewPath();
+                Pin(site,foot,now);
+                dt=0;
+            }
         }
         if (pinned is { } attached)
         {
@@ -301,7 +326,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         if (area != previous || release)
         {
             previous = area;
-            preferred = Pad(WalkTrack.Place(area, bounds, lane, out bool onWindow,solo,size), area.Work);
+            preferred = Pad(WalkTrack.Place(area, bounds, lane, out bool onWindow,solo,size,manual:pinnedPart.HasValue), area.Work);
             ledge = Corridor.For(area, preferred, onWindow);
             if (onWindow && pinnedPart is { } part && part.Id == area.Target)
                 ledge = VisibleEdges.Restrict(ledge,part);

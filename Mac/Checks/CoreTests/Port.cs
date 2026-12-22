@@ -11,6 +11,8 @@ internal static partial class Checks {
         public bool IsGallery(nint handle) => handle!=0 && handle==Gallery;
         public ScreenBlock Block=default;
         public int Scans, Probes, CoverReads;
+        public bool Moving;
+        public bool IsMoving(nint handle)=>Moving;
         public Reading Read()=>new(Windows.Length>0 ? Windows[0] : Floor,0,Block);
         public DesktopArea? At(Point cursor)=>Floor;
         public DesktopArea? Follow(nint handle)=>Windows.FirstOrDefault(w=>w.Target==handle) is {Target:not 0} area?area:null;

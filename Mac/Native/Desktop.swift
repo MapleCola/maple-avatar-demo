@@ -68,6 +68,7 @@ struct Desktop {
             d=previous
             d[0]=min(idle,600)*1000
         }
+        d.append(NSEvent.pressedMouseButtons & 1 == 0 ? 0 : 1)
         engine.send(2,d)
         nextRead=now+(resting ? 0.25:0.15)
     }
@@ -107,7 +108,9 @@ final class SpriteView:NSView {
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
     override func mouseDown(with event:NSEvent){held=onMouse?(7,at(event)) ?? false}
     override func mouseDragged(with event:NSEvent){if held {held=onMouse?(8,at(event)) ?? false}}
-    override func mouseUp(with event:NSEvent){releaseMouse()}
+    override func mouseUp(with event:NSEvent){
+        if held { _=onMouse?(8,at(event)); releaseMouse() }
+    }
     override func rightMouseDown(with event:NSEvent){releaseMouse()}
     func releaseMouse(){if held {_=onMouse?(9,globalPointer(topY()));held=false}}
     func paint(_ c:CGContext) {

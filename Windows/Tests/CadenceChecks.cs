@@ -201,12 +201,12 @@ internal static partial class Checks
                 "explicit hide alone releases previews and keeps both walkers");
             menu!.Exit();
         }
-        else gallery.Close();
+        else gallery.ExitApp();
         Check(ended && gallery.ReleasedViewer && tray.Released && !gallery.Walking && group.Space.Registered==0 &&
             overlays.All(w=>!w.Open) && feeds.All(f=>f.Disposed) && group.Pets.All(p=>p.Actor.Released && p.Homework.Released) &&
             schedules.All(s=>s.Disposed && s.LastToken.IsCancellationRequested) && imageToken.IsCancellationRequested,
             viaTray ? "tray exit closes hidden viewer, two walkers, polling, image loader and tray" :
-                "main close terminates both walkers, tray and pending loaders without hiding");
+                "explicit exit terminates both walkers, tray and pending loaders without hiding");
         gate.SetResult(ProgressSample(6));
         imageGate.SetResult(Sample.Make(new Library().Groups[4][0]));
         await Task.Delay(30);

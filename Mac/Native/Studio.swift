@@ -43,7 +43,7 @@ struct ControlRoom:View {
                 Spacer()
                 if !model.info.saved {Text("설정을 저장하지 못했어요.").foregroundStyle(.orange).font(.caption)}
                 Button{model.onVisibility?(false)} label:{Label("창 숨기고 산책",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
-                Text("1.17.0  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
+                Text("1.18.0  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
             }.padding(.horizontal,13).padding(.vertical,21).frame(width:181).background(.regularMaterial)
             Divider()
             VStack(alignment:.leading,spacing:12){
