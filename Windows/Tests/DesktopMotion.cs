@@ -177,10 +177,17 @@ internal static partial class Checks
             viewer.Show();
             Check(!viewer.IsActive, "initial sample viewer does not take focus");
             viewer.Close();
-            Check(!viewer.IsVisible && tray?.Registered==true && !viewer.Walking,
-                "close before a walk leaves a restore icon");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(!viewer.IsVisible && tray?.Registered==true && !viewer.Walking && viewer.Notice?.IsVisible==true,
+                "close before a walk leaves a restore icon and shows one tray notice");
+            var notice = viewer.Notice!;
+            notice.DoNotShow.IsChecked = true;
+            notice.DoNotShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(!group.Settings.ShowTrayNotice, "tray notice opt-out is shared by both controls");
             menu!.Show();
+            Check(!notice.IsVisible && viewer.Notice == null, "opening the app dismisses its notice");
             Check(viewer.IsVisible && tray?.Registered==false,"tray opens the same idle viewer");
+            viewer.Navigate(StudioPage.Motions);
             viewer.Configure(PetSpec.Samples(true),false);
             await Until(()=>viewer.Library.Loaded==113 && group.Pets.All(p=>p.Walking));
             Check(tray?.Registered==true, "sample viewer creates a real notification icon");
@@ -203,13 +210,16 @@ internal static partial class Checks
             viewer.Refresh();
             Check(seen==113 && viewer.Player.Current==0 && !viewer.Stage.Empty,
                 "visible gallery steps across all 113 slots and wraps to the first action at accelerated timing");
-            viewer.Close();
+            viewer.HideButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(viewer.Notice == null, "tray button honors the checkbox from the close button");
             Check(!viewer.IsVisible && viewer.ReleasedViewer && group.Pets.All(p=>p.Walking) && tray?.Registered==true,
                 "viewer close keeps walkers and tray alive while releasing images");
             var original=tray;
             menu!.Show();
             Check(viewer.IsVisible && ReferenceEquals(original,tray),"restore keeps the same tray");
-            viewer.Close();
+            menu.ToggleTrayNotice();
+            viewer.HideButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(viewer.Notice?.IsVisible == true, "tray menu restores the button notice");
             menu.Exit();
             Check(tray?.Registered==false && !scene.Clock.Running && Application.Current.Windows.Count==0,
                 "explicit exit dismisses tray, walkers and hidden viewer");

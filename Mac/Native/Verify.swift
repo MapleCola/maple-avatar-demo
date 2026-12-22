@@ -16,6 +16,11 @@ final class Inspection {
     init(_ a:WalkApp) {self.a=a;dest=URL(fileURLWithPath:CommandLine.arguments.last!)}
     func setup(){
         setbuf(stdout,nil)
+        if args.contains("--tray-check") {
+            a.panel.animationBehavior = .none
+            DispatchQueue.main.asyncAfter(deadline:.now()+35){NSApp.terminate(nil)}
+            return
+        }
         let work=NSScreen.screens[0].visibleFrame
         print("screen",work,"pid",getpid())
         wall=NSWindow(contentRect:work,styleMask:.borderless,backing:.buffered,defer:false)
@@ -160,7 +165,7 @@ final class Inspection {
         case 0:
             a.model.samples(1)
             a.model.edit { $0.walk=0; $0.life=0; $0.jump=0 }
-        case 1: a.hide();lake.makeKeyAndOrderFront(nil)
+        case 1: a.conceal();lake.makeKeyAndOrderFront(nil)
         case 2:
             mouse(.leftMouseDown,CGPoint(x:d[1],y:d[2]-32*d[3]))
             mouse(.leftMouseDragged,CGPoint(x:x-55,y:y-32*d[3]-55))
@@ -181,12 +186,71 @@ final class Inspection {
         default: break
         }
     }
+    // Keep this isolated from both the real account and the QA movie stage.
+    private func trayCheck(_ second:Int){
+        func verify(_ ok:Bool,_ text:String) {
+            print("tray",ok ? "PASS":"FAIL",text)
+        }
+        func menuItem(_ title:String)->NSMenuItem? {
+            guard let menu=a.item.menu else{return nil}
+            a.menuNeedsUpdate(menu)
+            return menu.item(withTitle:title)
+        }
+        func choose(_ title:String){
+            guard let row=menuItem(title),let action=row.action else{verify(false,title);return}
+            NSApp.sendAction(action,to:row.target,from:row)
+        }
+        switch second {
+        case 1...4:
+            guard let view=a.panel.contentView else{verify(false,"content");return}
+            shot(view,["walk","motion","tasks","account"][second-1])
+            if second<4 {a.model.page=second}
+            else {
+                verify(a.panel.title=="메이플 펫" && a.model.info.trayNotice,"defaults")
+                a.panel.performClose(nil)
+            }
+        case 5:
+            verify(!a.panel.isVisible && a.notice?.isVisible==true,"red close")
+            verify(a.layers.allSatisfy{$0.host.isVisible && $0.sprite.texture != nil},"both walking")
+            if let view=a.notice?.contentView {shot(view,"tray")}
+            a.notice?.skip.performClick(nil)
+            verify(!a.model.info.trayNotice && a.model.info.saved,"suppress")
+            choose("산책 설정")
+        case 6:
+            verify(a.panel.isVisible && a.notice?.isVisible==false,"reopen")
+            a.model.onVisibility?(false)
+            verify(!a.panel.isVisible && a.notice?.isVisible==false,"button suppressed")
+            verify(menuItem("트레이 이동 알림")?.state == .off,"menu off")
+            choose("트레이 이동 알림")
+            verify(a.model.info.trayNotice && menuItem("트레이 이동 알림")?.state == .on,"restore")
+            choose("산책 설정")
+        case 7:
+            a.model.onVisibility?(false)
+            verify(a.notice?.isVisible==true && a.notice?.skip.state == .off,"button")
+            a.notice?.confirm.performClick(nil)
+            verify(a.notice?.isVisible==false,"confirm")
+            a.show()
+        case 8:a.panel.performClose(nil)
+        case 10:verify(a.panel.contentView==nil && a.notice?.isVisible==true,"hidden settings released")
+        case 21:
+            verify(a.notice?.isVisible==false,"12 second timeout away from pointer")
+            verify(a.layers.allSatisfy{$0.host.isVisible} && a.data[57]==0,"walk continuity")
+            choose("산책 설정")
+        case 22:verify(a.panel.isVisible && a.panel.contentView != nil,"rebuilt")
+        default:break
+        }
+    }
     func check(_ now:Double){
         guard !stop else{return}
         if #available(macOS 15.0,*),let movie=movie as? Movie,!movie.started{return}
         if began==0 {began=now;cpu=clock()}
         let t=now-began
         ticks+=1
+        if args.contains("--tray-check"){
+            if t>=23 {stop=true;DispatchQueue.main.async{self.a.quit()};return}
+            if last != Int(t) {last=Int(t);trayCheck(last)}
+            return
+        }
         let d=a.data
         for i in 0..<2 where d[24*i]>0{
             modes[i].insert(Int(d[24*i+18]));rests[i].insert(Int(d[24*i+20]))
@@ -240,7 +304,7 @@ final class Inspection {
             switch last {
             case 0: tempoStage("보통",nil)
             case 2: shot(a.panel.contentView!,"settings")
-            case 4: a.hide()
+            case 4: a.conceal()
             case 22: tempoStage("느리게",6)
             case 41: tempoStage("빠르게",10)
             case 60: tempoStage("보통",8)
@@ -252,7 +316,7 @@ final class Inspection {
             }
         }else if args.contains("--story") {
             switch last {
-            case 0:a.hide()
+            case 0:a.conceal()
             case 21:lake.makeKeyAndOrderFront(nil)
             case 53:hills?.orderFrontRegardless()
             case 82:lake.orderOut(nil)
@@ -262,14 +326,14 @@ final class Inspection {
         }else if args.contains("--life") {
             switch last {
             case 1: shot(a.panel.contentView!,"settings")
-            case 4: a.hide()
+            case 4: a.conceal()
             case 30: lifePhase(1)
             case 64: lifePhase(2);lake.makeKeyAndOrderFront(nil)
             default: break
             }
         }else if args.contains("--profile") {
             switch last{
-            case 3: a.hide();lake.makeKeyAndOrderFront(nil)
+            case 3: a.conceal();lake.makeKeyAndOrderFront(nil)
             case 5: measure(t,"start")
             case 21: measure(t,"active");a.desktop.qaIdle=61
             case 23: measure(t,"rest-transition")
@@ -287,10 +351,10 @@ final class Inspection {
             case 7:print("badge",a.layers[0].badgeValue);shot(a.panel.contentView!,"tasks");a.model.page=3
             case 8:shot(a.panel.contentView!,"account");a.model.samples(1)
             case 9:print("one",d[0],d[24]);a.model.samples(2)
-            case 10:print("two",d[0],d[24]);a.hide();lake.makeKeyAndOrderFront(nil)
+            case 10:print("two",d[0],d[24]);a.conceal();lake.makeKeyAndOrderFront(nil)
             default: break
             }
-        }else if last==4 {a.hide();hills?.orderFrontRegardless();lake.makeKeyAndOrderFront(nil)}
+        }else if last==4 {a.conceal();hills?.orderFrontRegardless();lake.makeKeyAndOrderFront(nil)}
     }
 }
 #endif

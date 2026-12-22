@@ -1,146 +1,133 @@
 <Window x:Class="Avatar.Gallery" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Avatar"
- Title="아바타 동작 보기" Width="884" Height="714" MinWidth="744" MinHeight="550"
- WindowStartupLocation="CenterScreen" Background="White" Foreground="#1B3640"
+ Title="메이플 펫" Width="796" Height="582" MinWidth="690" MinHeight="456"
+ WindowStartupLocation="CenterScreen" Background="White" Foreground="#202F35"
  FontFamily="Segoe UI, Malgun Gothic" FontSize="14" UseLayoutRounding="True" PreviewKeyDown="KeyPress">
  <Window.Resources>
-  <SolidColorBrush x:Key="Green" Color="#006F62"/>
-  <SolidColorBrush x:Key="Muted" Color="#526972"/>
-  <Style TargetType="Button">
-   <Setter Property="Background" Value="White"/>
-   <Setter Property="BorderBrush" Value="#CDDCD9"/>
-   <Setter Property="BorderThickness" Value="1"/>
-   <Setter Property="Padding" Value="15,7"/>
-   <Setter Property="Cursor" Value="Hand"/>
-   <Setter Property="Foreground" Value="#193944"/>
-   <Setter Property="FontWeight" Value="SemiBold"/>
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="Button">
-      <Border x:Name="Shape" CornerRadius="8" Background="{TemplateBinding Background}"
-       BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-       Padding="{TemplateBinding Padding}">
-       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
-      </Border>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shape" Property="BorderBrush" Value="#40BFA3"/></Trigger>
-       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shape" Property="Opacity" Value="0.69"/></Trigger>
-       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shape" Property="Opacity" Value="0.55"/></Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
-  </Style>
-  <Style TargetType="ListBoxItem">
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="ListBoxItem">
-      <Border Name="Row" Background="Transparent" Padding="10,0" CornerRadius="7" Margin="0,1,4,1" Height="33">
-       <ContentPresenter VerticalAlignment="Center"/>
-      </Border>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#DFEFEC"/></Trigger>
-       <Trigger Property="IsSelected" Value="True">
-        <Setter TargetName="Row" Property="Background" Value="{StaticResource Green}"/>
-        <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/>
-       </Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
-  </Style>
+  <ResourceDictionary Source="StudioStyles.xaml"/>
  </Window.Resources>
- <Grid Background="White">
-  <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-  <Border BorderBrush="#DEE8E6" BorderThickness="0,0,0,1" Padding="20,0">
-   <DockPanel VerticalAlignment="Center">
-    <Button x:Name="WalkButton" DockPanel.Dock="Right" Padding="12,8" Margin="10,0,0,0"
-     Background="{StaticResource Green}" BorderBrush="{StaticResource Green}" Foreground="White"
-     Click="ToggleWalk" Content="산책 시작" ToolTip="창이나 작업 표시줄 위에서 산책합니다"/>
-    <Button x:Name="ConnectButton" DockPanel.Dock="Right" Content="캐릭터 연결" Padding="12,8" Click="ConnectClick"/>
-    <Button x:Name="HomeworkButton" DockPanel.Dock="Right" Content="숙제 표시" Margin="0,0,8,0"
-      Padding="10,8" Click="EditHomework" ToolTip="캐릭터별 숙제 배지와 진행도"/>
-    <Button x:Name="SocialButton" DockPanel.Dock="Right" Content="산책 설정" Margin="0,0,8,0"
-      Padding="11,8" Click="EditSocial" ToolTip="캐릭터별 이동 속도, 크기, 관계와 전체 모션 속도 설정"/>
-    <StackPanel Orientation="Horizontal">
-     <Border Background="#DDF4EC" CornerRadius="10" Width="38" Height="38">
-      <Image x:Name="Logo" RenderOptions.BitmapScalingMode="NearestNeighbor" Margin="3"/>
-     </Border>
-     <TextBlock Text="아바타 동작 보기" VerticalAlignment="Center" FontSize="19" FontWeight="Bold" Margin="12,0,15,0"/>
-     <Border Background="#F0F5F4" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
-      <TextBlock x:Name="Mode" MaxWidth="82" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
-     </Border>
+ <Grid>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Border Background="#F3F6F7" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0" Padding="12,18,12,14">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Bottom">
+     <TextBlock x:Name="SaveWarning" Text="설정을 저장하지 못했어요." FontSize="12" Foreground="#9B361A"
+      Visibility="Collapsed" Margin="6,4" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     <Button x:Name="HideButton" Style="{StaticResource Flat}" Click="HideViewerClick"
+      HorizontalContentAlignment="Left">
+      <StackPanel Orientation="Horizontal">
+       <Rectangle Width="17" Height="12" RadiusX="2" RadiusY="2" StrokeThickness="1.4" StrokeDashArray="2 1.5" Stroke="#53656C" Margin="2,0,9,0"/>
+       <TextBlock Text="트레이 모드" FontSize="13"/>
+      </StackPanel>
+     </Button>
+     <TextBlock x:Name="BuildLabel" Style="{StaticResource Note}" Margin="8,6,0,0" FontSize="11"/>
     </StackPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="7,2,0,21">
+       <Path Data="M2,18 C-2,6 10,6 18,0 C23,16 12,22 4,18 L1,22 M3,18 L13,8"
+        Fill="#108372" Stroke="#0D7466" StrokeThickness="1.4" Stretch="Uniform" Width="19" Height="21" Margin="0,0,8,0"/>
+       <TextBlock Text="메이플 펫" FontSize="18" FontWeight="Bold"/>
+      </StackPanel>
+      <RadioButton x:Name="SocialButton" Style="{StaticResource Nav}" Content="산책 설정"
+       Tag="M14 3 A2 2 0 1 1 10 3 A2 2 0 1 1 14 3 M4 12 L6 8 11 7 15 11 19 11 M11 7 L9 14 14 17 15 22 M9 14 L6 20 3 21"/>
+      <RadioButton x:Name="GalleryButton" Style="{StaticResource Nav}" Content="동작 보기"
+       Tag="M4 4 H20 Q22 4 22 6 V18 Q22 20 20 20 H4 Q2 20 2 18 V6 Q2 4 4 4 Z M10 8 L16 12 10 16 Z"/>
+      <RadioButton x:Name="HomeworkButton" Style="{StaticResource Nav}" Content="숙제 표시"
+       Tag="M2 5 L4 7 8 2 M11 5 H22 M2 12 L4 14 8 9 M11 12 H22 M2 19 L4 21 8 16 M11 19 H22"/>
+      <RadioButton x:Name="ConnectButton" Style="{StaticResource Nav}" Content="캐릭터 연결"
+       Tag="M14 7 A5 5 0 1 1 4 7 A5 5 0 1 1 14 7 M1 21 C1 13 14 12 16 19 M19 8 V16 M15 12 H23"/>
+      <Border Height="1" Margin="6,14,6,16" Background="{StaticResource Line}"/>
+      <TextBlock Text="캐릭터" Style="{StaticResource Note}" Margin="8,0,0,6"/>
+      <StackPanel x:Name="PetCards"/>
+      <Button x:Name="WalkButton" Margin="6,9,6,3" Click="ToggleWalk" FontSize="13"/>
+     </StackPanel>
+    </ScrollViewer>
    </DockPanel>
   </Border>
-  <Border Grid.Row="1" x:Name="PairBar" Background="#F5F8F7" BorderBrush="#DEE8E6" BorderThickness="0,0,0,1"
-    Padding="12,8" Visibility="Collapsed">
-   <StackPanel>
-    <DockPanel Margin="6,0,6,6">
-     <Button x:Name="MoveButton" DockPanel.Dock="Right" Content="바로 드래그 켜짐" FontSize="12" Padding="10,4" Click="SwitchMove"
-       ToolTip="걷는 캐릭터를 바로 끌어 놓으세요. 끄면 몸 위의 클릭도 아래 창으로 전달됩니다."/>
-     <Button x:Name="BondLabel" DockPanel.Dock="Left" FontSize="13" Padding="9,3" Background="#DDF4EC"
-        Foreground="#046455" BorderThickness="0" Click="EditSocial"/>
-     <TextBlock x:Name="PreviewRelation" VerticalAlignment="Center" FontSize="12" Foreground="#526972"
-       TextTrimming="CharacterEllipsis" Margin="10,0"/>
-    </DockPanel>
-    <UniformGrid x:Name="PetCards" Columns="2" Rows="1"/>
-   </StackPanel>
-  </Border>
-  <Grid Grid.Row="2">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="244"/><ColumnDefinition/></Grid.ColumnDefinitions>
-   <Border Background="#F5F8F7" BorderBrush="#DEE8E6" BorderThickness="0,0,1,0">
-    <DockPanel>
-     <Grid DockPanel.Dock="Top" Margin="20,18,21,12">
-      <TextBlock Text="전체 동작" FontWeight="Bold" FontSize="15"/>
-      <TextBlock x:Name="Count" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="{StaticResource Green}"/>
+  <Grid Grid.Column="1" Margin="23,18,21,18">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,14">
+    <TextBlock x:Name="PageTitle" FontWeight="Bold" FontSize="22" AutomationProperties.HeadingLevel="Level1"/>
+    <TextBlock x:Name="Mode" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+     FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="15,0,0,0"/>
+   </DockPanel>
+   <DockPanel x:Name="ProblemBar" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,9">
+    <Button DockPanel.Dock="Right" Content="재시도" Click="Retry" FontSize="12" Margin="12,0,0,0"/>
+    <TextBlock x:Name="ProblemText" Foreground="#9B361A" VerticalAlignment="Center" FontSize="13"
+     AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+   </DockPanel>
+   <local:WalkSettings Grid.Row="2" x:Name="SettingsPage"/>
+   <Grid x:Name="MotionPage" Grid.Row="2" Visibility="Collapsed">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="2*" MaxWidth="245"/><ColumnDefinition Width="16"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+    <ListBox x:Name="List" Margin="0,0,0,2" Padding="0" BorderThickness="0" Background="Transparent"
+     Foreground="{StaticResource Ink}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Cursor="Hand"
+     SelectionChanged="ListSelected" AutomationProperties.Name="전체 동작">
+     <ListBox.ItemContainerStyle>
+      <Style TargetType="ListBoxItem">
+       <Setter Property="Template">
+        <Setter.Value>
+         <ControlTemplate TargetType="ListBoxItem">
+          <Border Name="Row" Background="Transparent" Padding="6,0" CornerRadius="6" Margin="0,1,3,1" Height="28">
+           <ContentPresenter VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F3F1"/></Trigger>
+           <Trigger Property="IsSelected" Value="True">
+            <Setter TargetName="Row" Property="Background" Value="{StaticResource Green}"/>
+            <Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/>
+           </Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </Setter.Value>
+       </Setter>
+      </Style>
+     </ListBox.ItemContainerStyle>
+    </ListBox>
+    <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <Grid MinHeight="385" MaxHeight="670" Margin="0,0,2,0">
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Border CornerRadius="18">
+       <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+         <GradientStop Color="#DFF1EC" Offset="0"/><GradientStop Color="#F0EAF8" Offset="1"/>
+        </LinearGradientBrush>
+       </Border.Background>
+       <Grid ClipToBounds="True" Margin="6">
+        <local:SpriteView x:Name="Stage" Margin="9"/>
+        <TextBlock x:Name="Message" Style="{StaticResource Note}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold"/>
+       </Grid>
+      </Border>
+      <StackPanel Grid.Row="1">
+       <Grid Margin="0,10,0,6">
+        <TextBlock x:Name="Count" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Heading" Style="{StaticResource Section}" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="FrameLabel" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Green}"/>
+       </Grid>
+       <UniformGrid x:Name="Thumbs" Rows="1" MaxWidth="334" Height="52" HorizontalAlignment="Center"/>
+       <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,7">
+        <Button Style="{StaticResource Flat}" Width="42" ToolTip="이전 동작 (←)" AutomationProperties.Name="이전 동작" Click="Previous">
+         <Path Fill="#354C52" Data="M0 0 H2 V14 H0 Z M15 0 V14 L3 7 Z"/>
+        </Button>
+        <Button x:Name="Play" Style="{StaticResource Primary}" MinWidth="96" Margin="7,0" ToolTip="재생 또는 일시정지 (Space)" Click="TogglePlay"/>
+        <Button Style="{StaticResource Flat}" Width="42" ToolTip="다음 동작 (→)" AutomationProperties.Name="다음 동작" Click="Next">
+         <Path Fill="#354C52" Data="M13 0 H15 V14 H13 Z M0 0 V14 L12 7 Z"/>
+        </Button>
+       </StackPanel>
+       <ProgressBar x:Name="Progress" Height="3" Margin="0,5,0,5" BorderThickness="0" Background="#DEEBE8" Foreground="{StaticResource Green}" AutomationProperties.Name="동작 그림 준비"/>
+       <TextBlock x:Name="ProgressLabel" Style="{StaticResource Note}" TextAlignment="Center"/>
+       <TextBlock Text="Data based on NEXON Open API" Style="{StaticResource Note}" FontSize="11" Margin="0,4,0,0" TextAlignment="Center"/>
+      </StackPanel>
      </Grid>
-     <StackPanel DockPanel.Dock="Bottom" Margin="20,14,20,16">
-      <Button x:Name="HideButton" Content="동작 보기 숨기기" Click="HideViewerClick"
-       Visibility="Collapsed" Margin="0,0,0,12" Padding="8,7" FontSize="13"
-       ToolTip="×를 누르거나 이 버튼을 누르면 산책을 계속합니다. 완전히 종료하려면 트레이에서 앱 종료를 선택하세요."/>
-      <ProgressBar x:Name="Progress" Height="4" BorderThickness="0" Background="#DEEBE8" Foreground="{StaticResource Green}"/>
-      <TextBlock x:Name="ProgressLabel" FontSize="12" Margin="0,8,0,0" Foreground="{StaticResource Muted}"/>
-     </StackPanel>
-     <ListBox x:Name="List" Margin="9,0,3,0" BorderThickness="0" Background="Transparent"
-      Foreground="#1B3640" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Cursor="Hand"
-      SelectionChanged="ListSelected" AutomationProperties.Name="전체 동작"/>
-    </DockPanel>
-   </Border>
-   <Grid Grid.Column="1" Margin="22,0">
-    <Grid.RowDefinitions>
-     <RowDefinition Height="76"/><RowDefinition/><RowDefinition Height="86"/>
-     <RowDefinition Height="28"/><RowDefinition Height="59"/><RowDefinition Height="38"/>
-    </Grid.RowDefinitions>
-    <StackPanel VerticalAlignment="Center">
-     <TextBlock x:Name="Heading" FontSize="22" FontWeight="Bold"/>
-     <TextBlock x:Name="Code" FontFamily="Consolas" FontSize="14" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
-    </StackPanel>
-    <TextBlock x:Name="FrameLabel" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"
-     Foreground="{StaticResource Green}"/>
-    <Border Grid.Row="1" CornerRadius="14" Background="#EDF7F4" BorderBrush="#D4E9E3" BorderThickness="1">
-     <Grid ClipToBounds="True" Margin="6">
-      <Grid.Background>
-       <DrawingBrush TileMode="Tile" Viewport="0,0,18,18" ViewportUnits="Absolute" Viewbox="0,0,18,18" ViewboxUnits="Absolute">
-        <DrawingBrush.Drawing><GeometryDrawing Brush="#2F489E89"><GeometryDrawing.Geometry>
-         <EllipseGeometry Center="9,9" RadiusX="0.9" RadiusY="0.9"/>
-        </GeometryDrawing.Geometry></GeometryDrawing></DrawingBrush.Drawing>
-       </DrawingBrush>
-      </Grid.Background>
-      <local:SpriteView x:Name="Stage" Margin="10"/>
-      <TextBlock x:Name="Message" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold"/>
-     </Grid>
-    </Border>
-    <StackPanel x:Name="Thumbs" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-    <TextBlock Grid.Row="3" x:Name="Info" TextAlignment="Center" FontSize="13" Foreground="{StaticResource Muted}"/>
-    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Height="40">
-     <Button Content="‹   이전" Width="94" ToolTip="이전 동작 (←)" Click="Previous"/>
-     <Button x:Name="Play" Width="132" Background="{StaticResource Green}" BorderBrush="{StaticResource Green}"
-      Foreground="White" Margin="10,0" ToolTip="재생 또는 일시정지 (Space)" Click="TogglePlay"/>
-     <Button Content="다음   ›" Width="94" ToolTip="다음 동작 (→)" Click="Next"/>
-    </StackPanel>
-    <TextBlock Grid.Row="5" Text="Data based on NEXON Open API" FontSize="11" Foreground="#617A80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </ScrollViewer>
    </Grid>
+   <ScrollViewer x:Name="TasksPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel>
+     <ContentControl x:Name="TaskHost" HorizontalContentAlignment="Stretch"/>
+     <Button x:Name="PairTasks" Content="두 명 함께 보기" HorizontalAlignment="Left" Margin="0,4,0,0" Click="EditHomework"/>
+    </StackPanel>
+   </ScrollViewer>
+   <ContentControl x:Name="ConnectHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Grid.Row="2" Visibility="Collapsed"/>
   </Grid>
  </Grid>
 </Window>

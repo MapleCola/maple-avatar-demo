@@ -47,6 +47,7 @@ internal static partial class Checks
             foreach (var p in group.Pets) p.Homework.Configure(ShowBoth);
             await Until(() => group.Pets.All(p => !p.Loading && !p.Homework.Loading));
             Report("walk");
+            gallery.Navigate(StudioPage.Motions);
             for (int round = 1; round <= 6; round++)
             {
                 gallery.ResumeViewer();

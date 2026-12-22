@@ -7,6 +7,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     var model:Studio!
     var panel:NSWindow!
     var item:NSStatusItem!
+    private(set) var notice:TrayNotice?
     var timer:Timer?
     var hz=0
     var desktop=Desktop()
@@ -38,10 +39,10 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         if !testing && isolated && !args.contains("--pair"){model.samples(1)}
         model.onVisibility={ [weak self] show in if show{self?.show()}else{self?.hide()} }
         installMenu()
-        panel=NSWindow(contentRect:NSRect(x:0,y:0,width:734,height:538),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+        panel=NSWindow(contentRect:NSRect(origin:.zero,size:ControlRoom.size),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
         panel.delegate=self;panel.isReleasedWhenClosed=false
-        panel.title="아바타 산책"
-        panel.setContentSize(CGSize(width:734,height:538));panel.center()
+        panel.title="메이플 펫"
+        panel.setContentSize(ControlRoom.size);panel.center()
         desktop.inspector=panel.windowNumber
         for i in 0..<2 {
             let o=Overlay(i)
@@ -93,15 +94,38 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     @objc func recheck(){desktop.nextRead=0}
     @objc func show(){
         guard let panel else{return}
+        notice?.dismiss()
         if !(panel.contentView is NSHostingView<ControlRoom>) {
             panel.contentView=NSHostingView(rootView:ControlRoom(model:model))
-            panel.setContentSize(CGSize(width:734,height:538))
+            panel.setContentSize(ControlRoom.size)
         }
         NSApp.activate(ignoringOtherApps:true)
         if panel.isMiniaturized {panel.deminiaturize(nil)}
         panel.makeKeyAndOrderFront(nil);recheck()
     }
     @objc func hide(){
+        guard panel.isVisible || panel.isMiniaturized else{return}
+        let screen=panel.screen ?? NSScreen.main
+        conceal()
+        guard model.info.trayNotice,let screen else{return}
+        if notice==nil {
+            let popup=TrayNotice()
+            popup.setEnabled={ [weak self] enabled in self?.setNotice(enabled) ?? false }
+            desktop.ownIDs.insert(popup.windowNumber)
+            notice=popup
+        }
+        notice?.present(on:screen)
+    }
+    @objc func toggleNotice(){
+        notice?.dismiss()
+        _=setNotice(!model.info.trayNotice)
+    }
+    private func setNotice(_ enabled:Bool)->Bool {
+        engine.send(24,[enabled ? 1:0])
+        model.refresh()
+        return model.info.saved && model.info.trayNotice==enabled
+    }
+    func conceal(){
         model.cancel();panel.orderOut(nil);recheck()
         DispatchQueue.main.asyncAfter(deadline:.now()+1){ [weak self] in
             guard let self,!self.panel.isVisible,!self.panel.isMiniaturized else{return}
@@ -110,7 +134,10 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     @objc func quit(){NSApp.terminate(nil)}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
-    func windowShouldClose(_ sender:NSWindow)->Bool {quit();return false}
+    func windowShouldClose(_ sender:NSWindow)->Bool {
+        guard sender===panel else{return true}
+        hide();return false
+    }
     @objc func controls(){model.page=0;show()}
     @objc func motions(){model.page=1;show()}
     @objc func progress(){model.page=2;show()}
@@ -140,13 +167,14 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         }
         if model.info.people.count>1 {_=add(model.info.people.allSatisfy{$0.walking} ? "모두 중지":"함께 산책",#selector(groupAction))}
         menu.addItem(.separator())
-        if panel.isVisible {_=add("설정 창 숨기기",#selector(hide))}
-        _=add("아바타 산책 종료",#selector(quit),"q")
+        add("트레이 이동 알림",#selector(toggleNotice)).state=model.info.trayNotice ? .on:.off
+        if panel.isVisible {_=add("트레이 모드",#selector(hide))}
+        _=add("메이플 펫 종료",#selector(quit),"q")
     }
     func installMenu(){
         func actions()->NSMenu {
             let menu=NSMenu()
-            for (title,action,key) in [("산책 설정 열기",#selector(controls),","),("설정 창 숨기기",#selector(hide),"h"),("아바타 산책 종료",#selector(quit),"q")] {
+            for (title,action,key) in [("산책 설정 열기",#selector(controls),","),("트레이 모드",#selector(hide),"h"),("메이플 펫 종료",#selector(quit),"q")] {
                 if key=="q"{menu.addItem(.separator())}
                 menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=self
             }
@@ -160,7 +188,8 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         }
         main.addItem(NSMenuItem());main.items[1].submenu=edit;NSApp.mainMenu=main
         item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-        item.button?.image=NSImage(systemSymbolName:"leaf.fill",accessibilityDescription:"아바타 산책")
+        item.button?.toolTip="메이플 펫"
+        item.button?.image=NSImage(systemSymbolName:"leaf.fill",accessibilityDescription:"메이플 펫")
         let quick=NSMenu();quick.delegate=self;item.menu=quick
     }
     func pace(_ fps:Int){
@@ -212,7 +241,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         #endif
     }
     func applicationWillTerminate(_ note:Notification){
-        timer?.invalidate()
+        timer?.invalidate();notice?.dismiss()
         for o in layers{o.hide()}
         engine?.send(15)
     }

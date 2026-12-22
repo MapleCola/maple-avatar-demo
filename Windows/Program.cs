@@ -40,6 +40,7 @@ internal static class Program
             bool walk = args.Contains("--walk");
             if (verify)
             {
+                if (!walk) window.Navigate(StudioPage.Motions);
                 // Verify the packaged build without reading user files or sending any requests.
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 var check = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };

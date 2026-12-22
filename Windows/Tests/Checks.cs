@@ -155,6 +155,7 @@ internal static partial class Checks
                 await CheckImages();
                 await CheckRequests();
                 await CheckSelectionContrast();
+                await CheckStudio();
                 if (!args.Contains("--base-only"))
                 {
                     await CheckPairs();
@@ -390,6 +391,7 @@ internal static partial class Checks
     private static async Task CheckSelectionContrast()
     {
         var gallery = new Gallery();
+        gallery.Navigate(StudioPage.Motions);
         gallery.Player.Playing = false;
         var content = (FrameworkElement)gallery.Content;
         var size = new Size(870, 675);
@@ -420,9 +422,12 @@ internal static partial class Checks
             calls++;
             return calls == 1 ? new(HttpStatusCode.Forbidden) : Json(RosterFixture());
         }));
-        var picker = new ConnectWindow(null, fake) { Owner = gallery };
+        var picker = new ConnectionPanel(null, fake);
+        var host = new Window { Owner = gallery, Content = picker, Width = 548, Height = 544 };
+        picker.Confirmed += host.Close;
+        host.Closed += (_, _) => picker.Close();
         Exception? failure = null;
-        picker.ContentRendered += async (_, _) =>
+        host.ContentRendered += async (_, _) =>
         {
             try
             {
@@ -446,19 +451,21 @@ internal static partial class Checks
                 if (savePreview) File.WriteAllBytes("character-picker.png", Encode(Render((FrameworkElement)picker.Content)));
                 picker.Confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
-            catch (Exception ex) { failure = ex; picker.Close(); }
+            catch (Exception ex) { failure = ex; host.Close(); }
         };
-        picker.ShowDialog();
+        host.ShowDialog();
         if (failure != null) throw failure;
         Check(picker.Choice?.Id == "3" && picker.Choice.Name == "겨울바람" && picker.Choice.World == "구름",
             "confirmed third row returned expected character");
-        var again = new ConnectWindow(picker.Roster) { Owner = gallery };
-        again.Show();
+        var again = new ConnectionPanel(picker.Roster);
+        var next = new Window { Owner = gallery, Content = again, Width = 548, Height = 544 };
+        next.Show();
         Check(again.Picker.IsVisible && again.Members.Items.Count == 10, "reuse list for character switch");
         again.Change.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(again.Roster == null && again.Members.Items.Count == 0 && again.Entry.IsVisible,
             "changing key clears old results");
         again.Close();
+        next.Close();
     }
 
     private static async Task CheckWindows(bool savePreview)
@@ -466,6 +473,7 @@ internal static partial class Checks
         var gallery = new Gallery();
         gallery.Show();
         gallery.Start(null);
+        gallery.Navigate(StudioPage.Motions);
         gallery.Player.Playing = false;
         for (var i = 0; i < 200 && gallery.Library.Loaded < 113; i++) await Task.Delay(50);
         Check(gallery.Library.Loaded == 113 && gallery.Library.Failed == 0, "WPF sample load");

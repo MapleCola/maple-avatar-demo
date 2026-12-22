@@ -40,7 +40,7 @@ internal sealed class HomeworkDialog : Window
         internal readonly Button Refresh = Command("새로 고침");
         internal readonly TextBlock BossValue = Label("", 13, Ink), ParkValue = Label("", 13, Ink);
         internal readonly TextBlock NameTag, Status = Label("", 12, Muted);
-        private readonly TextBlock warning = Label("이번 실행에만 적용됩니다. 설정 파일을 확인해 주세요.", 12, Brushes.Firebrick);
+        private readonly TextBlock warning = Label("설정 저장 실패", 12, Brushes.Firebrick);
 
         private static CheckBox Check(string title) => new()
         {
@@ -48,7 +48,7 @@ internal sealed class HomeworkDialog : Window
             VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
         };
 
-        internal Card(PetSession pet, Preferences preferences)
+        internal Card(PetSession pet, Preferences preferences, bool inline = false)
         {
             state = pet.Homework;
             this.preferences = preferences;
@@ -58,20 +58,36 @@ internal sealed class HomeworkDialog : Window
             BorderBrush = Line;
             BorderThickness = new Thickness(1);
             Margin = new Thickness(0,0,0,12);
+            if (inline)
+            {
+                Padding = new Thickness(0, 4, 4, 4);
+                BorderThickness = new Thickness(0);
+                Background = Brushes.Transparent;
+                Master.Content = "캐릭터 위에 진행도 표시";
+            }
             var stack = new StackPanel();
             Child = stack;
             var header = new DockPanel();
-            DockPanel.SetDock(Master, Dock.Right);
-            header.Children.Add(Master);
             NameTag = Label(pet.Spec.Caption + (state.Sample ? "   ·   합성 예시" : ""), 16, Accent, true);
             NameTag.Margin = new Thickness(0,0,10,0);
-            header.Children.Add(NameTag);
-            stack.Children.Add(header);
+            if (inline)
+            {
+                stack.Children.Add(Master);
+                stack.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(0, 15, 0, 3) });
+            }
+            else
+            {
+                DockPanel.SetDock(Master, Dock.Right);
+                header.Children.Add(Master);
+                header.Children.Add(NameTag);
+                stack.Children.Add(header);
+            }
             void Row(CheckBox box, TextBlock detail)
             {
                 var row = new DockPanel { Margin = new Thickness(0,12,0,0) };
                 box.Width = 151;
                 row.Children.Add(box);
+                if (inline) detail.TextAlignment = TextAlignment.Right;
                 row.Children.Add(detail);
                 stack.Children.Add(row);
             }
@@ -82,7 +98,7 @@ internal sealed class HomeworkDialog : Window
             footer.Children.Add(Refresh);
             footer.Children.Add(Status);
             stack.Children.Add(footer);
-            stack.Children.Add(warning);
+            if (!inline) stack.Children.Add(warning);
             Master.IsChecked = (state.Choices & BadgeChoice.On) != 0;
             Boss.IsChecked = (state.Choices & BadgeChoice.Boss) != 0;
             Park.IsChecked = (state.Choices & BadgeChoice.Park) != 0;
@@ -95,7 +111,7 @@ internal sealed class HomeworkDialog : Window
             Refresh.Click += (_, _) =>
             {
                 if (!state.Pulse(true) && !state.Loading)
-                    Status.Text = "다음 조회 대기 중 · 호출 간격은 최소 30초입니다.";
+                    Status.Text = "조회 대기 중";
             };
             state.Changed += Update;
             state.Edit(true);
@@ -140,20 +156,15 @@ internal sealed class HomeworkDialog : Window
         Content = root;
         var heading = new StackPanel { Margin = new Thickness(0,0,0,15) };
         heading.Children.Add(Label("머리 위 숙제 표시", 22, Ink, true));
-        var hint = Label("캐릭터별로 바로 적용됩니다. 표시를 꺼도 선택한 항목은 유지돼요.", 13, Muted);
-        hint.Margin = new Thickness(0,6,0,0);
-        heading.Children.Add(hint);
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
-        var footer = new DockPanel { Margin = new Thickness(0,6,0,0) };
         var close = Command("닫기");
         close.IsCancel = true;
         close.IsDefault = true;
-        DockPanel.SetDock(close, Dock.Right);
-        footer.Children.Add(close);
-        footer.Children.Add(Label("개인·월드 범위를 알 수 없으면 배지에는 ‘확인 전’이 표시됩니다.", 12, Muted));
-        DockPanel.SetDock(footer, Dock.Bottom);
-        root.Children.Add(footer);
+        close.HorizontalAlignment = HorizontalAlignment.Right;
+        close.Margin = new Thickness(0,6,0,0);
+        DockPanel.SetDock(close, Dock.Bottom);
+        root.Children.Add(close);
         var list = new StackPanel();
         Cards = group.Pets.Select(p => new Card(p, group.Settings)).ToArray();
         foreach (var card in Cards) list.Children.Add(card);

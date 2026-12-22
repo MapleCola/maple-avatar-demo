@@ -3,7 +3,7 @@ using Forms = System.Windows.Forms;
 
 namespace Avatar;
 
-internal sealed record TrayCommands(Action Show, Action StopWalks, Action Exit);
+internal sealed record TrayCommands(Action Show, Action StopWalks, Action Exit, Action<StudioPage> Open, Action ToggleTrayNotice);
 
 internal sealed class WalkTray : IDisposable
 {
@@ -14,14 +14,15 @@ internal sealed class WalkTray : IDisposable
     public WalkTray(PetGroup group, TrayCommands commands)
     {
         custom = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
-        menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Show());
-        menu.Items.Add("숙제 표시 및 새로 고침", null, (_, _) => HomeworkDialog.Edit(group));
-        var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => SocialDialog.Edit(group));
-        var move = new Forms.ToolStripMenuItem("캐릭터 바로 드래그") {
-            ToolTipText = "끄면 캐릭터 위의 클릭도 아래 창으로 전달됩니다."
-        };
+        menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Open(StudioPage.Motions));
+        menu.Items.Add("숙제 표시 및 새로 고침", null, (_, _) => commands.Open(StudioPage.Tasks));
+        var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => commands.Open(StudioPage.Walk));
+        var move = new Forms.ToolStripMenuItem("캐릭터 바로 드래그");
         move.Click += (_, _) => group.Space.SetDirectDrag(!group.Space.DirectDrag);
         menu.Items.Add(move);
+        var alerts = new Forms.ToolStripMenuItem("트레이 이동 알림");
+        alerts.Click += (_, _) => commands.ToggleTrayNotice();
+        menu.Items.Add(alerts);
         menu.Items.Add(new Forms.ToolStripSeparator());
         var items = new Forms.ToolStripMenuItem[2];
         for (int i = 0; i < items.Length; i++)
@@ -45,6 +46,7 @@ internal sealed class WalkTray : IDisposable
             stop.Enabled = group.Pets[0].WantsWalk || pair && group.Pets[1].WantsWalk;
             edit.Text = pair ? "산책 설정 · 크기와 동작  ·  " + SocialText.Bonds[(int)group.Space.Relationship] : "산책 설정 · 크기와 동작";
             move.Checked = group.Space.DirectDrag;
+            alerts.Checked = group.Settings.ShowTrayNotice;
             for (int i = 0; i < items.Length; i++)
             {
                 items[i].Visible = pair;
@@ -57,7 +59,7 @@ internal sealed class WalkTray : IDisposable
         icon = new Forms.NotifyIcon
         {
             Icon = custom ?? System.Drawing.SystemIcons.Application,
-            Text = "아바타 산책 · 두 번 클릭하면 동작 보기",
+            Text = "메이플 펫",
             ContextMenuStrip = menu,
             Visible = true
         };

@@ -254,6 +254,7 @@ internal static partial class Checks
         var gallery = new Gallery(group, (_, _) => new TrayProbe());
         try
         {
+            gallery.Navigate(StudioPage.Motions);
             gallery.Configure([Demo("A")], false);
             await Until(() => !group.Current.Loading);
             group.Current.SetWalk(true);

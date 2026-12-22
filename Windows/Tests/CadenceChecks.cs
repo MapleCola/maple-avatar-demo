@@ -187,6 +187,7 @@ internal static partial class Checks
         var gallery=new Gallery(group,(_,commands)=>{menu=commands;trayCount++;return tray;});
         bool ended=false;
         gallery.Closed+=(_,_)=>ended=true;
+        gallery.Navigate(StudioPage.Motions);
         gallery.Configure([Demo("A"),Demo("B")],false);
         await Until(()=>overlays.Count==2 && feeds[0].Calls.Count==8 && menu!=null);
         foreach (var p in group.Pets) p.Homework.Configure(ShowBoth);
@@ -226,6 +227,7 @@ internal static partial class Checks
         gallery.Closed+=(_,_)=>closed=true;
         try
         {
+            gallery.Navigate(StudioPage.Motions);
             gallery.Configure(PetSpec.Samples(false),true);
             await Until(()=>gallery.Walking && menu!=null);
             menu!.StopWalks();
@@ -252,11 +254,12 @@ internal static partial class Checks
         gallery.Closed+=(_,_)=>closed=true;
         try
         {
+            gallery.Navigate(StudioPage.Motions);
             gallery.Configure(PetSpec.Samples(true),false);
             await Until(()=>group.Pets.All(p=>p.Walking && !p.Loading));
             menu!.StopWalks();
             Check(!closed && !gallery.Walking && tray.Released && group.Space.Registered==0 &&
-                group.Current.Library.Loaded==113 && gallery.HideButton.Visibility==Visibility.Collapsed,
+                group.Current.Library.Loaded==113 && gallery.HideButton.Visibility==Visibility.Visible,
                 "tray stop-walks keeps the main viewer and gallery available");
             gallery.SetAll(true);
             Check(group.Space.Registered==2 && !closed,"walkers can restart after stop-only");

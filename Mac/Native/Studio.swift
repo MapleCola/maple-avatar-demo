@@ -6,12 +6,14 @@ private let purple=Color(red:0.50,green:0.32,blue:0.73)
 let levels=["안 함","낮음","보통","높음","자동"]
 struct ControlRoom:View {
     @ObservedObject var model:Studio
+    static let version=Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    static let size=CGSize(width:734,height:488)
     let pages=["산책 설정","동작 보기","숙제 표시","캐릭터 연결"]
     let icons=["figure.walk","play.rectangle","checklist","person.crop.circle.badge.plus"]
     var body:some View {
         HStack(spacing:0){
             VStack(alignment:.leading,spacing:5){
-                Label("아바타 산책",systemImage:"leaf.fill").font(.system(size:17,weight:.bold)).padding(.horizontal,6).padding(.bottom,17)
+                Label("메이플 펫",systemImage:"leaf.fill").font(.system(size:17,weight:.bold)).padding(.horizontal,6).padding(.bottom,17)
                 ForEach(0..<4,id:\.self){i in
                     Button{model.page=i} label:{
                         HStack(spacing:9){
@@ -42,8 +44,8 @@ struct ControlRoom:View {
                 }
                 Spacer()
                 if !model.info.saved {Text("설정을 저장하지 못했어요.").foregroundStyle(.orange).font(.caption)}
-                Button{model.onVisibility?(false)} label:{Label("창 숨기고 산책",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
-                Text("1.18.0  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
+                Button{model.onVisibility?(false)} label:{Label("트레이 모드",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
+                Text(Self.version+"  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
             }.padding(.horizontal,13).padding(.vertical,21).frame(width:181).background(.regularMaterial)
             Divider()
             VStack(alignment:.leading,spacing:12){
@@ -62,13 +64,13 @@ struct ControlRoom:View {
                     }.font(.caption)
                 }
                 switch model.page{
-                case 0: WalkControl(m:model)
+                case 0: WalkControl(m:model).tint(teal)
                 case 1: Gallery(m:model)
-                case 2: Tasks(m:model)
+                case 2: Tasks(m:model).tint(teal)
                 default: Account(m:model,fields:model.fields)
                 }
             }.padding(.horizontal,23).padding(.vertical,20).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-        }.tint(teal).frame(width:734,height:538)
+        }.frame(width:Self.size.width,height:Self.size.height).background(Color(nsColor:.windowBackgroundColor))
     }
 }
 struct WalkControl:View{
@@ -91,13 +93,7 @@ struct WalkControl:View{
             line("성격",["활발","조용","느긋"],m.field(\.trait))
             line("걷기",levels,m.field(\.walk))
             line("점프·등반",levels,m.field(\.jump))
-            VStack(alignment:.leading,spacing:5) {
-                line("생활 행동",levels,m.field(\.life))
-                    .help("앉기, 두리번거리기, 꼼지락거리기 같은 몸짓의 빈도입니다. 인사와 무입력 휴식은 유지됩니다.")
-                Text(m.pet.life==0 ? "혼자 하는 몸짓만 쉬어요. 인사와 무입력 휴식은 유지돼요." :
-                         "걷기와 점프·등반을 꺼도 제자리에서 앉거나 꼼지락거려요.")
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading,89)
-            }
+            line("생활 행동",levels,m.field(\.life))
             percent("이동 속도",\.speed,75...125,5,"%")
             percent("크기",\.size,50...150,5,"%")
             HStack(spacing:24) {
@@ -105,24 +101,15 @@ struct WalkControl:View{
                 Toggle("바로 드래그",isOn:Binding(get:{m.info.drag},set:{v in m.engine.send(14,[v ? 1:0]);m.refresh()}))
             }.padding(.vertical,3)
             Divider()
-            VStack(alignment:.leading,spacing:5) {
-                let rates=[4,6,8,10,12]
-                let names=["매우 느리게","느리게","보통 · 기본","빠르게","매우 빠르게"]
-                let band=["3∼5","4.5∼7.5","6∼10","7.5∼12.5","9∼15"]
-                let index=rates.firstIndex(of:m.pet.fps) ?? 2
-                line("모션 속도",rates.map{"\($0) FPS"},Binding(get:{index},set:{i in
-                    if rates.indices.contains(i){m.motionSpeed(rates[i])}
-                }))
-                .help("모든 캐릭터의 모션과 표정에 적용돼요. 이동 속도와 행동 빈도는 유지돼요.")
-                Text("전체 적용  ·  \(names[index])  ·  호기심과 피로에 따라 걸을 때 \(band[index]) FPS")
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading,89).fixedSize(horizontal:false,vertical:true)
-            }
+            let rates=[4,6,8,10,12]
+            line("모션 속도",rates.map{"\($0) FPS"},Binding(get:{rates.firstIndex(of:m.pet.fps) ?? 2},set:{i in
+                if rates.indices.contains(i){m.motionSpeed(rates[i])}
+            }))
             if m.info.people.count==2 {
                 Text("둘이 만났을 때").font(.headline)
                 line("관계",["친함","라이벌","어색함"],Binding(get:{m.info.bond},set:{v in m.info.bond=v;m.edit{_ in }}))
                 line("인식 거리",["바로 옆","가까이","조금 멀리"],Binding(get:{m.info.range},set:{v in m.info.range=v;m.edit{_ in }}))
-                Text("같은 발판에서 가까워지면 가끔 인사해요. 인사가 끝나면 30초 동안은 지나쳐요.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }else{Text("두 명을 꺼내면 관계와 인식 거리를 고를 수 있어요.").foregroundStyle(.secondary)}
+            }
             Spacer(minLength:0)
         }
     }
@@ -179,9 +166,7 @@ struct Tasks:View{
             Divider()
             HStack{Toggle("주간 보스",isOn:bit(2));Spacer();Text(m.pet.boss)}
             HStack{Toggle("몬스터파크",isOn:bit(4));Spacer();Text(m.pet.park)}
-            HStack{Text(m.pet.status).foregroundStyle(.secondary);Spacer();Button("새로 고침"){m.engine.send(19,[Double(m.focus)])}.disabled(m.pet.badges&1==0)}
-            if m.pet.sample {Text("샘플 로봇은 예시 값으로 표시해요.").foregroundStyle(.secondary)}
-            Text("실제 캐릭터는 표시를 켜고 산책하거나 이 탭을 보는 동안에만 스케줄러를 조회해요. 확인하지 못한 항목은 완료 횟수와 구분해요.").font(.callout).foregroundStyle(.secondary)
+            HStack{Text(m.pet.sample ? "샘플" : m.pet.status).foregroundStyle(.secondary);Spacer();Button("새로 고침"){m.engine.send(19,[Double(m.focus)])}.disabled(m.pet.badges&1==0)}
             Spacer()
         }.padding(.top,10)
     }
@@ -213,7 +198,6 @@ struct Account:View{
                 Button(m.reconnect ? "자동 연결 끄기":"자동 연결 켜기"){m.automatic(!m.reconnect)}.disabled(m.test)
                 Button("키 삭제"){m.automatic(false);m.keyNote=SecureKey.forget() ? "키체인에서 삭제했어요.":"저장한 키가 없거나 삭제하지 못했어요."}.disabled(m.test)
             }.controlSize(.small)
-            Text("목록에서 최대 두 명을 선택하세요. 키는 넥슨 API로만 보내고 캐릭터 그림은 메모리에서 사용해요.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if m.info.busy {HStack{ProgressView().controlSize(.small);Text("목록 조회 중");Button("취소"){m.cancel()}}}
             if !m.keyNote.isEmpty {Text(m.keyNote).font(.caption)}
             if !m.info.message.isEmpty {Text(m.info.message).foregroundStyle(.orange)}

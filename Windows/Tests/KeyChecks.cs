@@ -47,7 +47,7 @@ internal static partial class Checks
         string second="sample-"+Guid.NewGuid().ToString("N");
         var store=new SavedKey(path);
         bool Same(string expected) => new SavedKey(path).Read(true,out var key).Ready && key==expected;
-        ConnectWindow Dialog(OfflineList http) => new(null,new Nexon(http),saved:new SavedKey(path));
+        ConnectionPanel Dialog(OfflineList http) => new(null,new Nexon(http),saved:new SavedKey(path));
         static bool Contains(byte[] bytes,string value) =>
             bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(value))>=0 || bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(value))>=0;
         try
@@ -335,7 +335,7 @@ internal static partial class Checks
                 "oversized damaged file can be removed without decoding it");
             var failPath=Path.Combine(input,"unwritable.bin");
             h=new OfflineList{Expected=first};
-            ui=new ConnectWindow(null,new Nexon(h),saved:new SavedKey(failPath));
+            ui=new ConnectionPanel(null,new Nexon(h),saved:new SavedKey(failPath));
             try
             {
                 ui.Secret.Password=first;

@@ -107,7 +107,7 @@ struct Pet:Decodable,Equatable {
 struct Snapshot:Decodable,Equatable {
     let people:[Pet]
     var range,bond:Int
-    let drag,saved,busy:Bool
+    let drag,trayNotice,saved,busy:Bool
     let message:String
     let names,motions:[String],counts:[Int]
 }

@@ -66,8 +66,8 @@ internal static partial class Checks
                     ui.DistanceChoice.ActualWidth>160, "three usable choices default to normal");
                 ui.DistanceChoice.SelectedIndex = 2;
                 ui.SaveChoices();
-                Check(ui.Example.Text == SocialText.Examples[0] && group.Pets[0].Actor.Trait == Temper.Lively &&
-                    group.Pets[1].Actor.Trait == Temper.Calm && group.Space.Relationship == Bond.Friend, "apply explicit traits and friendly preview");
+                Check(ui.Relation.SelectedItem?.ToString() == "친함" && group.Pets[0].Actor.Trait == Temper.Lively &&
+                    group.Pets[1].Actor.Trait == Temper.Calm && group.Space.Relationship == Bond.Friend, "apply explicit traits and selected relationship");
             }
             finally { ui.Close(); }
             group.Configure([Demo("fixture-person-C"), Demo("fixture-person-A")], false, false);
@@ -381,7 +381,7 @@ internal static partial class Checks
             gallery.Configure([Demo("A"), Demo("B")], false);
             await Until(() => group.Pets.All(p => !p.Loading));
             group.SetSocial(Temper.Calm, Temper.Lively, Bond.Rival);
-            Check(gallery.BondLabel.Content.ToString()!.Contains("라이벌") && gallery.MoveButton.IsEnabled &&
+            Check(gallery.SettingsPage.Relation.SelectedItem?.ToString() == "라이벌" && gallery.SettingsPage.MoveButton.IsEnabled &&
                 gallery.PetCards.Children.Count == 2, "two visible card models with matching bond and drag command");
             gallery.SuspendViewer();
             bool released = true;
