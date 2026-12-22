@@ -2,9 +2,9 @@
 
 메이플스토리 캐릭터가 바탕화면에서 창틀을 타고, 작업 표시줄에 걸터앉고, 산책하다 우연히 마주치면 가끔 인사합니다. Windows와 Apple Silicon Mac에서 최대 두 명을 동시에 띄울 수 있습니다.
 
-**현재 소스 · 1.17.0**에서 두 캐릭터의 모션 속도를 한 번에 바꿀 수 있습니다. 생활 행동 빈도는 캐릭터마다 따로 설정할 수 있고, 주변 상황에 맞춰 표정과 몸짓이 이어집니다. 낮잠 중에는 꿈 그림도 나옵니다. 새 기능을 사용하려면 [소스에서 빌드](#소스에서-빌드)하세요. 1.17.0은 macOS에서 오프라인 샘플로 검증했습니다. Windows 빌드와 실행은 확인하지 않았습니다.
+**1.17.0**에서는 두 캐릭터의 모션 속도를 한 번에 바꿀 수 있습니다. 생활 행동 빈도는 캐릭터마다 따로 설정할 수 있고, 주변 상황에 맞춰 표정과 몸짓이 이어집니다. 낮잠 중에는 꿈 그림도 나옵니다.
 
-**공개 다운로드 · 1.14.0**   [Windows x64](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.14.0/Maple-Pet-1.14.0-win-x64.zip) · [Mac Apple Silicon](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.14.0/Maple-Pet-1.14.0-mac-arm64.zip) · [릴리스와 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.14.0)
+**1.17.0 다운로드** · [Windows x64 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.17.0/Maple-Pet-1.17.0-win-x64.zip) · [Mac Apple Silicon ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.17.0/Maple-Pet-1.17.0-mac-arm64.zip) · [릴리스 안내](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.17.0) · [SHA-256 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.17.0/Maple-Pet-1.17.0-SHA256SUMS.txt)
 
 [Windows 사용법](Windows/README.md) · [macOS 사용법](Mac/README.md) · [macOS 빌드](#macos-빌드)
 
@@ -14,10 +14,10 @@
 
 ### Windows x64
 
-[1.14.0 배포판](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.14.0/Maple-Pet-1.14.0-win-x64.zip)에는 호기심과 피로에 따른 자율 행동이 들어 있습니다. 공통 모션 속도와 생활 행동 빈도 설정은 [1.17.0 소스](#windows-빌드)에 포함됩니다.
+Windows x64용 실행 파일에는 코드 서명이 없어 실행 경고가 나타날 수 있습니다. [Windows 검증 범위](#windows-검증)를 확인하세요.
 
 1. [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/ko-kr/download/dotnet/8.0)가 필요합니다. 설치되어 있다면 바로 다음 단계로 이동하세요.
-2. [배포 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.14.0/Maple-Pet-1.14.0-win-x64.zip)을 풀고 **MapleAvatar.exe**를 실행하세요. 키 없이 체험하려면 **캐릭터 연결 → 샘플 2명**을 선택하세요. 같은 동작을 명령으로 실행하려면 압축을 푼 폴더에서 PowerShell로 `.\MapleAvatar.exe --sample --pair`를 실행하세요.
+2. [Windows 1.17.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.17.0/Maple-Pet-1.17.0-win-x64.zip)을 풀고 **MapleAvatar.exe**를 실행하세요. 키 없이 체험하려면 **캐릭터 연결 → 샘플 2명**을 선택하세요. 같은 동작을 명령으로 실행하려면 압축을 푼 폴더에서 PowerShell로 `.\MapleAvatar.exe --sample --pair`를 실행하세요.
 3. 내 캐릭터를 쓰려면 **캐릭터 연결**에서 본인의 [NEXON Open API](https://openapi.nexon.com/) 키로 목록을 불러오세요. 레벨 상위 최대 10명 중 한 명이나 두 명을 골라 산책을 시작하세요.
 4. 걷는 캐릭터의 몸을 잡아 끌어 옮기세요. 투명 여백과 배지는 클릭을 통과합니다. 몸 위에서도 아래 창을 클릭하려면 트레이에서 **캐릭터 바로 드래그**를 끄세요.
 5. 산책만 남기려면 **동작 보기 숨기기**를 누르세요. 메인 창의 **×**나 트레이의 **앱 종료**를 누르면 산책도 끝납니다.
@@ -48,7 +48,9 @@ Windows와 macOS에서 같은 산책 엔진을 사용합니다. 캐릭터마다 
 
 ### macOS Apple Silicon
 
-[1.14.0 배포판](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.14.0/Maple-Pet-1.14.0-mac-arm64.zip)의 압축을 풀거나 [1.17.0 소스에서 빌드](#macos-빌드)한 뒤 아바타 산책을 열면 오프라인 샘플 두 명으로 시작합니다. 개인 캐릭터를 선택하거나 동작과 숙제 표시를 바꾸려면 [macOS 사용법](Mac/README.md)을 참고하세요. 메뉴 막대의 잎사귀에서 설정을 다시 열 수 있습니다.
+macOS 14.4 이상을 사용하는 Apple Silicon Mac에서 [Mac 1.17.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.17.0/Maple-Pet-1.17.0-mac-arm64.zip)의 압축을 풀고 **아바타 산책.app**을 여세요. .NET 런타임이 포함되어 있습니다. Apple 공증을 받지 않은 로컬 서명 앱이므로 실행 경고가 나타날 수 있습니다.
+
+처음에는 오프라인 샘플 두 명으로 시작합니다. 개인 캐릭터를 선택하거나 동작과 숙제 표시를 바꾸려면 [macOS 사용법](Mac/README.md)을 참고하세요. 메뉴 막대의 잎사귀에서 설정을 다시 열 수 있습니다.
 
 #### 이전 macOS 1.0 데모
 
@@ -130,7 +132,7 @@ flowchart TD
 
 ### Windows 검증
 
-**1.17.0**에서는 Windows 앱을 빌드하거나 실행하지 않았습니다. 공용 산책 엔진은 macOS에서 검사했습니다.
+**1.17.0**의 Windows x64 배포판은 macOS에서 교차 빌드했습니다. 공용 산책 엔진은 macOS에서 검사했으며 Windows에서 앱을 실행하거나 테스트하지 않았습니다.
 
 **1.14.0-local**의 Windows x64 앱과 검사 프로젝트는 맥에서 교차 빌드했습니다.
 
@@ -155,7 +157,7 @@ flowchart TD
 
 **Windows**에서는 이전 버전을 종료하고 새 배포 ZIP을 별도 폴더에 푸세요. 본인 키를 직접 입력하거나 키 파일을 선택할 수 있습니다. **이 PC에서 키 기억하기**를 선택하고 목록 조회에 성공하면 현재 Windows 사용자용으로 암호화하여 보관합니다. 새 컴퓨터에서는 본인 키로 다시 연결하세요. 설정 파일, 키 파일, 캐릭터 목록은 이슈나 공개 저장소에 첨부하지 마세요.
 
-**macOS 1.14.0**에서는 앱을 종료하고 새 앱을 실행하세요. 개인 캐릭터를 쓰려면 캐릭터 연결에서 본인 키를 사용하세요. 키체인 저장은 선택 사항입니다. 기존 1.0 데모의 연동 폴더는 필요하지 않습니다.
+**macOS**에서는 이전 앱을 종료하고 1.17.0 ZIP의 압축을 풀어 새 앱을 실행하세요. 개인 캐릭터를 쓰려면 캐릭터 연결에서 본인 키를 사용하세요. 키체인 저장은 선택 사항입니다. 기존 1.0 데모의 연동 폴더는 필요하지 않습니다.
 
 **macOS 1.0 데모**의 기존 연동은 다음과 같이 복구합니다.
 
