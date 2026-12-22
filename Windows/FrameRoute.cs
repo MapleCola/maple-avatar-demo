@@ -76,8 +76,8 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
             var fit=WalkTrack.Place(a,bounds,lane,out bool ok,true,size);
             double s=body.TravelScale;
             double head=a.Frame.Top-a.Work.Top-body.AnchorY;
-            // A safe high window may also have an accessible side. On a repeat visit
-            // offer that side without pre-empting the first jump or a fresh destination.
+            // A safe high window may also have an accessible side. When evaluating that candidate,
+            // allow its visible sides to compete with the jump.
             bool repeatHigh=a.Target==repeat && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
             if (repeatHigh || head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height))
             {

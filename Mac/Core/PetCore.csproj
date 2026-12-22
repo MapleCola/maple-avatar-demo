@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup>
+   <TargetFramework>net8.0</TargetFramework>
+   <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+   <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+   <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+   <NuGetAudit>false</NuGetAudit><DebugType>none</DebugType>
+   <ServerGarbageCollection>false</ServerGarbageCollection>
+ </PropertyGroup>
+ <ItemGroup>
+   <Compile Condition="'$(SharedPath)' != ''" Include="$(SharedPath)/*.cs" Link="Shared/%(Filename)%(Extension)"/>
+ </ItemGroup>
+</Project>

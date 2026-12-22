@@ -151,6 +151,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         double dt, double now)
     {
         actor.Space.Expire(now);
+        actor.Life.Needs.Advance(MotionV4.Delta(dt),actor.Walked,actor.Trait,idle,
+            actor.Life.Current==BreakPose.Sit,actor.Space.IsHeld(actor));
         excursion.Sync(actor);
         lostSupport = carried = false;
         double active = walkedSeconds;
@@ -175,8 +177,9 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             Pin(site,foot,now);
             actor.X=foot.X;
             actor.NewPath();
-            if(activeTrip && run.Route.Exit is { } reached)actor.Life.Arrive(reached.Id);
-            excursion.Recovered(run.Route,activeTrip);
+            if(activeTrip && run.Route.Exit is { } reached)actor.Life.Arrive(reached.Id,true);
+            if(!activeTrip)actor.Life.Interrupted(actor.Walked);
+            excursion.Recovered(run.Route,activeTrip,actor);
             ascentRun=null;
             dt=0;
         }
@@ -278,6 +281,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                 actor.Life.Bounce(actor,transit.Point.Ground,bottom,area,scene) is { } bounce)
             {
                 transit.Record(actor.X);
+                actor.Life.Needs.Hop();
                 transit.Skip(bounce);
             }
             else if (!actor.Life.Busy && MotionV4.Delta(dt) > 0 &&
@@ -285,6 +289,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                     active,!interrupted && !deferTrip) is { } skip)
             {
                 transit.Record(actor.X);
+                actor.Life.Needs.Hop();
                 transit.Skip(skip);
             }
         }
@@ -359,7 +364,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             }
             else if (contact.Mode == TravelMode.Land && !interrupted && !lostSupport)
             {
-                excursion.Landed(contact.Ground.Id);
+                excursion.JumpLanded(contact.Ground.Id);
                 actor.Life.Arrive(contact.Ground.Id);
             }
             actor.Unbook();

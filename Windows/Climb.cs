@@ -67,21 +67,24 @@ internal static class Passage
     }
 }
 
-internal sealed class ClimbPlanner(Rect bounds,int lane)
+internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
 {
-    private int completed;
+    private readonly Random rng=random ?? Random.Shared;
+    private int streak;
     private FrameRoute? last, older;
-    public bool Preferred { get; set; } = lane==0;
     public void Finish(FrameRoute route)
     {
+        streak=last?.Rope==route.Rope ? Math.Min(streak+1,4) : 1;
         (last,older)=(route,last);
-        completed++;
-        Preferred=false;
     }
 
     public FrameRoute? Pick(Scene scene,DesktopArea home,Walker actor,Ground from,int size,nint repeat=0)
     {
-        bool rope=((completed+lane)&1)==0;
+        // Decide at the survey, never halfway up a rail. A streak adds a soft
+        // preference for the other motion. Missing artwork still falls back.
+        double chance=.49+.16*(actor.Life.Needs.Exploration-.5);
+        if(last.HasValue)chance+=(last.Value.Rope?-1:1)*(.04+.062*(streak-1));
+        bool rope=rng.NextDouble()<chance;
         if (!actor.Rails.Enabled(rope)) rope=!rope;
         if (!actor.Rails.Enabled(rope)) return null;
         double score=double.PositiveInfinity;
@@ -97,7 +100,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane)
                 if(actor.Rails.Fit(route,body.Scale)==null) continue;
             }
             double cost=Math.Abs(route.X-actor.X)/home.Work.Width +
-                (last?.X==route.X ? 4 : older?.X==route.X ? 2 : 0) +
+                (last?.X==route.X ? .58 : older?.X==route.X ? .14 : 0) + rng.NextDouble()*.91 +
                 (last?.Area.Target==route.Area.Target ? .65 : 0);
             if (cost<score) { chosen=route; score=cost; }
         }

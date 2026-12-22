@@ -37,11 +37,14 @@ internal sealed class WalkGoals(Random random)
         depart = true;
     }
 
-    private double Pick(double origin, bool right, double? old, Temper trait)
+    private double Pick(double origin, bool right, double? old, Temper trait, double exploration)
     {
         // Use varied lengths. Reward continuing through a stop when there is room.
-        bool far = count > 0 && (write % 2 == 1);
-        double wanted = (far ? .48 : .14) + random.NextDouble() * (far ? .41 : .19);
+        // Sample distance once per destination. History biases the next choice
+        // without dictating the parity of short and long journeys.
+        double roll=random.NextDouble()+.24*(exploration-.5);
+        double wanted=roll<.42 ? .105+.20*random.NextDouble() :
+            roll<.61 ? .30+.19*random.NextDouble() : .50+.40*random.NextDouble();
         if(count>0)
         {
             // Keep short and long walks in the mix even for a quiet pet.
@@ -76,7 +79,7 @@ internal sealed class WalkGoals(Random random)
         return result;
     }
 
-    public double Destination(Ground ground, double x, bool right, Temper trait)
+    public double Destination(Ground ground, double x, bool right, Temper trait, double exploration=.5)
     {
         if (Approach is double aim) return ground.Clamp(aim);
         if (platform != null && platform != ground.Id) Reset();
@@ -96,7 +99,7 @@ internal sealed class WalkGoals(Random random)
             }
             else
                 goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null,
-                    trait);
+                    trait,exploration);
             oldX = null;
             active = true;
             depart = false;

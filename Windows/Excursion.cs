@@ -16,20 +16,36 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
 {
     private readonly Random rng = random ?? Random.Shared;
     public int SizePercent { get; set; } = 100;
-    private double wait = 6 + 2 * lane;
+    private double wait;
+    private bool initial=true;
+    private int climbs, leaps;
+    private double Delay(Walker actor,bool above=false)
+    {
+        if(jumping!=Intensity.Auto) return above ? 7+rng.NextDouble()*5 : 4+rng.NextDouble()*4;
+        double interest=actor.Life.Needs.Exploration;
+        return above ? 5.1+7*rng.NextDouble()+2.6*(1-interest) :
+            2.9+4.7*rng.NextDouble()+2.4*(1-interest);
+    }
+    private bool ChooseRail(Walker actor)
+    {
+        double p=.40+.20*(actor.Life.Needs.Exploration-.5)
+            +Math.Min(3,leaps)*.075-Math.Min(3,climbs)*.065;
+        return rng.NextDouble()<p;
+    }
     private double check, lastSurvey = double.NegativeInfinity;
     private int hops;
     private Intensity walking=Intensity.Auto, jumping=Intensity.Auto;
     private double interval=1;
     public void Sync(Walker actor)
     {
-        if(walking==actor.Options.Walking && jumping==actor.Options.Jumping) return;
+        if(!initial && walking==actor.Options.Walking && jumping==actor.Options.Jumping) return;
+        initial=false;
         // Cancel only pending trips. The driver owns any in-flight contact.
         Cancel(actor);
         jumping=actor.Options.Jumping;
         walking=actor.Options.Walking;
         interval=Activity.Interval(jumping);
-        wait=6+2*lane;
+        wait=jumping==Intensity.Auto?1.8+6.4*rng.NextDouble()+1.2*(1-actor.Life.Needs.Exploration):6+2*lane;
         clearFloor=watched=moved=false;
         lastFront=null;
         untilSkip=null;
@@ -41,7 +57,12 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private readonly nint[] recent = new nint[6];
     private double? untilSkip;
     public (nint Last,nint Older) Visits => (last,older);
-    public void Landed(nint id)
+    public void JumpLanded(nint id)
+    {
+        leaps=Math.Min(4,leaps+1);climbs=0;
+        Landed(id);
+    }
+    private void Landed(nint id)
     {
         if (id == 0) return;
         RoutePicker.Record(recent,id);
@@ -55,16 +76,17 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private Ascent? pending;
     private FrameRoute? climbing;
     private double loadDeadline;
-    public ClimbPlanner Climber { get; } = new(bounds,lane);
+    public ClimbPlanner Climber { get; } = new(bounds,lane,random);
     public FrameRoute? Departure { get; private set; }
-    public void Recovered(FrameRoute route,bool arrived)
+    public void Recovered(FrameRoute route,bool arrived,Walker actor)
     {
         if (arrived)
         {
             Climber.Finish(route);
+            climbs=Math.Min(4,climbs+1);leaps=0;
             if (route.Exit is { } exit) Landed(exit.Id);
         }
-        wait=4+rng.NextDouble()*4;
+        wait=Delay(actor);
         clearFloor=false;
         untilSkip=null;
         watched=moved=false;
@@ -100,7 +122,19 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         if (offered.Work != home.Work || offered.Target == home.Target) return null;
         double gap = actor.FacingRight ? offered.Frame.Left - actor.X : actor.X - offered.Frame.Right;
         bool behind = actor.FacingRight ? offered.Frame.Right < actor.X : offered.Frame.Left > actor.X;
-        return !behind && gap <= 420 * home.Dpi ? offered : null;
+        if(behind || gap>420*home.Dpi) return null;
+        // First geometry often arrives a few ticks after the actors. It should
+        // participate in the normal survey, not masquerade as a new invitation.
+        // Actual path length excludes placement, window carriage and dragging.
+        if(jumping==Intensity.Auto && actor.CanWalk && actor.Space.Registered>1 &&
+           actor.Walked<MotionV4.Rate(actor.SpeedPercent)*1.55) return null;
+        actor.Life.Needs.NoticeChange();
+        // A new window is an opportunity, not a synchronised summons. Leave a
+        // reserved destination or a deliberate break intact in paired auto mode.
+        if(jumping==Intensity.Auto && actor.Space.Registered>1 &&
+            (actor.Life.Busy || actor.Booking.HasValue || actor.Rail.HasValue ||
+             rng.NextDouble()>.18+.48*actor.Life.Needs.Exploration)) return null;
+        return offered;
     }
     public void Cancel(Walker actor, bool reset = false)
     {
@@ -110,7 +144,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             actor.Unbook();
             pending = null;
             actor.Aim(null);
-            wait = 4 + rng.NextDouble() * 4;
+            wait = Delay(actor);
         }
         if (reset) { clearFloor = false; untilSkip = null; hops = 0; descending = watched = moved = false; lastFront = null; }
     }
@@ -133,7 +167,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
                 initialLow = choice;
             picker.Consider(choice,last,older,offered.HasValue,rng,recent);
         }
-        var chosen = initialLow ?? picker.Choose(rng);
+        var chosen = initialLow ?? picker.Choose(rng, jumping==Intensity.Auto ? actor.Life.Needs.Exploration : .5);
         if (!offered.HasValue) clearFloor = from.Id == 0 && !chosen.HasValue;
         return chosen;
     }
@@ -147,7 +181,13 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             actor.InTransit || actor.Idle || actor.Occluded || walkedSeconds <= 0) return null;
         double scale = path.TravelScale;
         int energy = actor.Trait switch { Temper.Lively => 1, Temper.Calm => -1, _ => 0 };
-        untilSkip ??= WalkPolicy.Delay(energy,rng.NextDouble())*interval;
+        if(!untilSkip.HasValue)
+        {
+            double roll=rng.NextDouble();
+            // Shift the draw within the configured range, never bypass the minimum.
+            if(jumping==Intensity.Auto)roll+=(.5-actor.Life.Needs.Exploration)*roll*(1-roll);
+            untilSkip=WalkPolicy.Delay(energy,roll)*interval;
+        }
         untilSkip = Math.Max(0,untilSkip.Value - walkedSeconds);
         if (untilSkip > 0) return null;
         double speed = MotionV4.Rate(actor.SpeedPercent) * scale;
@@ -239,8 +279,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             var open = VisibleEdges.At(scene,plan.Area,plan.Landing,bounds,lane,solo,SizePercent);
             Cancel(actor);
             if (open is not { } part || !Passage.CanUse(actor,part,plan.Landing,actor.Route.Radius)) return null;
-            Climber.Preferred=true;
-            wait = 7 + rng.NextDouble() * 5;
+            wait = Delay(actor,true);
             return plan with { Part = part };
         }
         if (moved || actor.Life.Busy) return null;
@@ -257,7 +296,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private bool Survey(Scene scene, DesktopArea home, Walker actor, Ground ground, bool solo, double now)
     {
         lastSurvey = now;
-        wait = 4 + rng.NextDouble() * 4;
+        wait = Delay(actor);
         if (descending || hops>=3) return false;
         using var survey=scene.Survey(home.Floor);
         if (scene.NoCandidates)
@@ -270,16 +309,17 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         // The offered-window path has already run and never incurs this pause.
         if(!exploredFloor && ground.Id==0 && actor.CanWalk && actor.CanJump &&
             actor.Options.Jumping==Intensity.Auto && actor.Life.VisitsInRow>=2 &&
-            normal is { } same && same.Area.Target==last && !Climber.Preferred)
+            normal is { } same && same.Area.Target==last &&
+            rng.NextDouble()<.51-.32*actor.Life.Needs.Exploration)
         {
             exploredFloor=true;
-            wait=actor.Trait==Temper.Calm?5.5:actor.Trait==Temper.Lively?2.25:3.5;
+            wait=(actor.Trait==Temper.Calm?4.9:actor.Trait==Temper.Lively?2.0:3.1)*(.58+rng.NextDouble());
             return false;
         }
         origin=ground;
-        if (ground.Id==0 && (Climber.Preferred || normal==null) &&
+        if (ground.Id==0 && (normal==null || ChooseRail(actor)) &&
             Climber.Pick(scene,home,actor,ground,SizePercent,
-                normal is {HighLimit:>0} again && again.Area.Target==last ? last : 0) is { } rail)
+                normal is {HighLimit:>0} candidate ? candidate.Area.Target : 0) is { } rail)
         {
             clearFloor=false;
             climbing=rail;

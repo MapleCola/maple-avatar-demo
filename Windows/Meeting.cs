@@ -356,7 +356,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
     public int Lane => lane;
     public MeetingSpace Space => space;
     public Temper Trait { get; set; }
-    private double StartDelay => Trait switch { Temper.Lively => .08, Temper.Calm => .36, _ => .2 };
+    private double StartDelay => Life.Needs.StartDelay(Trait);
     private double RestDelay => Activity.Rest(options.Walking,
         Trait switch { Temper.Lively => .88, Temper.Calm => 1.45, _ => 1.2 });
     public double X { get; set; }
@@ -387,7 +387,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         frames.Release();
     }
 
-    private double adjustment;
+    private double responseDelay, responseSpeed, adjustment;
     private double lastStep = double.NegativeInfinity;
     public void MakeRoom(double goal)
     {
@@ -405,14 +405,18 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         retreat = 0;
         pause = standing = 0;
         encounter = bond;
-        int style = (count + lane) % 3;
-        sway = (Trait == Temper.Lively ? 1.2 : Trait == Temper.Calm ? .65 : .88) * (1 + style * .08);
+        var rng = random ?? Random.Shared;
+        responseDelay=.02+.185*rng.NextDouble();
+        responseSpeed=.97+.22*rng.NextDouble();
+        sway = (Trait == Temper.Lively ? 1.2 : Trait == Temper.Calm ? .65 : .88) *
+            (.91 + rng.NextDouble()*.24) * (1-.15*Life.Needs.Fatigue);
         Greeting kind = bond switch
         {
             Bond.Rival => Greeting.Glare,
             Bond.Shy => Greeting.Flustered,
-            _ when CanJump && Trait == Temper.Lively && style != 0 => Greeting.Cheer,
-            _ when style == 0 => Greeting.Wink,
+            _ when CanJump && Trait == Temper.Lively &&
+                (count==1 || rng.NextDouble()<.23+.55*Life.Needs.Exploration) => Greeting.Cheer,
+            _ when count>1 && rng.NextDouble()<.45 => Greeting.Wink,
             _ => Greeting.Smile
         };
         kind=Life.Hello(kind,frames,bond);
@@ -438,7 +442,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         double step = Math.Clamp(adjustment,-220*Route.Dpi*dt,220*Route.Dpi*dt);
         X=Route.Clamp(X+step);
         adjustment-=step;
-        double t = Math.Clamp(now - since, 0, 2.05);
+        double t = Math.Clamp((now - since - responseDelay)*responseSpeed, 0, 2.05);
         double direction = facing ? 1 : -1;
         bool look = facing;
         double dx = 0, up = 0;
@@ -461,7 +465,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         var image = frames.Current;
         if (!CanWalk) dx=retreat=0;
         if (!CanJump) up=0;
-        if (Reaction == Greeting.Cheer && (!CanJump || t < .26 || t > .89)) image = null;
+        if (now-since<responseDelay || Reaction == Greeting.Cheer && (!CanJump || t < .26 || t > .89)) image = null;
         return new(Route.Clamp(X + dx * Route.Dpi), up * Route.Dpi,
             new Pose((int)(t * 4) % 3, look, 0), image);
     }
@@ -521,7 +525,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         }
         if(Life.Current.HasValue) Life.End();
         if(options.Walking==Intensity.Auto && !Approach.HasValue && Booking==null && Rail==null &&
-            Life.Due(this,frames) && !room.HasValue && !space.Moving && !Occluded &&
+            Life.Due(this) && !room.HasValue && !space.Moving && !Occluded &&
             (peer is not { Ready:true } || !peer.Route.Aligned(route) ||
              Math.Abs(peer.X-X)>MeetingSpace.Threshold(this,peer)))
         {
@@ -529,7 +533,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
             pause=Life.Pause(this,frames,RestDelay,now);
             return new(X,0,new Pose(0,right,0),null);
         }
-        double target = goals.Destination(Ground.Of(route), X, right, Trait);
+        double target = goals.Destination(Ground.Of(route), X, right, Trait, Life.Needs.Exploration);
         double reachable=Passage.StopAtPeer(this,target);
         if (reachable!=target && Math.Abs(reachable-X)<.0001 && Approach==null)
         {
