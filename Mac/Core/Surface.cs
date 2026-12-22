@@ -68,6 +68,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     double last,scale;
     SpriteLayout draw;
     public double InkTop=>draw.Ink.Top;
+    internal double WalkFps=>pet.Tempo.Fps;
     Pose pose;
     public event EventHandler? Closed;
     public void Bind(Walker actor)=>pet=actor;
@@ -87,6 +88,14 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         if(op==8 && drag.Track(pet,driver,p,now))return true;
         drag.End(pet,driver);return false;
     }
+    // Sample diagnostics reflect the accepted drawing, after geometry and clipping.
+    public void Inspect(Span<double> d) {
+        d[0]=draw.Image.Art;
+        d[1]=draw.Image.Expression;
+        d[2]=draw.Image.DreamArt;
+        d[3]=pet.Life.Needs.Curiosity;
+        d[4]=pet.Life.Needs.Fatigue;
+    }
     public void Tick(double now,Span<double> data) {
         scene.Update(now);
         if(scene.Area is not {} area)return;
@@ -95,7 +104,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var dt=last==0?0:MotionV4.Delta(now-last);
         last=now;
         if(drag.Pressed&&!drag.Valid(pet,now))drag.End(pet,driver);
-        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest),idle,returned,dt,now);
+        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest,pet.Tempo.Scale),idle,returned,dt,now);
         setAir(r.AirFrame);
         pose=r.Action.Pose;
         scale=r.Path.Scale;
@@ -108,7 +117,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var host=GuideLayout.View(r.Climbing,draw.Box,driver.DisplayArea.Work,scale);
         var guide=GuideLayout.Plan(r.Climbing,host,scale);
         driver.RecordDrawing(draw.Center,draw.ContactY);
-        var bmp=!idle && pet.CanWalk && !pet.Space.Moving ? pet.Images.Show(draw.Image) : draw.Image.Image;
+        var bmp=!idle && pet.ReuseImages ? pet.Images.Show(draw.Image) : draw.Image.Image;
         data[0]=Mac.Hold(lane,draw.Image,bmp);
         data[1]=draw.Center; data[2]=draw.ContactY; data[3]=scale; data[4]=pose.Right?1:0;
         data[5]=host.X;data[6]=host.Y;data[7]=host.Width;data[8]=host.Height;

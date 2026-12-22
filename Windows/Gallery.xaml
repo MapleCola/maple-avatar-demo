@@ -61,7 +61,7 @@
     <Button x:Name="HomeworkButton" DockPanel.Dock="Right" Content="숙제 표시" Margin="0,0,8,0"
       Padding="10,8" Click="EditHomework" ToolTip="캐릭터별 숙제 배지와 진행도"/>
     <Button x:Name="SocialButton" DockPanel.Dock="Right" Content="산책 설정" Margin="0,0,8,0"
-      Padding="11,8" Click="EditSocial" ToolTip="캐릭터별 이동 속도, 걷기 프레임, 크기와 관계 설정"/>
+      Padding="11,8" Click="EditSocial" ToolTip="캐릭터별 이동 속도, 크기, 관계와 전체 모션 속도 설정"/>
     <StackPanel Orientation="Horizontal">
      <Border Background="#DDF4EC" CornerRadius="10" Width="38" Height="38">
       <Image x:Name="Logo" RenderOptions.BitmapScalingMode="NearestNeighbor" Margin="3"/>

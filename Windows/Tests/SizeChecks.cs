@@ -34,15 +34,15 @@ internal static partial class Checks
                 {
                     Check(!ui.IsVisible && ui.FirstSize.Items.Count==21 && ui.SecondSize.Items.Count==21 &&
                         ui.FirstSize.SelectedIndex==10 && ui.SecondSize.SelectedIndex==10 &&
-                        ui.FirstFps.SelectedIndex==6 && ui.SecondHigh.IsChecked==true,
+                        ui.MotionRate.SelectedIndex==2 && ui.SecondHigh.IsChecked==true,
                         "old profile obtains 100 percent size and both motion options without showing the panel");
                     ui.FirstSize.SelectedIndex=0; ui.SecondSize.SelectedIndex=20;
-                    ui.SecondFps.SelectedIndex=10; ui.FirstHigh.IsChecked=false;
+                    ui.MotionRate.SelectedIndex=3; ui.FirstHigh.IsChecked=false;
                     ui.FirstSpeed.SelectedIndex=1; ui.SecondSpeed.SelectedIndex=9;
                     ui.SaveChoices();
                     Check(group.Current.Actor.SizePercent==50 && group.Pets[1].Actor.SizePercent==150 &&
-                        group.Current.Actor.Options==new WalkOptions(false,10) &&
-                        group.Pets[1].Actor.Options==new WalkOptions(true,14),"independent size, motion and jump choices");
+                        group.Current.Actor.Options==new WalkOptions(false,8) &&
+                        group.Pets[1].Actor.Options==new WalkOptions(true,8) && group.Space.MotionFps==10,"independent size, motion and jump choices");
                 }
                 finally { ui.Close(); }
             }
@@ -50,7 +50,7 @@ internal static partial class Checks
             after.Configure([two,one],false,false);
             var first=after.Pets[0].Actor;
             var second=after.Pets[1].Actor;
-            Check(first.SizePercent==150 && first.SpeedPercent==120 && first.Options.FramesPerSecond==14 &&
+            Check(first.SizePercent==150 && first.SpeedPercent==120 && after.Space.MotionFps==10 &&
                 second.SizePercent==50 && second.SpeedPercent==80 && !second.Options.HighJump,
                 "saved options follow pet identity across restart and reversed order");
             Check(!File.ReadAllText(file).Contains("local-fixture") && !File.ReadAllText(file).Contains("fixture-only"),

@@ -185,12 +185,98 @@ func photo(_ c:CGContext,_ r:CGRect,_ alternate:Bool){
 final class Painted:NSView {
     override var isFlipped:Bool {true}
     var sky=false, alternate=false
+    var legend=[String]()
+    private func drawLegend() {
+        guard legend.count==4 else{return}
+        func label(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ ink:NSColor,_ weight:NSFont.Weight) {
+            let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:ink]
+            let s=text as NSString
+            s.draw(at:CGPoint(x:x-s.size(withAttributes:attrs).width/2,y:y),withAttributes:attrs)
+        }
+        let center=bounds.midX
+        let mint=NSColor(srgbRed:0.56,green:1,blue:0.89,alpha:1)
+        let lilac=NSColor(srgbRed:0.89,green:0.82,blue:1,alpha:1)
+        label("아바타 산책    /    macOS  1.17.0    /    "+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
+        label(legend[0],center,57,34,.white,.bold)
+        if !subviews.isEmpty {return}
+        for i in 0..<2 {
+            let x=center+(i==0 ? -212.0:212.0)
+            NSColor(srgbRed:0.075,green:0.106,blue:0.24,alpha:0.8).setFill()
+            NSBezierPath(roundedRect:CGRect(x:x-203,y:118,width:406,height:50),xRadius:25,yRadius:25).fill()
+            label(legend[1+i],x,130,20,i==0 ? lilac:mint,.semibold)
+        }
+    }
     override func draw(_ dirtyRect:NSRect) {
         guard let c=NSGraphicsContext.current?.cgContext else{return}
         c.saveGState()
         if sky {c.scaleBy(x:bounds.width/1600,y:bounds.height/833);wallpaper(c)}
         else {photo(c,bounds,alternate)}
         c.restoreGState()
+        if sky {drawLegend()}
+    }
+}
+#endif
+
+#if QA
+// Live crop from the overlay texture. These views are confined to the demo
+// wallpaper. No state is sent back to movement, frame selection or the clock.
+final class Portrait:NSView {
+    override var isFlipped:Bool {true}
+    var lane=0
+    var key=0.0, next=0.0
+    var image:CGImage?
+    var caption="",mood="",cadence=""
+    var facing=false, dreaming=false
+    func update(_ sprite:SpriteView,_ d:[Double],_ i:Int){
+        let k=64+5*i,b=24*i
+        let t=CACurrentMediaTime()
+        let flip=d[b+4] != 0
+        if key==sprite.key && facing==flip && t<next{return}
+        key=sprite.key;facing=flip
+        image=sprite.texture?.image
+        let art=Int(d[k]),face=Int(d[k+1]),dream=Int(d[k+2])
+        let feeling=[1:"윙크",2:"미소",3:"울음",4:"째려보기",5:"깜짝",6:"눈 깜빡임",9:"환호",19:"아야"]
+        let poses=["멍하니 쉬기","두리번거리기","미소","윙크","앉아서 쉬기","꼼지락거리기","가볍게 휘두르기","창가를 톡톡","연속 점프","엎드려 쉬기","기지개","살펴보기","꾸벅꾸벅"]
+        let kind=Int(d[b+20])
+        dreaming=dream>=0
+        if dream>=0 {caption="꿈꾸는 중"}
+        else if let expression=feeling[face] {caption=expression}
+        else if d[b+17]>0 {caption="마주치기"}
+        else if art==8 || art==9 {caption=art==8 ? "사다리 타기":"줄 타기"}
+        else if art==6 {caption=kind==8 ? "연속 점프":"점프"}
+        else if art==2 || art==3 {caption=art==2 ? "산책":"경쾌한 걸음"}
+        else if (13...23).contains(art) {caption="팔 휘두르기"}
+        else if art==7 {caption="앉아서 쉬기"}
+        else if poses.indices.contains(kind) {caption=poses[kind]}
+        else {caption="잠시 멈춤"}
+        if art==2 || art==3 {
+            if t>=next || cadence.isEmpty {cadence=String(format:"%.1f FPS",d[74+i])}
+        }else{cadence=""}
+        if t>=next {
+            mood="호기심 \(Int(d[k+3]*100))    피로 \(Int(d[k+4]*100))"
+            next=t+0.30
+        }
+        needsDisplay=true
+    }
+    override func draw(_ rect:NSRect) {
+        guard let c=NSGraphicsContext.current?.cgContext else{return}
+        let tint=lane==0 ? NSColor(srgbRed:0.55,green:1,blue:0.89,alpha:1) :
+                           NSColor(srgbRed:0.9,green:0.82,blue:1,alpha:1)
+        NSColor(srgbRed:0.07,green:0.095,blue:0.23,alpha:0.89).setFill()
+        NSBezierPath(roundedRect:bounds,xRadius:26,yRadius:26).fill()
+        func label(_ text:String,_ x:Double,_ y:Double,_ size:Double,_ color:NSColor,_ weight:NSFont.Weight) {
+            (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color])
+        }
+        label(lane==0 ? "민트   /   활발":"보라   /   조용",135,14,16,tint,.semibold)
+        label(caption,135,39,25,.white,.bold)
+        if !cadence.isEmpty {label(cadence,292,43,20,tint,.bold)}
+        label(mood,135,80,16,.white.withAlphaComponent(0.86),.medium)
+        if let image {
+            c.saveGState(); c.clip(to:CGRect(x:5,y:3,width:123,height:112));c.interpolationQuality = .none
+            let z:CGFloat=dreaming ? 0.59:0.97
+            c.translateBy(x:69,y:104);c.scaleBy(x:facing ? -z:z,y:-z)
+            c.draw(image,in:CGRect(x:-150,y:-100,width:300,height:300));c.restoreGState()
+        }
     }
 }
 #endif

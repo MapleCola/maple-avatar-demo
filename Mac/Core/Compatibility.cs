@@ -32,17 +32,32 @@ namespace System.Windows.Media.Imaging {
     public int PixelWidth=>300;
     public int PixelHeight=>300;
     public int Format=>1;
-    public readonly byte[] Bytes=pixels;
+    private readonly byte[] bytes=pixels;
+    private bool compressed;
+    internal static BitmapSource Packed(byte[] packed)=>new(packed){compressed=true};
+    internal void Write(Span<byte> target){
+      var s=target[..360000];
+      if(!compressed){ bytes.CopyTo(s);return; }
+      if(!System.IO.Compression.BrotliDecoder.TryDecompress(bytes,s,out int n)||n!=s.Length)
+         throw new InvalidDataException("손상된 동작 그림");
+    }
     public static BitmapSource Create(int w,int h,double dpiX,double dpiY,int fmt,object? palette, Array input,int stride){
       if(w!=300||h!=300||stride!=1200) throw new Exception();
       byte[] b=new byte[stride*h]; Buffer.BlockCopy(input,0,b,0,b.Length);
       return new BitmapSource(b);
     }
-    public void CopyPixels(byte[] output,int stride,int at)=>Bytes.CopyTo(output,at);
-    public void CopyPixels(Int32Rect r,int[] p,int stride,int at)=>p[at]=BitConverter.ToInt32(Bytes,(r.Y*300+r.X)*4);
+    public void CopyPixels(byte[] output,int stride,int at)=>Write(output.AsSpan(at));
+    public void CopyPixels(Int32Rect r,int[] p,int stride,int at){
+      int k=(r.Y*300+r.X)*4;
+      if(!compressed){p[at]=BitConverter.ToInt32(bytes,k);return;}
+      var pool=System.Buffers.ArrayPool<byte>.Shared;
+      var temp=pool.Rent(360000);
+      try {Write(temp);p[at]=BitConverter.ToInt32(temp,k);}
+      finally {pool.Return(temp,true);}
+    }
     public void Freeze(){}
  }
- internal class FormatConvertedBitmap:BitmapSource {public FormatConvertedBitmap(BitmapSource orig,int format,object? p,double k):base(orig.Bytes){throw new NotSupportedException();}}
+ internal class FormatConvertedBitmap:BitmapSource {public FormatConvertedBitmap(BitmapSource orig,int format,object? p,double k):base(Array.Empty<byte>()){throw new NotSupportedException();}}
 }
 namespace System.Windows.Threading {
  internal enum DispatcherPriority { Background }

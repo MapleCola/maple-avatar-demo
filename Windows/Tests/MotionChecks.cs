@@ -43,7 +43,7 @@ internal static partial class Checks
             x = s.Walk(x, sign * 10000, scale, dt);
             double distance = prior + (dt is >= 0 and <= .25 ? to * .75 * dt : 0);
             if (!CloseTo(s.Distance, distance) || !CloseTo(x, sign * scale * distance) ||
-                s.Index != (int)Math.Floor((prior / (from * .75) + MotionV4.Delta(dt)) * 10 + 1e-9) % 4) throw new Exception("stride drift");
+                s.Index != (int)Math.Floor((prior / (from * .75) + MotionV4.Delta(dt)) * 8 + 1e-9) % 4) throw new Exception("stride drift");
             count++;
         }
         double[] deltas = [0,.001,.016,.037,.111,.245,.25,.251,1.4,60];
@@ -64,7 +64,7 @@ internal static partial class Checks
         double pos = 0;
         foreach (var dt in new[] { .019,.181,.033,.217,.05,.145,.132,.223 })
             pos = jitter.Walk(pos, 999, 2, dt);
-        Check(CloseTo(pos, 150) && jitter.Index == 2 && jitter.Walk(pos, 999, 2, 9) == pos &&
+        Check(CloseTo(pos, 150) && jitter.Index == 0 && jitter.Walk(pos, 999, 2, 9) == pos &&
             jitter.Walk(pos,999,2,double.NaN) == pos && CloseTo(jitter.Walk(pos,999,2,.02),153),
             "elapsed time skips late poses and discards discontinuities without catch-up");
     }

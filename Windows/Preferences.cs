@@ -8,12 +8,14 @@ using System.Text.Json;
 
 namespace Avatar;
 
+// FramesPerSecond is retained for an older app reading this same file.
+// The current player uses only the shared MotionFps.
 [method: System.Text.Json.Serialization.JsonConstructor]
 internal readonly record struct WalkOptions(bool HighJump, int FramesPerSecond = Stride.DefaultFps,
-    Intensity Walking = Intensity.Auto, Intensity Jumping = Intensity.Auto)
+    Intensity Walking = Intensity.Auto, Intensity Jumping = Intensity.Auto, Intensity Lifestyle = Intensity.Auto)
 {
     public static WalkOptions Default => new(true);
-    public WalkOptions Validated() => this with { Walking=Activity.Valid(Walking),Jumping=Activity.Valid(Jumping) };
+    public WalkOptions Validated() => this with { Walking=Activity.Valid(Walking), Jumping=Activity.Valid(Jumping), Lifestyle=Activity.Valid(Lifestyle) };
 }
 
 internal enum Temper { Lively, Calm, Steady }
@@ -38,6 +40,8 @@ internal sealed class Preferences
 {
     private sealed class Data
     {
+        [System.Text.Json.Serialization.JsonConverter(typeof(TempoJson))]
+        public int MotionFps { get; set; }=MotionTempo.Default;
         public string Salt { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         public Dictionary<string, Temper> Traits { get; set; } = new();
         public Dictionary<string, WalkOptions> Options { get; set; } = new();
@@ -123,6 +127,17 @@ internal sealed class Preferences
         if (!Enum.IsDefined(bond)) throw new ArgumentException();
         data.Pairs[Pair(a,b)] = bond;
         dirty = true;
+    }
+
+    public int MotionFps
+    {
+        get=>data.MotionFps;
+        set {
+            if(!MotionTempo.Valid(value))throw new ArgumentOutOfRangeException(nameof(value));
+            if(value==data.MotionFps)return;
+            data.MotionFps=value;
+            dirty=true;
+        }
     }
 
     public WalkOptions Options(string id) => data.Options.GetValueOrDefault(id, WalkOptions.Default);

@@ -102,6 +102,7 @@ internal sealed class PetSession : IDisposable
             SizePercent = preferences.Size(ProfileId), Options = preferences.Options(ProfileId)
         };
         Actor.Interactive += PreloadJump;
+        if(feed is CharacterFeed or SampleFeed) Actor.Life.PrepareMore=PrepareMore;
         Spec = spec;
         Lane = lane;
         this.feed = feed;
@@ -161,8 +162,9 @@ internal sealed class PetSession : IDisposable
             Library.ReopenFailures(retryWalk);
         }
         Failure = WalkError = null;
-        airBlocked = false;
+        airBlocked = ambientBlocked = false;
         Actor.Rails.Retry();
+        localCursor=loadedThrough=0;
         if (retryWalk) WantsWalk = true;
         Schedule();
         Changed?.Invoke(this);
@@ -179,7 +181,7 @@ internal sealed class PetSession : IDisposable
     {
         if (disposed) return;
         if (WantsWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
-        if (!viewing && (!WantsWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
+        if (!viewing && (!WantsWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Ambient()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
         {
             if (finishInFlight || readingSeat && Walking) return;
             // Do not allow even a late result from a non-cooperative request into the next run.
@@ -194,17 +196,48 @@ internal sealed class PetSession : IDisposable
         _ = Pump(load);
     }
 
-    // Offline sample only. Reuse the existing sample feed and compact viewer
-    // slots. For characters, prioritize only A07.0 once, after the seven base frames.
-    private static readonly int[] LocalMotions=[7,6,13,24];
+    // Sample art is made locally. Connected characters keep the existing serial
+    // loader: after the face kit, allow one small group per life decision.
+    private static readonly int[] LocalMotions=[7,6,13,24,4,10,11,1,3,35,5,8,9,12,14,30,25,40,17,38,26,20,
+        34,15,32,27,41,21,39,16,36,28,18,31,22,37,23,29,33,19];
+    private static readonly int[] Extras=[4,11,13,24,10,35,1,3,12];
+    private int allowance,loadedThrough,localLimit=13,localCursor;
+    private bool ambientBlocked;
+    private void PrepareMore()
+    {
+        if(!Walking || ambientBlocked)return;
+        if(feed is CharacterFeed && allowance<Extras.Length)allowance++;
+        if(feed is SampleFeed)localLimit=Math.Min(LocalMotions.Length,localLimit+3);
+        if(load==null && (Ambient()!=null || LocalPose()!=null))Schedule();
+    }
+    private Slot? Ambient()
+    {
+        if(!Walking || ambientBlocked || Actor.Options.Lifestyle==Intensity.Off ||
+            feed is not (CharacterFeed or SampleFeed)) return null;
+        if(Greetings.Slots[0].Pending)return Greetings.Slots[0];
+        if(Greetings.Slots[1].Pending)return Greetings.Slots[1];
+        if(Greetings.Slots[4].Pending)return Greetings.Slots[4];
+        if(Rest.Sitting!=null)
+            for(int i=0;i<3;i++)if(Rest.Expressions[i].Pending)return Rest.Expressions[i];
+        while(loadedThrough<allowance) {
+            foreach(var s in Library.Groups[Extras[loadedThrough]])if(s.Pending)return s;
+            loadedThrough++;
+        }
+        return null;
+    }
     private bool seatTried,readingSeat;
     private bool NeedSeat=>(Walking || viewing) && feed.PrepareSeat && !seatTried && Rest.Seat.Pending;
     private Slot? LocalPose()
     {
         if(!Walking || feed is not SampleFeed)return null;
-        foreach(int id in LocalMotions)
+        while(localCursor<localLimit)
+        {
+            int id=LocalMotions[localCursor];
+            if(id!=7 && id!=6 && Actor.Options.Lifestyle==Intensity.Off)return null;
             foreach(var slot in Library.Groups[id])
                 if(slot.Pending)return slot;
+            localCursor++;
+        }
         return null;
     }
 
@@ -218,10 +251,13 @@ internal sealed class PetSession : IDisposable
         if (Walking && Greetings.Next is { } gesture) return gesture;
         if (Walking && Rest.Next() is { } extra) return extra;
         if (Walking && Actor.Rails.Next is { } climb) return climb;
-        if(LocalPose() is {} sample)return sample;
+        var sample=LocalPose();
+        if(sample!=null && sample.Motion.Id is 7 or 6)return sample;
+        if(Ambient() is {} next)return next;
+        if(sample!=null)return sample;
         if(!viewing)return null;
-        // Keep the visible move responsive. These short sequences are already
-        // in the viewer queue, never request them just for a walker.
+        // Once the gallery is open, prioritize the visible move and the
+        // starter gestures even if the background allowance has not advanced.
         if(feed.PrepareSeat)
         {
             foreach(var slot in Library.Groups[Player.Current]) if(slot.Pending)return slot;
@@ -248,12 +284,19 @@ internal sealed class PetSession : IDisposable
                 bool flight = slot == Air && NeedAir;
                 bool grip = slot == Actor.Faces.Selected;
                 int version = Actor.Faces.Version;
-                bool optional = earlySeat || climbing || grip || flight || greeting || Rest.Active && Rest.Next() == slot;
+                bool ambient=!earlySeat && !flight && !climbing && !grip && !greeting && slot==Ambient();
+                bool optional = ambient || earlySeat || climbing || grip || flight || greeting || Rest.Active && Rest.Next() == slot;
                 try
                 {
                     var frame = await feed.Read(slot, ct);
                     ct.ThrowIfCancellationRequested();
-                    if (grip) Actor.Faces.Complete(slot, version, frame);
+                    if(ambient) {
+                        if(slot==Rest.Expressions[3] || slot.Emotion.StartsWith("E06",StringComparison.Ordinal))
+                            Rest.Store(slot,frame);
+                        else if(slot.Emotion!="E00") Greetings.Store(slot,frame);
+                        else Library.Store(slot,frame);
+                    }
+                    else if (grip) Actor.Faces.Complete(slot, version, frame);
                     else if (earlySeat || flight || climbing) Library.Store(slot, frame);
                     else if (greeting) Greetings.Store(slot, frame);
                     else if (optional) Rest.Store(slot, frame);
@@ -263,6 +306,16 @@ internal sealed class PetSession : IDisposable
                 catch (LoadError error) when (optional)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if(error.Kind is Problem.Limit or Problem.Connection or Problem.Account)ambientBlocked=true;
+                    if(ambient) {
+                        if(!ambientBlocked) {
+                            if(slot.Emotion=="E00")Library.Fail(slot,error.Message);
+                            else slot.Error=error.Message;
+                        }
+                        if(viewing && error.Kind==Problem.Limit)throw;
+                        if(feed.DelayMs>0)await Task.Delay(feed.DelayMs,ct);
+                        continue;
+                    }
                     if (climbing && error.Kind!=Problem.Invalid) Actor.Rails.Fail();
                     if (grip) Actor.Faces.Complete(slot, version, null, error.Kind);
                     else if (flight)
@@ -378,6 +431,7 @@ internal sealed class PetSession : IDisposable
         Homework.Dispose();
         feed.Dispose();
         Actor.Interactive -= PreloadJump;
+        Actor.Life.PrepareMore=null;
         Actor.Faces.Clear();
         Greetings.Clear();
         Rest.Clear();
@@ -407,6 +461,7 @@ internal sealed class PetGroup : IDisposable
     {
         Space = new MeetingSpace(encounters);
         Settings = preferences ?? new Preferences();
+        Space.MotionFps=Settings.MotionFps;
         schedules = scheduleFactory ?? (spec => new SchedulerSource(spec));
         clock = time;
         open = feeds ?? (s => s.Character is { } c ? new CharacterFeed(c, new Nexon()) : new SampleFeed(s.Violet));
@@ -448,6 +503,13 @@ internal sealed class PetGroup : IDisposable
             if (startWalk) pet.SetWalk(true);
             pet.View(viewer && pet == Current);
         }
+    }
+
+    // Both present and future members of this space use the same reference.
+    public void SetMotionFps(int fps)
+    {
+        Settings.MotionFps=fps;
+        Space.MotionFps=fps;
     }
 
     public void SetSocial(Temper first, Temper second, Bond bond, int? speed1 = null, int? speed2 = null,

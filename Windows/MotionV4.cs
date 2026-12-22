@@ -82,15 +82,11 @@ internal sealed class SceneSequence(Segment[] steps)
 // spent walking. Neither a transported sprite nor the unused part of a tick at an edge advances a pose.
 internal sealed class Stride
 {
-    public const int Slowest = 4, Fastest = 20, DefaultFps = 10;
+    // Legacy profile bounds. Presets are now defined by MotionTempo.
+    public const int Slowest = 4, Fastest = 20, DefaultFps = MotionTempo.Default;
     public static bool ValidFps(int value) => value is >= Slowest and <= Fastest;
-    private int percent = 100, fps = DefaultFps;
+    private int percent = 100;
     private double phase;
-    public int FramesPerSecond
-    {
-        get => fps;
-        set => fps = ValidFps(value) ? value : throw new ArgumentOutOfRangeException(nameof(value));
-    }
     public int Percent
     {
         get => percent;
@@ -100,7 +96,7 @@ internal sealed class Stride
     public int Index => (int)Math.Floor(phase + 1e-9) % 4;
     public void Reset() => phase = Distance = 0;
 
-    public double Walk(double x, double goal, double scale, double seconds)
+    public double Walk(double x, double goal, double scale, double seconds, double fps=DefaultFps)
     {
         double dt = MotionV4.Delta(seconds);
         if (dt == 0 || scale <= 0 || goal == x) return x;

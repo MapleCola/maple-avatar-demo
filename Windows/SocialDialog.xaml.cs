@@ -21,7 +21,10 @@ public partial class SocialDialog : Window
             chooser.SelectedIndex = (int)pet.Actor.Trait;
             var walk = i == 0 ? FirstWalk : SecondWalk;
             var jump = i == 0 ? FirstJump : SecondJump;
-            walk.ItemsSource = jump.ItemsSource = Activity.Labels;
+            var life = i == 0 ? FirstLife : SecondLife;
+            walk.ItemsSource = jump.ItemsSource = life.ItemsSource = Activity.Labels;
+            life.SelectedIndex = Activity.Index(pet.Actor.Options.Lifestyle);
+            AutomationProperties.SetName(life,pet.Spec.Caption + " 생활 행동");
             walk.SelectedIndex = Activity.Index(pet.Actor.Options.Walking);
             jump.SelectedIndex = Activity.Index(pet.Actor.Options.Jumping);
             AutomationProperties.SetName(walk,pet.Spec.Caption + " 걷기");
@@ -33,18 +36,18 @@ public partial class SocialDialog : Window
             for (int n = WalkTrack.Smallest; n <= WalkTrack.Largest; n += WalkTrack.SizeStep)
                 size.Items.Add(n == 100 ? "100% · 기본" : $"{n}%");
             size.SelectedIndex = (pet.Actor.SizePercent - WalkTrack.Smallest) / WalkTrack.SizeStep;
-            var fps = i == 0 ? FirstFps : SecondFps;
-            for (int n = Stride.Slowest; n <= Stride.Fastest; n++)
-                fps.Items.Add(n == Stride.DefaultFps ? $"초당 {n}장 · 기본" : $"초당 {n}장");
-            fps.SelectedIndex = pet.Actor.Options.FramesPerSecond - Stride.Slowest;
             var high = i == 0 ? FirstHigh : SecondHigh;
             high.IsChecked = pet.Actor.Options.HighJump;
-            AutomationProperties.SetName(fps, pet.Spec.Caption + " 걷기 프레임 속도");
             AutomationProperties.SetName(high, pet.Spec.Caption + " 높은 창으로 점프");
             AutomationProperties.SetName(size, pet.Spec.Caption + " 캐릭터 크기");
             AutomationProperties.SetName(speed, pet.Spec.Caption + " 이동 속도");
             AutomationProperties.SetName(chooser, pet.Spec.Caption + " 성격");
         }
+        for(int j=0;j<MotionTempo.Titles.Length;j++) {
+            int fps=4+2*j;
+            MotionRate.Items.Add($"{MotionTempo.Titles[j]}  ·  {fps} FPS"+(fps==MotionTempo.Default?"  ·  기본":""));
+        }
+        MotionRate.SelectedIndex=(group.Space.MotionFps-4)/2;
         Fill(0, FirstName, First);
         if (group.Pets.Count == 2)
         {
@@ -78,15 +81,16 @@ public partial class SocialDialog : Window
     internal void SaveChoices()
     {
         bool pair = group.Pets.Count == 2;
+        if(MotionRate.SelectedIndex>=0)group.SetMotionFps(4+MotionRate.SelectedIndex*2);
         group.SetSocial((Temper)First.SelectedIndex,
             pair ? (Temper)Second.SelectedIndex : default, pair ? (Bond)Relation.SelectedIndex : default,
             75 + 5 * FirstSpeed.SelectedIndex, pair ? 75 + 5 * SecondSpeed.SelectedIndex : null,
             WalkTrack.Smallest + FirstSize.SelectedIndex * WalkTrack.SizeStep,
             pair ? WalkTrack.Smallest + SecondSize.SelectedIndex * WalkTrack.SizeStep : null,
-            new WalkOptions(FirstHigh.IsChecked == true, Stride.Slowest + FirstFps.SelectedIndex,
-                Activity.At(FirstWalk.SelectedIndex),Activity.At(FirstJump.SelectedIndex)),
-            pair ? new WalkOptions(SecondHigh.IsChecked == true, Stride.Slowest + SecondFps.SelectedIndex,
-                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex)) : null,
+            new WalkOptions(FirstHigh.IsChecked == true, group.Pets[0].Actor.Options.FramesPerSecond,
+                Activity.At(FirstWalk.SelectedIndex),Activity.At(FirstJump.SelectedIndex),Activity.At(FirstLife.SelectedIndex)),
+            pair ? new WalkOptions(SecondHigh.IsChecked == true, group.Pets[1].Actor.Options.FramesPerSecond,
+                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex),Activity.At(SecondLife.SelectedIndex)) : null,
             pair ? (NoticeRange)DistanceChoice.SelectedIndex : null);
     }
 

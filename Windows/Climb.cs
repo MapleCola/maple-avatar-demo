@@ -146,7 +146,7 @@ internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground groun
     public Ground Ground => ground;
     public WalkTrack Track => track;
     public RailPose Pose { get; private set; }=route.At(0);
-    private double elapsed,check;
+    private double elapsed,check,handPhase;
     public bool Tick(Scene scene,ClimbPlanner planner,Walker actor,int size,double now,double dt)
     {
         double next=elapsed+MotionV4.Delta(dt);
@@ -156,7 +156,11 @@ internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground groun
             check=now+.16;
         }
         elapsed=next;
-        Pose=route.At(elapsed);
+        var pose=route.At(elapsed);
+        // Accumulate hand travel without modifying the route, summit or landing.
+        handPhase+=Math.Abs(pose.Y-Pose.Y)*actor.Tempo.Scale/(16*route.Scale);
+        Pose=pose.Phase is RailPhase.Rope or RailPhase.Ladder or RailPhase.Edge or RailPhase.Down
+            ? pose with {Frame=(int)handPhase & 1} : pose;
         return true;
     }
     public WalkResult Draw(Walker actor)

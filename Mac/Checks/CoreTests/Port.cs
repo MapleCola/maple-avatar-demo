@@ -1125,12 +1125,24 @@ internal static partial class Checks {
             var r=off.Tick();
             if(r.Foot.Ground.Id!=0 || off.Actor.Approach.HasValue) throw new Exception("bypassed high setting");
         }
+        // A step already in the air may finish. Require one bounded descent,
+        // then keep the full 1,500-tick offered-window check on the ground.
         off.Actor.Options=busy with {Jumping=Intensity.Off};
+        if(off.At.Foot.Mode is TravelMode.Skip or TravelMode.Land) {
+            for(int frame=0;frame<32 && off.At.Foot.Mode!=TravelMode.Walking;frame++) {
+                var previousMode=off.At.Foot.Mode;
+                var foot=off.Tick().Foot;
+                if(foot.Mode is not (TravelMode.Skip or TravelMode.Land or TravelMode.Walking) ||
+                   (previousMode==TravelMode.Land && foot.Mode==TravelMode.Skip) || foot.Ground.Id!=0)
+                    throw new Exception("unexpected trip after disabling jump");
+            }
+            Check(off.At.Foot.Mode==TravelMode.Walking && off.At.Foot.Y==1392,"a short skip in progress lands on the floor");
+        }
         for(int i=0;i<1500;i++)
         {
             if(i%120==0) high.Windows=[high.Edge(3,700+i%360,1170,869,714)];
             var r=off.Tick();
-            if(r.Foot.Mode!=TravelMode.Walking || r.AirFrame) throw new Exception("offer overrode disabled jump");
+            if(r.Foot.Mode!=TravelMode.Walking || r.AirFrame) throw new Exception($"offer overrode disabled jump i={i} {r.Foot.Mode} {r.Foot.Y}");
         }
         Check(off.Actor.Walked>1000 && off.Actor.Booking==null,
             "high permission and activity are independent, including offered windows");

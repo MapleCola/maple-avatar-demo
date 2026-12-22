@@ -60,6 +60,13 @@ internal sealed class Motivation
         Change(-Math.Min(.65,.26+.11*repeats),climb?.115:.073);
         sinceDiscovery=0;
     }
+    public void Finished(BreakPose pose)
+    {
+        if(pose==BreakPose.Tap){ Change(-.24,.012);sinceDiscovery=0; }
+        else if(pose==BreakPose.Inspect)Change(.095,0);
+        else if(pose==BreakPose.Restore)Change(.05,-.11);
+        else if(pose==BreakPose.Swing)Change(-.05,.045);
+    }
     public void NoticeChange() => Change(.12*attention,0);
     public void Hop() => Change(-.035,.034);
     public void Handled() => Change(.055,-.06);
@@ -67,10 +74,18 @@ internal sealed class Motivation
         Temper.Lively=>.035+.105*rng.NextDouble(),
         Temper.Calm=>.27+.36*rng.NextDouble(), _=>.14+.25*rng.NextDouble()
     };
-    public double StopAfter(Temper trait,bool first=false)
+    // Seconds of available, grounded time. Pauses in the gait count too.
+    public double LifeDelay(Intensity level,Temper trait,bool first)
     {
-        double scale=trait==Temper.Lively?1.14:trait==Temper.Calm?.86:1;
-        return (first ? 145+730*rng.NextDouble() : 310+975*rng.NextDouble())*
-               scale*(.78+.44*Exploration);
+        double u=rng.NextDouble();
+        return level switch {
+            Intensity.Off => double.PositiveInfinity,
+            Intensity.Low => first ? 9+15*u : 21+18*u,
+            Intensity.Normal => first ? 4+7*u : 9+8*u,
+            Intensity.High => first ? 1.3+2.6*u : 2.8+3.2*u,
+            _ => (first ? 2.2+5.4*u : 5.5+8*u) *
+                 (trait==Temper.Calm?1.14:trait==Temper.Lively?.89:1) *
+                 (1.14-.28*Exploration-.18*Fatigue)
+        };
     }
 }

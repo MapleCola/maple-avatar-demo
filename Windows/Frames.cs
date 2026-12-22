@@ -24,6 +24,11 @@ internal sealed class Frame
         get
         {
             if (image != null) return image;
+#if PET_MAC
+            // Swift caches textures by frame identity. Decompress straight into
+            // its existing buffer only when the native cache misses.
+            return image = BitmapSource.Packed(packed ?? throw new InvalidDataException());
+#else
             var buffer = ArrayPool<byte>.Shared.Rent(Size);
             try
             {
@@ -32,6 +37,7 @@ internal sealed class Frame
                 return image = Create(buffer);
             }
             finally { ArrayPool<byte>.Shared.Return(buffer, true); }
+#endif
         }
     }
 
@@ -53,6 +59,16 @@ internal sealed class Frame
     public string Fingerprint { get; }
     public bool Walkable { get; }
     public bool IsSample { get; init; }
+    // Identify the image that survived layout, including duplicate fallbacks.
+    internal int Art { get; set; } = -1;
+    internal int Expression { get; set; }
+    internal int DreamArt { get; init; } = -1;
+    internal void Label(Slot source)
+    {
+        if (Art >= 0) return;
+        Art = source.Motion.Id;
+        Expression = (source.Emotion[1]-'0')*10 + source.Emotion[2]-'0';
+    }
 
     public Frame(BitmapSource source, bool compact = false)
     {
@@ -79,20 +95,33 @@ internal sealed class Frame
             Bounds = new(left, top, right - left + 1, bottom - top + 1);
             Fingerprint = Convert.ToHexString(SHA256.HashData(raw.AsSpan(0, Size)));
             if (!compact) image = Create(raw);
-            else
-            {
-                // Viewer-only images stay lossless in memory. No decoder, source stream or full bitmap retained.
-                var temp = ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(Size));
-                try
-                {
-                    if (!BrotliEncoder.TryCompress(raw.AsSpan(0, Size), temp, out int length, 1, 19))
-                        throw new LoadError("프레임을 저장할 수 없습니다.");
-                    packed = temp.AsSpan(0, length).ToArray();
-                }
-                finally { ArrayPool<byte>.Shared.Return(temp, true); }
-            }
+            else packed=Pack(raw);
         }
         finally { ArrayPool<byte>.Shared.Return(raw, true); }
+    }
+
+    private static byte[] Pack(byte[] raw)
+    {
+        var temp=ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(Size));
+        try {
+            if(!BrotliEncoder.TryCompress(raw.AsSpan(0,Size),temp,out int length,1,19))
+                throw new LoadError("프레임을 저장할 수 없습니다.");
+            return temp.AsSpan(0,length).ToArray();
+        }
+        finally {ArrayPool<byte>.Shared.Return(temp,true);}
+    }
+
+    // Trusted internal composition only. Both source frames have already
+    // been validated. Never store the bubble in the character art library.
+    internal Frame(byte[] pixels,Frame sleeper,Frame inset,int motion,int cx,int cy)
+    {
+        var b=sleeper.Bounds;
+        int left=Math.Min(b.X,cx-40), top=cy-31;
+        Bounds=new(left,top,Math.Max(b.X+b.Width,cx+41)-left,b.Y+b.Height-top);
+        Fingerprint=sleeper.Fingerprint+"/"+inset.Fingerprint;
+        Walkable=true;
+        Art=4; DreamArt=motion; IsSample=sleeper.IsSample;
+        packed=Pack(pixels);
     }
 
     public static Frame Decode(byte[] data, bool compact = false)
@@ -135,7 +164,8 @@ internal sealed class Slot(Motion motion, int index, string emotion = "E00")
     public bool Compact => emotion != "E00" || motion.Id is not (0 or 2);
     public Motion Motion => motion;
     public int Index => index;
-    public Frame? Frame { get; set; }
+    private Frame? contents;
+    public Frame? Frame { get=>contents; set { value?.Label(this); contents=value; } }
     public string? Error { get; set; }
     public string? Duplicate { get; set; }
     public bool Pending => Frame == null && Error == null;

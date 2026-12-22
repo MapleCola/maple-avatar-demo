@@ -82,10 +82,12 @@ internal sealed class Player
         Playing = false;
     }
 
-    public void Advance(double seconds)
+    public void Advance(double seconds,double scale=1)
     {
         if (!Playing) return;
-        elapsed += seconds;
+        // Keep manual scrubbing exact. Walking previews follow the same
+        // four-frame cadence as the pet instead of the gallery's old interval.
+        elapsed += seconds*scale*(Current is 2 or 3 ? Motion.Interval*MotionTempo.Default : 1);
         if (elapsed >= Motion.Duration) Select(Current + 1);
     }
 }

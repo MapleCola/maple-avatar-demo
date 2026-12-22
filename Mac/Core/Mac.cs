@@ -72,13 +72,15 @@ public static class Mac
     static void Tick(Span<double> d){
         var now=d[0];d.Clear();ui.Pump();
         for(int i=0;i<2;i++){
-            if(WalkWindow.Get(i) is {} win){win.Tick(now,d[(i*24)..]);d[62+i]=win.InkTop;}
+            if(WalkWindow.Get(i) is {} win){win.Tick(now,d[(i*24)..]);d[62+i]=win.InkTop;
+                if(d.Length>=74 && d[24*i]>0)win.Inspect(d[(64+i*5)..]);
+                if(d.Length>=76)d[74+i]=win.WalkFps;}
             else image[i]=null;
         }
         var cur=group.Current;
         var p=cur.Player;
         if(viewing){
-            p.Advance(previous==0?0:Math.Clamp(now-previous,0,.12));
+            p.Advance(previous==0?0:Math.Clamp(now-previous,0,.12),cur.Actor.Tempo.Scale);
             cur.Library.Display(p.Current);
             var f=cur.Library.Groups[p.Current][p.Showing].Frame;
             if(f!=null){
@@ -102,8 +104,9 @@ public static class Mac
             walking=s.WantsWalk, loaded=s.Library.Loaded, failed=s.Library.Failed,
             problem=s.WalkError??s.Failure??"", loading=s.Loading,
             trait=(int)s.Actor.Trait, speed=s.Actor.SpeedPercent, size=s.Actor.SizePercent,
-            fps=s.Actor.Options.FramesPerSecond, high=s.Actor.Options.HighJump,
+            fps=group.Space.MotionFps, high=s.Actor.Options.HighJump,
             walk=Activity.Index(s.Actor.Options.Walking), jump=Activity.Index(s.Actor.Options.Jumping),
+            life=Activity.Index(s.Actor.Options.Lifestyle),
             badges=(int)s.Homework.Choices, status=s.Homework.Status, boss=s.Homework.Boss.Badge,park=s.Homework.Park.Badge
         }),
         range=(int)group.Space.Range,bond=(int)group.Space.Relationship,drag=group.Space.DirectDrag,
@@ -114,7 +117,8 @@ public static class Mac
     static void Settings(ReadOnlySpan<double> d) {
         var pet=group.Pets[(int)d[0]];var a=pet.Actor;
         a.Trait=(Temper)d[1];a.SpeedPercent=(int)d[2];a.SizePercent=(int)d[3];
-        a.Options=new(d[5]!=0,(int)d[4],Activity.At((int)d[6]),Activity.At((int)d[7]));
+        a.Options=new(d[5]!=0,a.Options.FramesPerSecond,Activity.At((int)d[6]),Activity.At((int)d[7]),
+            d.Length>11 ? Activity.At((int)d[11]) : a.Options.Lifestyle);
         var pref=group.Settings;var id=pet.ProfileId;
         pref.Assign(id,a.Trait);pref.Speed(id,a.SpeedPercent);pref.Size(id,a.SizePercent);pref.Options(id,a.Options);
         if(group.Pets.Count==2) {
@@ -145,7 +149,7 @@ public static class Mac
                 case 3: Tick(d); break;
                 case 4:
                     if(image[(int)d[0]] is not {} pic)return 0;
-                    pic.Bytes.CopyTo(bytes);return 1;
+                    pic.Write(bytes);return 1;
                 case 5: var state=State();state.CopyTo(bytes);return state.Length;
                 case 6: Settings(d);break;
                 case 7:case 8:case 9:
@@ -173,6 +177,9 @@ public static class Mac
                 case 22:
                     foreach(var s in group.Pets)s.Homework.Edit(s==group.Current && d[0]!=0);
                     break;
+                case 23:
+                    if(d.Length!=1 || d[0]!=(int)d[0] || !MotionTempo.Valid((int)d[0]))return -1;
+                    group.SetMotionFps((int)d[0]);group.Settings.Save();break;
                 default:return -1;
             }
             if(op>9)revision++;
