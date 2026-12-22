@@ -24,8 +24,8 @@ internal struct RoutePicker
         else if (sample is { } p && p.Area.Target == id && a.Step.Score < p.Step.Score)
             sample = a;
     }
-    public readonly Ascent? Choose(Random rng) =>
-        missed ?? (count >= 2 && rng.Next(3) == 0 ? sample : best);
+    public readonly Ascent? Choose(Random rng,double exploration=.5) =>
+        missed ?? (count >= 2 && rng.NextDouble() < .16+.35*exploration ? sample : best);
     public static void Record(nint[] recent,nint id)
     {
         Array.Copy(recent,1,recent,0,recent.Length-1);

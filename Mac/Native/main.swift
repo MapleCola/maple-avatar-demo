@@ -1,0 +1,224 @@
+import AppKit
+import SwiftUI
+import QuartzCore
+
+final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelegate {
+    var engine:Runtime!
+    var model:Studio!
+    var panel:NSWindow!
+    var item:NSStatusItem!
+    var timer:Timer?
+    var hz=0
+    var desktop=Desktop()
+    var layers=[Overlay]()
+    var data=[Double](repeating:0,count:64)
+    var badgeRevision = -1.0
+    var lastState=true
+    var testing=false
+    var isolated=false
+    var busy=false
+    var hot=false
+    #if QA
+    var test:Inspection?
+    #endif
+    func applicationDidFinishLaunching(_ note:Notification) {
+        #if QA
+        testing=CommandLine.arguments.contains("--qa")
+        #endif
+        let args=CommandLine.arguments
+        isolated=testing || args.contains("--sample-check") || args.contains("--sample")
+        do {engine=try Runtime(test:isolated)} catch {
+            if !testing {
+                let a=NSAlert();a.messageText="산책을 준비하지 못했어요."
+                a.informativeText="앱의 실행 파일과 Resources 폴더가 함께 있는지 확인해 주세요.";a.runModal()
+            }
+            NSLog("Startup failed: \(error)");NSApp.terminate(nil);return
+        }
+        model=Studio(engine,test:isolated)
+        if !testing && isolated && !args.contains("--pair"){model.samples(1)}
+        model.onVisibility={ [weak self] show in if show{self?.show()}else{self?.hide()} }
+        installMenu()
+        panel=NSWindow(contentRect:NSRect(x:0,y:0,width:734,height:538),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+        panel.delegate=self;panel.isReleasedWhenClosed=false
+        panel.title="아바타 산책"
+        panel.setContentSize(CGSize(width:734,height:538));panel.center()
+        desktop.inspector=panel.windowNumber
+        for i in 0..<2 {
+            let o=Overlay(i)
+            desktop.ownIDs.insert(o.host.windowNumber)
+            desktop.ownIDs.insert(o.badge.windowNumber)
+            o.sprite.onMouse={ [weak self] op,p in
+                guard let self else{return false}
+                let now=CACurrentMediaTime()
+                if op==9 {self.desktop.update(self.engine,now,false,true)}
+                return self.engine.send(op,[Double(i),p.x,p.y,now])>0
+            }
+            layers.append(o)
+        }
+        NotificationCenter.default.addObserver(self,selector:#selector(recheck),name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(power),name:ProcessInfo.thermalStateDidChangeNotification,object:nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(power),name:.NSProcessInfoPowerStateDidChange,object:nil)
+        power()
+        #if QA
+        if testing {test=Inspection(self);test?.setup()}
+        #endif
+        if testing || !args.contains("--walk"){show()}
+        if !isolated && model.reconnect {model.page=3;show();model.stored()}
+        if !testing && args.contains("--sample-check"){
+            DispatchQueue.main.asyncAfter(deadline:.now()+3){[self] in
+                let start=CACurrentMediaTime(),c0=clock(),scans=desktop.scans
+                DispatchQueue.main.asyncAfter(deadline:.now()+9){[self] in
+                let dt=CACurrentMediaTime()-start
+                let cpu=Double(clock()-c0)/Double(CLOCKS_PER_SEC)/dt*100
+                var vm=task_vm_info_data_t()
+                let words=MemoryLayout<task_vm_info_data_t>.stride/MemoryLayout<integer_t>.stride
+                var size=mach_msg_type_number_t(words)
+                let rc=withUnsafeMutablePointer(to:&vm){p in
+                    p.withMemoryRebound(to:integer_t.self,capacity:words){
+                        task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&size)
+                    }
+                }
+                if rc==KERN_SUCCESS { print("footprintMiB",Double(vm.phys_footprint)/1048576) }
+                print("duration",dt,"cpuPercent",cpu,"enumerations",desktop.scans-scans)
+                let count=layers.filter{$0.host.isVisible && $0.sprite.texture != nil}.count
+                let ok=count==model.info.people.count && data[57]==0 && model.info.people.allSatisfy{$0.sample && $0.loaded>=7}
+                print("sample-check",ok ? "PASS":"FAIL","windows",count,"frames",model.info.people.map{$0.loaded},"errors",data[57],"scans",desktop.scans,"fps",hz)
+                quit()
+                }
+            }
+        }
+        tick()
+    }
+    @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
+    @objc func recheck(){desktop.nextRead=0}
+    @objc func show(){
+        guard let panel else{return}
+        if !(panel.contentView is NSHostingView<ControlRoom>) {
+            panel.contentView=NSHostingView(rootView:ControlRoom(model:model))
+            panel.setContentSize(CGSize(width:734,height:538))
+        }
+        NSApp.activate(ignoringOtherApps:true)
+        if panel.isMiniaturized {panel.deminiaturize(nil)}
+        panel.makeKeyAndOrderFront(nil);recheck()
+    }
+    @objc func hide(){
+        model.cancel();panel.orderOut(nil);recheck()
+        DispatchQueue.main.asyncAfter(deadline:.now()+1){ [weak self] in
+            guard let self,!self.panel.isVisible,!self.panel.isMiniaturized else{return}
+            self.panel.contentView=nil
+        }
+    }
+    @objc func quit(){NSApp.terminate(nil)}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
+    func windowShouldClose(_ sender:NSWindow)->Bool {quit();return false}
+    @objc func controls(){model.page=0;show()}
+    @objc func motions(){model.page=1;show()}
+    @objc func progress(){model.page=2;show()}
+    @objc func grab(){engine.send(14,[model.info.drag ? 0:1]);model.refresh()}
+    @objc func one(_ sender:NSMenuItem){
+        let i=sender.tag
+        if i<model.info.people.count {model.switchWalk(i)}
+        if !model.info.people.contains(where:{$0.walking}) {show()}
+    }
+    @objc func groupAction(){
+        let all=model.info.people.allSatisfy{$0.walking}
+        model.all(!all)
+        if all {show()}
+    }
+    func menuNeedsUpdate(_ menu:NSMenu) {
+        menu.removeAllItems()
+        func add(_ t:String,_ s:Selector,_ key:String="")->NSMenuItem{
+            let m=menu.addItem(withTitle:t,action:s,keyEquivalent:key);m.target=self;return m
+        }
+        _=add("산책 설정",#selector(controls),",")
+        _=add("동작 보기",#selector(motions))
+        _=add("숙제 표시",#selector(progress))
+        add("캐릭터 바로 드래그",#selector(grab)).state=model.info.drag ? .on:.off
+        menu.addItem(.separator())
+        for (i,p) in model.info.people.enumerated(){
+            add(p.name+(p.walking ? "  ·  중지":"  ·  시작"),#selector(one(_:))).tag=i
+        }
+        if model.info.people.count>1 {_=add(model.info.people.allSatisfy{$0.walking} ? "모두 중지":"함께 산책",#selector(groupAction))}
+        menu.addItem(.separator())
+        if panel.isVisible {_=add("설정 창 숨기기",#selector(hide))}
+        _=add("아바타 산책 종료",#selector(quit),"q")
+    }
+    func installMenu(){
+        func actions()->NSMenu {
+            let menu=NSMenu()
+            for (title,action,key) in [("산책 설정 열기",#selector(controls),","),("설정 창 숨기기",#selector(hide),"h"),("아바타 산책 종료",#selector(quit),"q")] {
+                if key=="q"{menu.addItem(.separator())}
+                menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=self
+            }
+            return menu
+        }
+        let main=NSMenu()
+        main.addItem(NSMenuItem());main.items[0].submenu=actions()
+        let edit=NSMenu(title:"편집")
+        for (n,s,k) in [("실행 취소","undo:","z"),("잘라내기","cut:","x"),("복사","copy:","c"),("붙여넣기","paste:","v"),("모두 선택","selectAll:","a")] {
+            edit.addItem(withTitle:n,action:Selector(s),keyEquivalent:k)
+        }
+        main.addItem(NSMenuItem());main.items[1].submenu=edit;NSApp.mainMenu=main
+        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        item.button?.image=NSImage(systemSymbolName:"leaf.fill",accessibilityDescription:"아바타 산책")
+        let quick=NSMenu();quick.delegate=self;item.menu=quick
+    }
+    func pace(_ fps:Int){
+        if fps==hz{return}
+        hz=fps;timer?.invalidate()
+        let t=Timer(timeInterval:1/Double(hz),repeats:true){[weak self] _ in self?.tick()}
+        t.tolerance=0.06/Double(hz);timer=t;RunLoop.main.add(t,forMode:.common)
+    }
+    func tick(){
+        guard !busy else{return}
+        busy=true;defer{busy=false}
+        let now=CACurrentMediaTime()
+        model.editing(model.page==2 && panel.isVisible && !panel.isMiniaturized)
+        model.viewer(model.page==1 && panel.isVisible && !panel.isMiniaturized)
+        let live=model.info.people.contains{$0.walking}
+        if live || lastState {desktop.update(engine,now,hz==10,!lastState);lastState=live}
+        data[0]=now
+        guard engine.frame(&data) else{pace(10);return}
+        model.update(data)
+        if badgeRevision != data[52] {
+            badgeRevision=data[52]
+            for o in layers {
+                o.badgeValue=""
+                if let pet=model.info.people.first(where:{$0.lane==o.lane}),pet.badges & 1 != 0 {
+                    var parts=[String]()
+                    if pet.badges & 2 != 0 {parts.append(pet.boss)}
+                    if pet.badges & 4 != 0 {parts.append(pet.park)}
+                    o.badgeValue=parts.joined(separator:"  ·  ")
+                }
+            }
+        }
+        let pt=globalPointer(desktop.ceiling)
+        var prev=CGRect.zero
+        for o in layers {
+            if o.sprite.held && !testing && NSEvent.pressedMouseButtons & 1==0 {o.sprite.releaseMouse()}
+            o.update(data,engine,desktop.ceiling,pt,desktop.work,prev)
+            prev=o.badgeRect
+        }
+        let sleeping=data[23]>0 || data[47]>0
+        // Keep full cadence while any actor needs movement, reaction or drag.
+        // A seated actor still blinks and must remain immediately grabbable.
+        func quiet(_ k:Int)->Bool {
+            data[k]==0 || (data[k+16]>0 && data[k+17]==0 && data[k+18]==0 && data[k+22]==0)
+        }
+        let seated=(data[0]>0 || data[24]>0) && quiet(0) && quiet(24)
+        pace(model.showViewer || data[56]>0 ? 30 : !live ? 4 : sleeping ? 10 : seated ? 20 : hot ? 25:40)
+        #if QA
+        test?.check(now)
+        #endif
+    }
+    func applicationWillTerminate(_ note:Notification){
+        timer?.invalidate()
+        for o in layers{o.hide()}
+        engine?.send(15)
+    }
+}
+let app=NSApplication.shared
+let delegate=WalkApp()
+app.delegate=delegate
+app.setActivationPolicy(.regular)
+app.run()

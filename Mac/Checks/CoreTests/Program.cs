@@ -1,0 +1,2 @@
+using Avatar;
+Checks.Run();

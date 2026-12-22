@@ -83,10 +83,26 @@ internal sealed class RestFrames(Library library)
 internal readonly record struct WalkStep(Pose Pose, Frame? Extra, bool Seated = false, bool Waking = false);
 
 // The walk clock is suspended during absence. The first step after input starts
-// from the exact saved location. One pet settles sooner, the other smiles first.
-internal sealed class WalkCycle(int lane)
+// from the exact saved location. Each pet has independent deadlines.
+internal sealed class WalkCycle(int lane,Random? source=null)
 {
-    private double elapsed, restingFor, wake;
+    private readonly Random rng=source ?? Random.Shared;
+    private double elapsed, restingFor, wake, until, blinkAt;
+    private int phase, last, stretches;
+    private void Next()
+    {
+        // Pick a new posture only on expiry. Bound the wait for a smile and
+        // vary the spacing of blinks independently from the seating interval.
+        if(phase==0) phase=last==2 || stretches>=2 || (stretches>0 && rng.NextDouble()<.46) ? 1:2;
+        else if(phase==1)
+            phase=stretches>=2 || rng.NextDouble()<.45 ? 2:0;
+        else phase=restingFor<=5.9 || rng.NextDouble()<.48 ? 1:0;
+        last=phase==0?last:phase;
+        if(phase==1)stretches++;
+        if(phase==2)stretches=0;
+        until=restingFor+(phase==1?6.6+7.4*rng.NextDouble():phase==2?1.35+1.9*rng.NextDouble():1.1+3.2*rng.NextDouble());
+        blinkAt=restingFor+1.6+3.3*rng.NextDouble();
+    }
     public bool Resting { get; private set; }
     public WalkStep Advance(double delta, bool idle, RestFrames? frames)
     {
@@ -94,6 +110,15 @@ internal sealed class WalkCycle(int lane)
         {
             Resting = idle;
             restingFor = 0;
+            if(idle)
+            {
+                // Short smile or quiet observation before settling down. An
+                // unprepared smile is simply a quiet stance.
+                phase=rng.NextDouble()<.34 ? 2:0;
+                last=2;stretches=0;
+                until=.65+2.57*rng.NextDouble()+lane*rng.NextDouble()*2.45;
+                blinkAt=double.PositiveInfinity;
+            }
             wake = idle ? 0 : .36;
         }
         if (!idle && wake <= 0) elapsed += delta;
@@ -105,18 +130,19 @@ internal sealed class WalkCycle(int lane)
             return new(pose with { Index = 0 }, null, Waking: true);
         }
         restingFor += delta;
-        double t = (restingFor + (lane == 0 ? 0 : 13.2)) % (lane == 0 ? 18.6 : 20.1);
+        if(restingFor>=until)Next();
         var still = pose with { Index = MotionV4.Stand(restingFor * 1000) };
         if (frames == null) return new(still, null);
-        if (t is >= .48 and < 12.5 && frames.Sitting is { } seat)
+        if (phase==1 && frames.Sitting is { } seat)
         {
-            double blink = (t + (lane == 0 ? 1.1 : .5)) % 4.6;
-            if (blink < .30 && frames.Expressions[0].Frame != null &&
+            double blink = restingFor-blinkAt;
+            if(blink>=.30)blinkAt=restingFor+2.4+4.4*rng.NextDouble();
+            if (blink>=0 && blink < .30 && frames.Expressions[0].Frame != null &&
                 frames.Expressions[1].Frame != null && frames.Expressions[2].Frame != null)
                 return new(still, frames.Expressions[(int)(blink * 10)].Frame, true);
             return new(still, seat, true);
         }
-        if (t is >= 13 and < 15.4 && frames.Expressions[3].Frame is { Walkable: true } smile)
+        if (phase==2 && frames.Expressions[3].Frame is { Walkable: true } smile)
             return new(still, smile);
         return new(still, null);
     }

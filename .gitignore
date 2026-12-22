@@ -25,3 +25,11 @@ watched_characters*
 *.webp
 frames/
 data/
+
+# Generated macOS projects, runtime and local QA recordings
+/stage/
+/qa-stage/
+/Mac/**/obj/
+/Mac/**/bin/
+/Mac/**/__pycache__/
+*.mp4

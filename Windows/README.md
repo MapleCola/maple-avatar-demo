@@ -1,8 +1,14 @@
-# 아바타 동작 보기와 산책 · Windows v1.13.2-local
+# 아바타 동작 보기와 산책 · Windows v1.14.0-local
 
 Windows x64에서 **.NET 8 데스크톱 런타임 x64**를 설치한 뒤 **MapleAvatar.exe**를 실행하세요. 샘플 로봇으로 시작하거나 본인 캐릭터를 최대 두 명까지 골라 산책할 수 있습니다.
 
 이 로컬 시험판에서 **걷기**와 **점프·등반**을 모두 **자동**으로 두면, PC를 쓰는 중에도 캐릭터가 스스로 멈춰 주위를 살피고 걸터앉습니다. 혼자 몸을 움직이다 쉬거나 앞창 근처에서 가볍게 두드리는 시늉을 하기도 합니다. 주변 창을 클릭하거나 움직이지 않습니다.
+
+## 달라진 산책
+
+걷기와 점프·등반이 자동일 때 가장 다양한 선택이 나타납니다. 처음 나온 두 캐릭터는 각자 출발하고 짧게 걷거나 한참 둘러봅니다. 오래 움직이면 더 오래 쉬기 쉽고, 쉬고 나면 다른 창에 관심을 보일 수 있습니다. 같은 곳에 계속 올라가면 바닥에서 조금 더 머무를 수도 있습니다. 한 동작을 두 번 할 수도 있고 같은 순간에 나란히 쉴 수도 있습니다.
+
+창 옆을 톡톡 두드리거나 쉬다 일어나 팔을 흔드는 모습은 쓸 수 있는 그림에 따라 달라집니다. 개인 캐릭터의 팔동작이 부족하면 동작 보기에서 해당 캐릭터의 그림을 먼저 준비하세요. 무입력 60초가 지나면 제자리에서 쉬고, 다시 입력하면 산책을 잇습니다. 호기심, 피로와 행동 기록은 로컬 실행 중에만 유지합니다.
 
 걷는 캐릭터를 바로 잡아 옮길 수 있습니다. 새로 설치해도 따로 켤 필요가 없습니다. 창을 탐색할 때 숨겨진 창이 많거나 다른 화면에 팝업이 있어도 이동할 수 있는 경로를 확인합니다. 이전에 저장한 캐릭터별 산책 설정은 그대로 사용합니다.
 
@@ -213,7 +219,7 @@ Windows와 .NET 8 또는 9 SDK를 준비하고 소스의 Windows 폴더에서 Po
 ```powershell
 dotnet build .\Tests\WindowsTests.csproj -c Release
 dotnet .\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.13.2-local
+dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.14.0-local
 ```
 
 Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 참조 팩, 앱 호스트 팩을 사용하세요. 이 시험판은 맥에서 SDK 8.0.428과 Windows용 8.0.34 팩을 사용해 빌드했습니다. 소스 ZIP을 서로 다른 두 폴더에 풀고 각각 압축을 푼 루트에서 아래를 실행합니다. 필요한 팩이 이미 설치되어 있을 때의 로컬 빌드입니다. 실행본 ZIP에는 실행 파일의 SHA-256이 들어 있습니다.
@@ -222,7 +228,7 @@ Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 
 $flags = @('-c','Release','-p:UseSharedCompilation=false','-p:RestoreSources=.','-p:NuGetAudit=false','-p:DebugType=None','-p:DebugSymbols=false','-p:IncludeSourceRevisionInInformationalVersion=false',"-p:PathMap=$((Get-Location).Path)=/_/src")
 dotnet build Windows/Tests/WindowsTests.csproj @flags -warnaserror
 dotnet .\Windows\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.13.2-local -warnaserror -o .\release
+dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.14.0-local -warnaserror -o .\release
 Get-FileHash .\release\MapleAvatar.exe, .\Windows\FrameRoute.cs, .\Windows\WalkPolicy.cs, .\Windows\RoutePicker.cs
 ```
 
@@ -250,6 +256,6 @@ Get-FileHash .\release\MapleAvatar.exe, .\Windows\FrameRoute.cs, .\Windows\WalkP
 | `--panel-check` | 실제 편집 창에서 속도를 바꿔 저장한 후 역순 복원 확인. 테스트용 임시 프로필 사용 |
 | `--popup-check` | 시작 메뉴를 열고 닫아 가림과 복원을 확인한 뒤 검사 종료 |
 
-기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.13.2-local에서는 화면을 표시하는 검사를 실행하지 않았습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
+기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.14.0-local에서는 화면을 표시하는 검사를 실행하지 않았습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. Roadmap과 Memory의 이전 버전 수치는 해당 버전의 기록입니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
 
 Data based on NEXON Open API

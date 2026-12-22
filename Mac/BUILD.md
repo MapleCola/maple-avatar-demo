@@ -1,0 +1,35 @@
+# macOS 소스 빌드
+
+저장소 최상위 폴더에서 시작합니다. 1.14.0은 1.13.2의 산책 코드를 바탕으로 합니다. Windows 폴더는 공용 엔진을 담고 있습니다. Mac/shared.py가 행동·만남·그림·캐시·설정·일정 등의 C# 31개 파일을 읽습니다. Desktop, ClimbGuide, Frames에서 WPF 전용 부분을 분리합니다. Mac/Core가 AppKit에 맞춘 화면, 포인터, 시간, 이미지, 샘플·연결 처리를 담당합니다. Native는 SwiftUI 설정 화면과 AppKit 오버레이, 메뉴 및 키체인 연결을 담당합니다.
+
+Apple Silicon Mac과 Swift 5 호환 컴파일러, macOS 15 이상 SDK, Python 3, arm64 .NET SDK 8.0.428 및 함께 제공되는 런타임 8.0.34로 빌드합니다. SDK 설치 위치가 PATH에 없으면 해당 디렉터리를 DOTNET_ROOT로 지정하세요. 빌드 스크립트는 외부 패키지를 내려받지 않습니다.
+
+~~~bash
+cd Mac
+./test.sh
+./build.sh
+"../stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --sample-check --pair --walk
+~~~
+
+기본 빌드에는 화면 녹화 기능이 없습니다. --sample 은 메모리 안에서만 설정을 유지하고 외부 연결을 비활성화합니다. --pair 는 샘플 두 명, --walk 는 설정 창 숨김, --sample-check 는 12초 후 표시 여부와 측정값을 출력하고 종료합니다. 진단용 인수 없이 실행하면 설정을 저장합니다.
+
+시험용 빌드는 별도 폴더에 만들 수 있습니다. 녹화는 macOS 15 이상에서만 사용하며 본인 프로세스의 창만 포함합니다. 화면에 시험용 풍경 창이 나타납니다. 소리와 커서는 기록하지 않습니다. QA에서는 입력이 끊겨도 산책이 계속되도록 무입력 시간을 0으로 주며, --profile은 중간에 61초 무입력에 해당하는 상태와 산책 중지도 시험합니다. --inspect 는 설정 화면과 인원 전환을 자동 시험하고 --drag 는 오버레이에 합성 NSEvent를 전달합니다. 파일 이름은 겹치지 않도록 새 경로를 사용하세요.
+
+~~~bash
+BUILD="$PWD/../qa-stage" FLAGS=-DQA ./build.sh
+"../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 55 --record "$PWD/walk-test"
+"../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 43 --profile "$PWD/metrics"
+~~~
+
+Checks/CoreTests는 기존 Windows 이동·만남 검사를 공용 행동 코드와 Mac 호환 계층에서 다시 실행합니다. 전체 WPF 검사나 실제 온라인 연동 결과와 구분합니다. .NET 런타임 고지와 라이선스는 앱 내부 Contents/Resources/Runtime에 있습니다.
+
+## 행동 비교
+
+맥 앱의 실제 PetCore와 내장 런타임을 읽는 비교 검사입니다. Apple Silicon용 Python 3로 실행하세요. 신뢰하는 로컬 빌드에서만 실행하세요. 앱 두 개를 비교하려면 각 경로로 독립된 프로세스를 한 번씩 시작하세요. 앱은 샘플 모드로 초기화하고 설정을 디스크에 저장하지 않습니다. 각 실행의 무작위 선택은 달라집니다.
+
+~~~bash
+python3 -B Checks/Compare.py "../stage/아바타 산책.app" > run.jsonl
+python3 -B Checks/Compare.py "../stage/아바타 산책.app" --mirror > placement.jsonl
+~~~
+
+비교기는 초당 40회 시간을 갱신합니다. video는 설정 창에서 호수 창으로 5초 후 변경, open은 고정 창 하나, pair는 높이가 다른 두 창, empty는 창 없음, changing은 20초마다 다른 배치입니다. --mirror는 앞뒤 순서를 바꾸는 조건을 포함합니다. --two를 QA 녹화 명령의 --record 다음에 넣으면 높이가 다른 실제 창 두 개를 띄웁니다. QA의 event는 시간, 캐릭터 번호, 이동 상태·행동·앉기 표시·인사·몸짓 그림·줄 종류·발판 번호 순서입니다.
