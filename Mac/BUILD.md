@@ -1,6 +1,6 @@
 # macOS 소스 빌드
 
-저장소 최상위 폴더에서 시작합니다. 1.17.0은 1.16.0의 산책 코드를 바탕으로 합니다. Windows 폴더는 공용 엔진을 담고 있습니다. Mac/shared.py가 행동·만남·그림·캐시·설정·일정 등의 C# 34개 파일을 읽습니다. Desktop, ClimbGuide, Frames에서 WPF 전용 부분을 분리합니다. Mac/Core가 AppKit에 맞춘 화면, 포인터, 시간, 이미지, 샘플·연결 처리를 담당합니다. Native는 SwiftUI 설정 화면과 AppKit 오버레이, 메뉴 및 키체인 연결을 담당합니다.
+저장소 최상위 폴더에서 시작합니다. 1.18.0은 1.17.0의 산책 코드를 바탕으로 합니다. Windows 폴더는 공용 엔진을 담고 있습니다. Mac/shared.py가 행동·만남·그림·캐시·설정·일정 등의 C# 34개 파일을 읽습니다. Desktop, ClimbGuide, Frames에서 WPF 전용 부분을 분리합니다. Mac/Core가 AppKit에 맞춘 화면, 포인터, 시간, 이미지, 샘플·연결 처리를 담당합니다. Native는 SwiftUI 설정 화면과 AppKit 오버레이, 메뉴 및 키체인 연결을 담당합니다.
 
 Apple Silicon Mac과 Swift 5 호환 컴파일러, macOS 15 이상 SDK, Python 3, arm64 .NET SDK 8.0.428 및 함께 제공되는 런타임 8.0.34로 빌드합니다. SDK 설치 위치가 PATH에 없으면 해당 디렉터리를 DOTNET_ROOT로 지정하세요. 빌드 스크립트는 외부 패키지를 내려받지 않습니다.
 
@@ -18,12 +18,15 @@ cd Mac
 
 시험용 빌드는 별도 폴더에 만들 수 있습니다. 녹화는 macOS 15 이상에서만 사용하며 본인 프로세스의 창만 포함합니다. 화면에 시험용 풍경 창이 나타납니다. 소리와 커서는 기록하지 않습니다. QA에서는 입력이 끊겨도 산책이 계속되도록 무입력 시간을 0으로 주며, --profile은 중간에 61초 무입력에 해당하는 상태와 산책 중지도 시험합니다. --inspect 는 설정 화면과 인원 전환을 자동 시험하고 --drag 는 오버레이에 합성 NSEvent를 전달합니다. --life 는 샘플의 설정만 바꾸며 장면별 값을 화면에 표시합니다. 처음 30초에는 민트의 걷기를 끄고, 30초부터 두 명 모두 걷기를 높입니다. 64초부터 보라도 생활 행동을 켜고 두 명 모두 점프·등반을 높입니다. 파일 이름은 겹치지 않도록 새 경로를 사용하세요.
 
+QA에서 `--qa 11 --landing`은 오프라인 샘플 한 명과 시험 창에만 모의 입력을 전달합니다. `landing release`, `landing follow`, `landing recover`, `landing window`가 모두 `true`인지 확인하세요. 순서대로 창 위에 놓기, 창 따라가기, 창을 숨긴 후 바닥으로 복귀하기, 창을 발밑으로 옮겨 올려놓기입니다.
+
 QA에서 --story --two는 생활 행동을 높음으로, 걷기와 점프는 자동으로 설정합니다. 상단에는 두 캐릭터의 실제 출력 그림, 호기심과 피로를 확대 표시합니다. 21초와 53초에 시험용 창을 열고 82초와 102초에 치웁니다. 산책 경로와 동작은 앱이 자율적으로 정합니다.
 
 --story --two --tempo는 생활 행동 보통, 걷기·점프 자동으로 시작합니다. 산책 설정을 4초 동안 연 다음 평소의 걷기 그림 속도를 두 캐릭터별로 표시합니다. 표시 숫자는 기기 화면의 주사율이 아니라 캐릭터가 사용하는 걷기 프레임 속도입니다. 기준 8 FPS로 시작해서 22초에 6 FPS, 41초에 10 FPS, 60초에 8 FPS로 바꿉니다. 63초와 75초에 창을 띄우고 93초와 102초에 치웁니다. --tempo-ui는 인원과 설정을 바꿔 봅니다. 두 시험 모두 샘플 모드에서만 실행합니다.
 
 ~~~bash
 BUILD="$PWD/../qa-stage" FLAGS=-DQA ./build.sh
+"../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 11 --landing "$PWD/landing"
 "../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 7 --tempo-ui "$PWD/controls"
 "../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 110 --record --story --two --tempo "$PWD/evening"
 "../qa-stage/아바타 산책.app/Contents/MacOS/MapleAvatar" --qa 114 --record --story --two "$PWD/story-test"

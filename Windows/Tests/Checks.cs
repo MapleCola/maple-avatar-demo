@@ -544,7 +544,7 @@ internal static partial class Checks
         Check(min < start - 50 && walk.Left > min + 20 && walk.Current.Right, "desktop walk moved left, turned and moved right");
         Check(seen.Count == 7, "all seven live poses");
         walk.Close();
-        gallery.Close();
+        gallery.ExitApp();
         Check(Application.Current.Windows.Count == 0, "windows closed cleanly");
     }
 

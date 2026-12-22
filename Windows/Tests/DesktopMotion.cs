@@ -167,16 +167,23 @@ internal static partial class Checks
         var scene=new Scene(source);
         using var group=new PetGroup(windows:(frames,lane)=>new WalkWindow(frames,lane,scene));
         WalkTray? tray=null;
-        var viewer=new Gallery(group,(g,commands)=>tray=new WalkTray(g,commands))
+        TrayCommands? menu=null;
+        var viewer=new Gallery(group,(g,commands)=>{ menu=commands; return tray=new WalkTray(g,commands); })
         {
             Title="샘플 동작 보기 검사", ShowActivated=false
         };
         try
         {
             viewer.Show();
+            Check(!viewer.IsActive, "initial sample viewer does not take focus");
+            viewer.Close();
+            Check(!viewer.IsVisible && tray?.Registered==true && !viewer.Walking,
+                "close before a walk leaves a restore icon");
+            menu!.Show();
+            Check(viewer.IsVisible && tray?.Registered==false,"tray opens the same idle viewer");
             viewer.Configure(PetSpec.Samples(true),false);
             await Until(()=>viewer.Library.Loaded==113 && group.Pets.All(p=>p.Walking));
-            Check(tray?.Registered==true && !viewer.IsActive, "sample viewer creates one real notification icon without activating");
+            Check(tray?.Registered==true, "sample viewer creates a real notification icon");
             viewer.Player.Playing=false;
             int seen=0;
             foreach(var motion in Motion.All)
@@ -196,16 +203,20 @@ internal static partial class Checks
             viewer.Refresh();
             Check(seen==113 && viewer.Player.Current==0 && !viewer.Stage.Empty,
                 "visible gallery steps across all 113 slots and wraps to the first action at accelerated timing");
-            viewer.HideViewer();
-            Check(!viewer.IsVisible && viewer.ReleasedViewer && group.Pets.All(p=>p.Walking) && tray?.Registered==true,
-                "explicit viewer hide keeps walkers and tray alive while releasing images");
             viewer.Close();
+            Check(!viewer.IsVisible && viewer.ReleasedViewer && group.Pets.All(p=>p.Walking) && tray?.Registered==true,
+                "viewer close keeps walkers and tray alive while releasing images");
+            var original=tray;
+            menu!.Show();
+            Check(viewer.IsVisible && ReferenceEquals(original,tray),"restore keeps the same tray");
+            viewer.Close();
+            menu.Exit();
             Check(tray?.Registered==false && !scene.Clock.Running && Application.Current.Windows.Count==0,
-                "main close dismisses tray, walkers and hidden viewer");
+                "explicit exit dismisses tray, walkers and hidden viewer");
         }
         finally
         {
-            if(viewer.IsVisible) { viewer.SetAll(false); viewer.Close(); }
+            viewer.ExitApp();
         }
     }
 

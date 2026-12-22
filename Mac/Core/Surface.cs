@@ -12,6 +12,8 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
     readonly List<DesktopArea> screens=new(), windows=new();
     nint gallery;
     uint idle;
+    bool mouseDown;
+    public bool IsMoving(nint handle)=>mouseDown;
     ScreenBlock block;
     public void RegisterGallery(nint id)=>gallery=id;
     public bool IsGallery(nint id)=>id!=0 && id==gallery;
@@ -22,6 +24,8 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         int n=(int)d[2], m=(int)d[3];
         if (n<1 || m<0 || d.Length<8+8*n+6*m) return;
         block=d[6]>0 ? new(true,new Rect(d[4],d[5],d[6],d[7])):default;
+        int end=8+8*n+6*m;
+        mouseDown=d.Length>end && d[end]!=0;
         int k=8;
         screens.Clear(); windows.Clear();
         for (int i=0;i<n;i++,k+=8)

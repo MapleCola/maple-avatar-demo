@@ -24,7 +24,7 @@ internal static class Program
             window.ConnectButton.IsEnabled = false;
             // An unattended sample-only UI check must not leave its overlays running.
             var timeout = new DispatcherTimer { Interval = TimeSpan.FromMinutes(4) };
-            timeout.Tick += (_, _) => { timeout.Stop(); window.Close(); };
+            timeout.Tick += (_, _) => { timeout.Stop(); window.ExitApp(); };
             timeout.Start();
         }
         app.MainWindow = window;

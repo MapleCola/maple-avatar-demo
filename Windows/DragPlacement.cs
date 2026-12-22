@@ -50,16 +50,21 @@ internal sealed class Grip(Point pointer, double center, double baseline, double
 
 internal static class DropPlacement
 {
+    // Coordinates are foot contacts, not mouse positions. A slight overlap with
+    // the title strip is easy to miss when the pointer is over the pet's head.
+    public const double TitleDepth=32, SnapGap=12;
+
     public static DropSite Choose(Scene scene, DesktopArea floor, Point foot, Rect bounds, int lane,
         bool allowSnap=true, nint exclude=0, bool solo=false, int size=100, Walker? actor=null)
     {
         floor=floor.Floor;
         var path=WalkTrack.Place(floor,bounds,lane,out _,solo,size);
         var ground=Ground.Of(Corridor.For(floor,path,false));
-        double tolerance=allowSnap ? 12*floor.Dpi : 0;
-        double distance=Math.Abs(foot.Y-ground.Y);
-        DropSite best=new(floor,ground,distance<=tolerance);
-        foreach (var edge in VisibleEdges.All(scene,floor,bounds,lane,solo,size))
+        double tolerance=allowSnap ? SnapGap*floor.Dpi : 0;
+        double overlap=allowSnap ? TitleDepth*floor.Dpi : 0;
+        double distance=double.PositiveInfinity;
+        DropSite best=new(floor,ground,Math.Abs(foot.Y-ground.Y)<=tolerance);
+        foreach (var edge in VisibleEdges.All(scene,floor,bounds,lane,solo,size,manual:allowSnap))
         {
             var area = edge.Area;
             var target = edge.Part;
@@ -68,9 +73,9 @@ internal static class DropPlacement
                 scene.Block.Covers(new Rect(foot.X-edge.Radius,target.Y-edge.Body,
                     2*edge.Radius,edge.Body+1))) continue;
             double dy=target.Y-foot.Y;
-            if(dy < -tolerance || Math.Abs(dy)>=distance) continue;
+            if (dy < -overlap || Math.Abs(dy)>=distance) continue;
             distance=Math.Abs(dy);
-            best=new(area,target,distance<=tolerance);
+            best=new(area,target,dy<=tolerance);
         }
         return best;
     }

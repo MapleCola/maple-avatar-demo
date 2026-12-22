@@ -154,8 +154,12 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     {
         base.OnMouseMove(e);
         if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
-        if (e.LeftButton!=MouseButtonState.Pressed || !gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock))
+        if (e.LeftButton!=MouseButtonState.Pressed)
+        {
+            if (actor.Space.IsHeld(actor)) driver.Move(Physical(e));
             CancelPress();
+        }
+        else if (!gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock)) CancelPress();
         e.Handled=true;
     }
 
@@ -187,9 +191,15 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private void UpdatePress(double now)
     {
         if (actor==null || !gesture.Pressed) return;
-        if (!IsMouseCaptured || !gesture.Valid(actor,now) || Mouse.LeftButton!=MouseButtonState.Pressed ||
-            !gesture.Track(actor,driver,PointToScreen(Mouse.GetPosition(this)),now))
+        if (!IsMouseCaptured || !gesture.Valid(actor,now)) { CancelPress(); return; }
+        var pointer=PointToScreen(Mouse.GetPosition(this));
+        if (Mouse.LeftButton!=MouseButtonState.Pressed)
+        {
+            // The render clock may see the release before WPF delivers MouseUp.
+            if (actor.Space.IsHeld(actor)) driver.Move(pointer);
             CancelPress();
+        }
+        else if (!gesture.Track(actor,driver,pointer,now)) CancelPress();
     }
 
     public void Bind(RestFrames stack, Action<bool> callback)

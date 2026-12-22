@@ -196,7 +196,7 @@ final class Painted:NSView {
         let center=bounds.midX
         let mint=NSColor(srgbRed:0.56,green:1,blue:0.89,alpha:1)
         let lilac=NSColor(srgbRed:0.89,green:0.82,blue:1,alpha:1)
-        label("아바타 산책    /    macOS  1.17.0    /    "+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
+        label("아바타 산책    /    macOS  1.18.0    /    "+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
         label(legend[0],center,57,34,.white,.bold)
         if !subviews.isEmpty {return}
         for i in 0..<2 {

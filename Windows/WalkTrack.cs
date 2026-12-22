@@ -37,7 +37,7 @@ internal readonly record struct WalkTrack(double Left, double Top, double Distan
 
     // Work and Frame are in physical monitor coordinates. Fit in local DIPs,
     // then return physical values; never scale the global monitor origin.
-    public static WalkTrack Place(DesktopArea desktop, Rect bounds, int lane, out bool ledge, bool solo = false, int size = 100)
+    public static WalkTrack Place(DesktopArea desktop, Rect bounds, int lane, out bool ledge, bool solo = false, int size = 100, bool manual = false)
     {
         Rect work = desktop.Work, frame = desktop.Frame;
         double dpi = desktop.Dpi;
@@ -48,6 +48,18 @@ internal readonly record struct WalkTrack(double Left, double Top, double Distan
         ledge = desktop.Target != 0 && frame.Height > 0 &&
             right - left >= dpi * Math.Max(280, 2 * radius * natural + 112) &&
             frame.Top - work.Top >= dpi * (above * natural + 10) && frame.Top < work.Bottom;
+        // Placement need not reserve a long approach. Keep the same body, size and
+        // foot anchor as the drag. Only accept room for the body and a short stride.
+        if (!ledge && manual && desktop.Target!=0 && frame.Height>0 && frame.Top<work.Bottom)
+        {
+            var body=Place(desktop.Floor,bounds,lane,out _,solo,size);
+            if (right-left >= body.Width + 6*dpi + 32*body.TravelScale &&
+                frame.Top-work.Top >= body.AnchorY+6*dpi)
+            {
+                ledge=true;
+                return body with { Left=left, Top=frame.Top-body.AnchorY, Distance=right-left-body.Width };
+            }
+        }
         if (!ledge) { left = work.Left; right = work.Right; }
         double floor = ledge ? frame.Top : work.Bottom;
         var span = new Rect(0, 0, (right - left) / dpi, work.Height / dpi);

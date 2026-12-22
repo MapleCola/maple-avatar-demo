@@ -32,6 +32,7 @@ public partial class Gallery : Window
     private string? failure => Active.Failure;
     private double last;
     private bool configuring, hideOnWalk, hiddenForWalk, closed, suspended;
+    private bool parked, exiting;
     internal bool Walking => group.Pets.Any(p => p.Walking);
     private bool Requested => group.Pets.Any(p => p.WantsWalk);
     private readonly Button[] labels = new Button[2], actions = new Button[2];
@@ -97,7 +98,13 @@ public partial class Gallery : Window
             if (WindowState == WindowState.Minimized) SuspendViewer();
             else if (IsVisible && suspended && !hiddenForWalk && !hideOnWalk) ResumeViewer();
         };
-        // Closing the taskbar window ends this instance. Background walking is explicit.
+        Closing += (_, e) =>
+        {
+            if (exiting || !IsVisible || Dispatcher.HasShutdownStarted) return;
+            // The tray must be available before the last visible window goes away.
+            e.Cancel = true;
+            HideViewer();
+        };
         Closed += (_, _) =>
         {
             closed = true;
@@ -125,9 +132,41 @@ public partial class Gallery : Window
         && thumbs.All(button => button.Content == null);
 
     private void HideViewerClick(object sender, RoutedEventArgs e) => HideViewer();
+    internal void ExitApp()
+    {
+        if (closed || exiting) return;
+        exiting = true;
+        Close();
+    }
+
+    private bool EnsureTray()
+    {
+        if (tray != null) return true;
+        try
+        {
+            tray = createTray(group, new TrayCommands(ShowViewer, () => SetAll(false), ExitApp));
+            return true;
+        }
+        catch (Exception e) when (e is InvalidOperationException
+            or System.Runtime.InteropServices.ExternalException or System.IO.IOException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     internal void HideViewer()
     {
-        if (closed || !Walking) return;
+        if (closed || exiting) return;
+        if (!EnsureTray())
+        {
+            if (suspended) ResumeViewer();
+            if (MessageBox.Show(this, "트레이 아이콘을 만들 수 없습니다. 앱을 종료할까요?",
+                "아바타 산책", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+                Dispatcher.InvokeAsync(ExitApp);
+            return;
+        }
+        // Inactive pets can still send late loading updates. Keep their restore handle.
+        parked = !Walking && !Requested;
         hiddenForWalk = true;
         SuspendViewer();
         if (IsVisible) Hide();
@@ -247,14 +286,15 @@ public partial class Gallery : Window
         if (closed || configuring) return;
         if (Walking)
         {
-            tray ??= createTray(group, new TrayCommands(ShowViewer, () => SetAll(false), Close));
+            parked = false;
+            if (!hideOnWalk) EnsureTray();
             if (hideOnWalk)
             {
                 hideOnWalk = false;
                 HideViewer();
             }
         }
-        else if (!Requested)
+        else if (!Requested && !parked)
         {
             if (tray != null)
             {
@@ -285,6 +325,13 @@ public partial class Gallery : Window
     {
         if (closed) return;
         hiddenForWalk = false;
+        hideOnWalk = false;
+        if (parked)
+        {
+            parked = false;
+            tray?.Dispose();
+            tray = null;
+        }
         present(this);
         ResumeViewer();
     }

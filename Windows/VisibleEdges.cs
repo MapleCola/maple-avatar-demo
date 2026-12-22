@@ -21,9 +21,9 @@ internal static class VisibleEdges
             : nearer;
 
     private static IEnumerable<OpenEdge> Parts(Scene scene, DesktopArea area, Rect bounds, int lane,
-        bool solo, int size, List<Rect> nearer)
+        bool solo, int size, List<Rect> nearer, bool manual)
     {
-        var path = WalkTrack.Place(area,bounds,lane,out bool valid,solo,size);
+        var path = WalkTrack.Place(area,bounds,lane,out bool valid,solo,size,manual);
         if (!valid) yield break;
         var corridor = Corridor.For(area,path,true);
         foreach (var part in WalkPolicy.Open(Ground.Of(corridor),corridor.Radius,
@@ -32,20 +32,20 @@ internal static class VisibleEdges
     }
 
     public static IEnumerable<OpenEdge> All(Scene scene, DesktopArea floor, Rect bounds,
-        int lane, bool solo, int size)
+        int lane, bool solo, int size, bool manual=false)
     {
         var nearer = new List<Rect>();
         foreach (var area in scene.Supports(floor))
         {
             if (area.Target == 0 || area.Work != floor.Work || area.Dpi != floor.Dpi) continue;
-            foreach (var edge in Parts(scene,area,bounds,lane,solo,size,nearer)) yield return edge;
+            foreach (var edge in Parts(scene,area,bounds,lane,solo,size,nearer,manual)) yield return edge;
             nearer.Add(area.Frame);
         }
     }
 
     // Never substitute another exposed fragment of the same HWND for this contact.
     public static Ground? At(Scene scene, DesktopArea target, double x, Rect bounds, int lane,
-        bool solo, int size)
+        bool solo, int size, bool manual=false)
     {
         var nearer = new List<Rect>();
         foreach (var area in scene.Through(target))
@@ -53,7 +53,7 @@ internal static class VisibleEdges
             if (area.Target == target.Target)
             {
                 if (area != target) return null;
-                foreach (var edge in Parts(scene,area,bounds,lane,solo,size,nearer))
+                foreach (var edge in Parts(scene,area,bounds,lane,solo,size,nearer,manual))
                     if (edge.Part.Supports(x)) return edge.Part;
                 return null;
             }
