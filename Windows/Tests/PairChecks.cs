@@ -27,6 +27,7 @@ internal static partial class Checks
     private sealed class Feed : IPetFeed
     {
         public int DelayMs => 0;
+        public bool PrepareSeat {get;init;}
         public List<string> Calls { get; } = [];
         public bool Disposed { get; private set; }
         public CancellationToken Token { get; private set; }
@@ -140,7 +141,7 @@ internal static partial class Checks
         var other = group.Pets[1];
         group.SetViewer(true);
         await Until(() => !first.Loading);
-        Check(first.Library.Loaded == 113 && other.Library.Loaded == 7, "viewer fills only the focused sample");
+        Check(first.Library.Loaded == 113 && other.Library.Loaded == 14 && other.Library.WalkSlots.All(s=>s.Frame!=null), "viewer fills only the focused sample");
         first.Player.Select(31);
         first.Player.Freeze(3);
         group.Focus(other);
@@ -363,7 +364,9 @@ internal static partial class Checks
     private static async Task CheckAccountFailure()
     {
         int failedCalls = 0, basic = 0, images = 0;
-        var slots = new Library().WalkSlots.ToDictionary(s => s.Code);
+        var lib=new Library();
+        var slots = lib.WalkSlots.Append(lib.Groups[7][0]).ToDictionary(s => s.Code);
+        var seen=new List<string>();
         var failing = new Nexon(new Stub(_ => { failedCalls++; return new(HttpStatusCode.Unauthorized); }));
         var success = new Nexon(new Stub(request =>
         {
@@ -376,6 +379,7 @@ internal static partial class Checks
             if (request.Headers.Contains("x-nxopen-api-key")) throw new Exception("unexpected header");
             string action = uri.Query.Split('&')[0].Split('=')[1];
             images++;
+            seen.Add(action);
             return new(HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(Encode(Sample.Make(slots[action]).Image)) };
         }));
         using var group = new PetGroup(s => new CharacterFeed(s.Character!, s.Name == "A" ? failing : success),
@@ -383,6 +387,6 @@ internal static partial class Checks
         group.Configure([Demo("A"), Demo("B")], false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
         Check(failedCalls == 1 && group.Current.Failure != null && !group.Current.Walking, "invalid credentials do not trigger repeated basic requests");
-        Check(group.Pets[1].Walking && basic == 1 && images == 7, "sibling runs through mocked basic and seven keyless PNG requests");
+        Check(group.Pets[1].Walking && basic == 1 && images == 8 && seen.SequenceEqual(slots.Keys) && group.Pets[1].Rest.Seat.Frame?.Walkable==true, "mock character feed streams seven initial keyless frames then just one shared seat");
     }
 }

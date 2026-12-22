@@ -309,7 +309,7 @@ internal static partial class Checks
         var other = new ScheduleStub();
         var next = new ScheduleStub { Reply = () => Task.FromResult(ProgressSample(3)) };
         using var group = new PetGroup(_ => new Feed(), (f,i) => new Surface(f,i),
-            scheduleFactory:s => s.Name == "A" ? slow : s.Name == "B" ? other : next, time:clock);
+            scheduleFactory:s => s.Name == "A" ? slow : s.Name == "B" ? other : next, time:clock, encounters:new GreetingRoll(0));
         group.Configure([Demo("A"), Demo("B")], false, true);
         var a = group.Pets[0];
         var b = group.Pets[1];
@@ -422,7 +422,7 @@ internal static partial class Checks
 
     private static async Task CheckMovingRoutes()
     {
-        using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i));
+        using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i), encounters:new GreetingRoll(0));
         group.Configure(PetSpec.Samples(true), false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
         var stage = new Patrol(group,true);

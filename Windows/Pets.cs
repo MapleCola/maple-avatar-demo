@@ -26,6 +26,8 @@ internal interface IPetFeed : IDisposable
 {
     Task<Frame> Read(Slot slot, CancellationToken token);
     int DelayMs { get; }
+    // Feeds can provide just the original seven walking poses.
+    bool PrepareSeat => false;
 }
 
 internal sealed class SampleFeed(bool violet) : IPetFeed
@@ -40,6 +42,7 @@ internal sealed class CharacterFeed(Selection selection, Nexon api) : IPetFeed
 {
     private bool connected;
     public int DelayMs => 225;
+    public bool PrepareSeat=>true;
 
     public async Task<Frame> Read(Slot slot, CancellationToken token)
     {
@@ -176,12 +179,13 @@ internal sealed class PetSession : IDisposable
     {
         if (disposed) return;
         if (WantsWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
-        if (!viewing && (!WantsWalk || Walking && !NeedAir && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
+        if (!viewing && (!WantsWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
         {
-            if (finishInFlight) return;
+            if (finishInFlight || readingSeat && Walking) return;
             // Do not allow even a late result from a non-cooperative request into the next run.
             var old = load;
             load = null;
+            readingSeat=false;
             old?.Cancel();
             return;
         }
@@ -190,16 +194,41 @@ internal sealed class PetSession : IDisposable
         _ = Pump(load);
     }
 
+    // Offline sample only. Reuse the existing sample feed and compact viewer
+    // slots. For characters, prioritize only A07.0 once, after the seven base frames.
+    private static readonly int[] LocalMotions=[7,6,13,24];
+    private bool seatTried,readingSeat;
+    private bool NeedSeat=>(Walking || viewing) && feed.PrepareSeat && !seatTried && Rest.Seat.Pending;
+    private Slot? LocalPose()
+    {
+        if(!Walking || feed is not SampleFeed)return null;
+        foreach(int id in LocalMotions)
+            foreach(var slot in Library.Groups[id])
+                if(slot.Pending)return slot;
+        return null;
+    }
+
     private Slot? Next()
     {
         if (WantsWalk && !Walking)
             return Library.WalkSlots.FirstOrDefault(s => s.Pending);
         if (Walking && NeedAir) return Air;
         if (Walking && Actor.Faces.Next is { } held) return held;
+        if (NeedSeat) return Rest.Seat;
         if (Walking && Greetings.Next is { } gesture) return gesture;
         if (Walking && Rest.Next() is { } extra) return extra;
         if (Walking && Actor.Rails.Next is { } climb) return climb;
-        return viewing ? Library.Next(Player.Current, false) : null;
+        if(LocalPose() is {} sample)return sample;
+        if(!viewing)return null;
+        // Keep the visible move responsive. These short sequences are already
+        // in the viewer queue, never request them just for a walker.
+        if(feed.PrepareSeat)
+        {
+            foreach(var slot in Library.Groups[Player.Current]) if(slot.Pending)return slot;
+            foreach(var slot in Library.Groups[13]) if(slot.Pending)return slot;
+            foreach(var slot in Library.Groups[24]) if(slot.Pending)return slot;
+        }
+        return Library.Next(Player.Current, false);
     }
 
     private async Task Pump(CancellationTokenSource owner)
@@ -211,18 +240,21 @@ internal sealed class PetSession : IDisposable
             await Task.Yield();
             while (!ct.IsCancellationRequested && Next() is { } slot)
             {
+                bool earlySeat=NeedSeat && slot==Rest.Seat;
+                if (earlySeat) seatTried=true;
+                readingSeat=earlySeat;
                 bool greeting = Greetings.Next == slot;
                 bool climbing = Walking && Actor.Rails.Next==slot;
                 bool flight = slot == Air && NeedAir;
                 bool grip = slot == Actor.Faces.Selected;
                 int version = Actor.Faces.Version;
-                bool optional = climbing || grip || flight || greeting || Rest.Active && Rest.Next() == slot;
+                bool optional = earlySeat || climbing || grip || flight || greeting || Rest.Active && Rest.Next() == slot;
                 try
                 {
                     var frame = await feed.Read(slot, ct);
                     ct.ThrowIfCancellationRequested();
                     if (grip) Actor.Faces.Complete(slot, version, frame);
-                    else if (flight || climbing) Library.Store(slot, frame);
+                    else if (earlySeat || flight || climbing) Library.Store(slot, frame);
                     else if (greeting) Greetings.Store(slot, frame);
                     else if (optional) Rest.Store(slot, frame);
                     else Library.Store(slot, frame);
@@ -244,6 +276,7 @@ internal sealed class PetSession : IDisposable
                         if (slot==Air) airBlocked=true;
                         if (error.Kind==Problem.Invalid) Library.Fail(slot,error.Message);
                     }
+                    else if(earlySeat) Library.Fail(slot,error.Message);
                     else if (greeting) Greetings.Fail(slot, error);
                     else Rest.Fail(slot, error);
                     if (error.Kind == Problem.Limit && viewing) throw;
@@ -255,6 +288,7 @@ internal sealed class PetSession : IDisposable
                     if (error.Kind is Problem.Account or Problem.Limit || consecutive >= 3) throw;
                     Library.Fail(slot, error.Message);
                 }
+                readingSeat=false;
                 if (WantsWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
                 Changed?.Invoke(this);
                 if (feed.DelayMs > 0 && Next() != null) await Task.Delay(feed.DelayMs, ct);
@@ -271,6 +305,7 @@ internal sealed class PetSession : IDisposable
             owner.Dispose();
             if (load == owner)
             {
+                readingSeat=false;
                 load = null;
                 Changed?.Invoke(this);
             }
@@ -363,12 +398,14 @@ internal sealed class PetGroup : IDisposable
     public PetSession Current { get; private set; } = null!;
     public event Action<PetSession>? Changed;
 
-    public MeetingSpace Space { get; } = new();
+    public MeetingSpace Space { get; }
     public Preferences Settings { get; }
 
     public PetGroup(Func<PetSpec, IPetFeed>? feeds = null, Func<Frame[], int, IWalkSurface>? windows = null,
-        Preferences? preferences = null, Func<PetSpec, IScheduleSource>? scheduleFactory = null, TimeProvider? time = null)
+        Preferences? preferences = null, Func<PetSpec, IScheduleSource>? scheduleFactory = null, TimeProvider? time = null,
+        Random? encounters = null)
     {
+        Space = new MeetingSpace(encounters);
         Settings = preferences ?? new Preferences();
         schedules = scheduleFactory ?? (spec => new SchedulerSource(spec));
         clock = time;
@@ -400,7 +437,10 @@ internal sealed class PetGroup : IDisposable
         Pets = slots;
         if (!kept.Contains(Current)) Current = slots[0];
         if (slots.Count == 2)
+        {
             Space.Relationship = Settings.Relation(slots[0].ProfileId, slots[1].ProfileId);
+            Space.Range = Settings.Distance(slots[0].ProfileId, slots[1].ProfileId);
+        }
         if (showViewer || startWalk) Settings.Save();
         viewer = showViewer;
         foreach (var pet in Pets)
@@ -411,7 +451,8 @@ internal sealed class PetGroup : IDisposable
     }
 
     public void SetSocial(Temper first, Temper second, Bond bond, int? speed1 = null, int? speed2 = null,
-        int? size1 = null, int? size2 = null, WalkOptions? options1 = null, WalkOptions? options2 = null)
+        int? size1 = null, int? size2 = null, WalkOptions? options1 = null, WalkOptions? options2 = null,
+        NoticeRange? range = null)
     {
         for (int i = 0; i < Pets.Count; i++)
         {
@@ -440,6 +481,11 @@ internal sealed class PetGroup : IDisposable
             Settings.Assign(Pets[0].ProfileId, Pets[1].ProfileId, bond);
             Pets[1].Actor.Trait = second;
             Space.Relationship = bond;
+            if (range is { } distance)
+            {
+                Settings.Distance(Pets[0].ProfileId, Pets[1].ProfileId, distance);
+                Space.Range = distance;
+            }
         }
         Settings.Save();
         Report(Current);

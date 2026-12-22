@@ -36,6 +36,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
     private Grip? grip;
     private DesktopArea? pinned;
     private double followAt;
+    private DesktopArea? observedMonitor;
     public DesktopArea DisplayArea { get; private set; }
     public void Grab(Point pointer, SpriteLayout drawing, double scale, Pose pose)
     {
@@ -71,10 +72,21 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         bool arriving = transit.LandingWithin(dt);
         bool preparing = transit.Point.Mode == TravelMode.Prepare &&
             transit.Point.Ms + MotionV4.Delta(dt)*1000 >= 165;
+        if (attached.Target==0 && observedMonitor!=scene.Area?.Floor)
+        {
+            observedMonitor=scene.Area?.Floor;
+            followAt=0;
+        }
         if (!arriving && !preparing && now < followAt) return attached;
         followAt = now + .16;
         var point = new Point(actor.X, transit.Point.Y);
-        if (attached.Target == 0) return scene.At(point,attached);
+        if (attached.Target == 0)
+        {
+            // Dragging and impact re-evaluate immediately. While standing on a
+            // known floor the foot stays within this monitor by construction.
+            followAt=now+(scene.Resting?1.2:.64);
+            return scene.At(point,attached);
+        }
         bool airborne = transit.Point.Flying || transit.Point.Mode == TravelMode.Prepare;
         if (scene.Follow(attached.Target) is { } updated && (!airborne || updated == attached))
         {
@@ -163,6 +175,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             Pin(site,foot,now);
             actor.X=foot.X;
             actor.NewPath();
+            if(activeTrip && run.Route.Exit is { } reached)actor.Life.Arrive(reached.Id);
             excursion.Recovered(run.Route,activeTrip);
             ascentRun=null;
             dt=0;
@@ -212,6 +225,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         }
         var block = scene.Block;
         bool interrupted = idle || step.Waking || returned || block.BlocksTravel(area.Work) || actor.Space.IsHeld(actor) || actor.Occluded;
+        if(interrupted && actor.Life.Current.HasValue) actor.Life.End();
+        actor.Life.Notice(scene.Front,actor);
         bool deferTrip = actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging;
         if (takeoff != null && (interrupted || deferTrip || !actor.Options.HighJump && highFlight ||
             !actor.CanJump && transit.Point.Mode==TravelMode.Prepare))
@@ -259,7 +274,13 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                 actor.NewPath();
                 dt = 0;
             }
-            else if (MotionV4.Delta(dt) > 0 &&
+            else if (MotionV4.Delta(dt)>0 && !actor.Space.Moving &&
+                actor.Life.Bounce(actor,transit.Point.Ground,bottom,area,scene) is { } bounce)
+            {
+                transit.Record(actor.X);
+                transit.Skip(bounce);
+            }
+            else if (!actor.Life.Busy && MotionV4.Delta(dt) > 0 &&
                 excursion.Skip(scene,area,actor,transit.Point.Ground,bottom,solo,now,
                     active,!interrupted && !deferTrip) is { } skip)
             {
@@ -337,7 +358,10 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                 Restrict(null);
             }
             else if (contact.Mode == TravelMode.Land && !interrupted && !lostSupport)
+            {
                 excursion.Landed(contact.Ground.Id);
+                actor.Life.Arrive(contact.Ground.Id);
+            }
             actor.Unbook();
             takeoff = null;
         }
@@ -366,13 +390,13 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         if (ridingIdle) action = new(contact.X, 0, step.Pose with { Right = actor.FacingRight }, step.Extra);
         else if (contact.Hold)
         {
-            bool right = contact.Mode==TravelMode.Jump || contact.Mode==TravelMode.Skip && actor.CanWalk
+            bool right = contact.Mode==TravelMode.Jump || contact.Mode==TravelMode.Skip && actor.CanWalk && !actor.Life.Burst
                 ? transit.JumpRight : actor.FacingRight;
             action = new(contact.X, 0, new Pose(MotionV4.Stand(contact.Ms), right, 0), null);
         }
         else transit.Record(actor.X);
         return new(track, action, contact with { X = action.Center },
             contact.Mode == TravelMode.Prepare || contact.Flying,
-            (!contact.Hold || ridingIdle) && step.Seated && action.Extra != null);
+            (action.Perched || (!contact.Hold || ridingIdle) && step.Seated) && action.Extra != null);
     }
 }

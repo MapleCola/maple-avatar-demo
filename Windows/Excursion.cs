@@ -36,6 +36,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         Departure=null;
     }
     private bool descending, clearFloor;
+    private bool exploredFloor;
     private nint last, older;
     private readonly nint[] recent = new nint[6];
     private double? untilSkip;
@@ -45,6 +46,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         if (id == 0) return;
         RoutePicker.Record(recent,id);
         if (last != id) (last,older) = (id,last);
+        exploredFloor=false;
         hops++;
         clearFloor = false;
         untilSkip = null;
@@ -241,7 +243,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             wait = 7 + rng.NextDouble() * 5;
             return plan with { Part = part };
         }
-        if (moved) return null;
+        if (moved || actor.Life.Busy) return null;
         wait -= MotionV4.Delta(dt)/interval;
         if (wait > 1e-9) return null;
         if (!Survey(scene,home,actor,ground,solo,now) && ground.Id != 0)
@@ -258,7 +260,22 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         wait = 4 + rng.NextDouble() * 4;
         if (descending || hops>=3) return false;
         using var survey=scene.Survey(home.Floor);
+        if (scene.NoCandidates)
+        {
+            clearFloor=ground.Id==0;
+            return false;
+        }
         var normal=Select(scene,home,actor,ground,solo);
+        // A repeated sole destination can wait for a short floor outing.
+        // The offered-window path has already run and never incurs this pause.
+        if(!exploredFloor && ground.Id==0 && actor.CanWalk && actor.CanJump &&
+            actor.Options.Jumping==Intensity.Auto && actor.Life.VisitsInRow>=2 &&
+            normal is { } same && same.Area.Target==last && !Climber.Preferred)
+        {
+            exploredFloor=true;
+            wait=actor.Trait==Temper.Calm?5.5:actor.Trait==Temper.Lively?2.25:3.5;
+            return false;
+        }
         origin=ground;
         if (ground.Id==0 && (Climber.Preferred || normal==null) &&
             Climber.Pick(scene,home,actor,ground,SizePercent,

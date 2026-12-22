@@ -112,8 +112,22 @@
     Foreground="#526972" TextWrapping="Wrap" FontSize="12" Margin="1,8,0,0"/>
    <StackPanel x:Name="Pair" Margin="0,12,0,0">
     <TextBlock Text="둘이 만났을 때" FontWeight="Bold" FontSize="16" Margin="0,0,0,8"/>
-    <ComboBox x:Name="Relation" AutomationProperties.Name="두 캐릭터의 관계" SelectionChanged="Describe"/>
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/>
+     </Grid.ColumnDefinitions>
+     <StackPanel>
+      <TextBlock Text="관계" Margin="0,0,0,4"/>
+      <ComboBox x:Name="Relation" AutomationProperties.Name="두 캐릭터의 관계" SelectionChanged="Describe"/>
+     </StackPanel>
+     <StackPanel Grid.Column="2">
+      <TextBlock Text="서로 알아보는 거리" Margin="0,0,0,4"/>
+      <ComboBox x:Name="DistanceChoice" AutomationProperties.Name="서로 알아보는 거리"
+       ToolTip="캐릭터 크기에 맞춰 인식 거리가 달라집니다. 두 캐릭터의 이동 경로는 각자 정합니다."/>
+     </StackPanel>
+    </Grid>
     <TextBlock x:Name="Example" TextWrapping="Wrap" Margin="0,7,0,0" Foreground="#006F62"/>
+    <TextBlock Text="각자 걷다가 가까워지면 가끔 인사하고, 나머지 때는 지나쳐요." TextWrapping="Wrap" Foreground="#526972" Margin="0,4,0,0" FontSize="13"/>
    </StackPanel>
   </StackPanel>
   </ScrollViewer>

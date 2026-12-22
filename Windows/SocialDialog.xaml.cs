@@ -49,6 +49,8 @@ public partial class SocialDialog : Window
         if (group.Pets.Count == 2)
         {
             Fill(1, SecondName, Second);
+            DistanceChoice.ItemsSource = SocialText.Ranges;
+            DistanceChoice.SelectedIndex = (int)group.Space.Range;
             Relation.ItemsSource = SocialText.Bonds;
             Relation.SelectedIndex = (int)group.Space.Relationship;
         }
@@ -84,7 +86,8 @@ public partial class SocialDialog : Window
             new WalkOptions(FirstHigh.IsChecked == true, Stride.Slowest + FirstFps.SelectedIndex,
                 Activity.At(FirstWalk.SelectedIndex),Activity.At(FirstJump.SelectedIndex)),
             pair ? new WalkOptions(SecondHigh.IsChecked == true, Stride.Slowest + SecondFps.SelectedIndex,
-                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex)) : null);
+                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex)) : null,
+            pair ? (NoticeRange)DistanceChoice.SelectedIndex : null);
     }
 
     private void Apply(object sender, RoutedEventArgs e)

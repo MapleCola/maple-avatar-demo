@@ -16,7 +16,7 @@ internal static partial class Checks
         {
             foreach (var f in frames) _ = f.Image;
             return new Surface(frames, lane);
-        });
+        }, encounters:new GreetingRoll(0));
         var gallery = new Gallery(group, (_, _) => new TrayProbe());
         var pixels = new byte[360000];
         var badges = new[] {new TaskBadge(), new TaskBadge()};

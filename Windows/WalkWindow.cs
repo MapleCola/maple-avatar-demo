@@ -363,7 +363,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         // The badge and transparent walking envelope must not decide visibility of the body.
         var mask = Occlusion.For(scene.Block, drawing.Ink, placed.Badge);
         if (mask.HideBadge) placed = placed with { Badge = Rect.Empty };
-        bool raise = seatOrder.Enter(idle, drawing.OverBottom, scene.Block.Present, actor?.Space.Moving == true);
+        bool raise = seatOrder.Enter(idle || result.Sitting, drawing.OverBottom, scene.Block.Present, actor?.Space.Moving == true);
         if (actor != null)
         {
             actor.Badge = placed.Badge;
@@ -407,7 +407,8 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             driver.RecordDrawing(drawing.Center, drawing.ContactY);
         painted = drawing;
         RefreshInput();
-        var bitmap = chosen.Image;
+        var bitmap = actor is { Idle:false,CanWalk:true } && !idle && !actor.Space.Moving
+            ? actor.Images.Show(chosen) : chosen.Image;
         if (sprite.Source != bitmap) sprite.Source = bitmap;
         double direction = Current.Right ? -1 : 1;
         if (flip.ScaleX != direction) flip.ScaleX = direction;

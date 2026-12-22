@@ -8,7 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Avatar.ico</ApplicationIcon>
     <AssemblyName>MapleAvatar</AssemblyName>
-    <Version>1.12.1</Version>
+    <Version>1.13.2-local</Version>
     <RootNamespace>Avatar</RootNamespace>
     <Product>아바타 동작 보기와 산책</Product>
   </PropertyGroup>

@@ -14,6 +14,11 @@ internal static partial class Checks
     private static async Task CheckSocial()
     {
         int start = passed;
+        CheckDistanceStorage();
+        CheckPassing();
+        CheckDistantWalk();
+        CheckEncounters();
+        CheckGreetingCooldown();
         CheckProfiles();
         await CheckPatrol();
         await CheckArrivalTimes();
@@ -57,6 +62,9 @@ internal static partial class Checks
                 ui.First.SelectedIndex = 0;
                 ui.Second.SelectedIndex = 1;
                 ui.Relation.SelectedIndex = 0;
+                Check(ui.DistanceChoice.Items.Count==3 && ui.DistanceChoice.SelectedIndex==1 &&
+                    ui.DistanceChoice.ActualWidth>160, "three usable choices default to normal");
+                ui.DistanceChoice.SelectedIndex = 2;
                 ui.SaveChoices();
                 Check(ui.Example.Text == SocialText.Examples[0] && group.Pets[0].Actor.Trait == Temper.Lively &&
                     group.Pets[1].Actor.Trait == Temper.Calm && group.Space.Relationship == Bond.Friend, "apply explicit traits and friendly preview");
@@ -65,11 +73,13 @@ internal static partial class Checks
             group.Configure([Demo("fixture-person-C"), Demo("fixture-person-A")], false, false);
             group.SetSocial(Temper.Steady, Temper.Lively, Bond.Rival);
             var restored = new Preferences(path);
+            Check(group.Space.Range==NoticeRange.Normal && restored.Distance(b,a)==NoticeRange.Wide &&
+                restored.Distance(a,c)==NoticeRange.Normal, "range belongs to an unordered pair, not a pet");
             Check(restored.Relation(b,a) == Bond.Friend && restored.Relation(a,c) == Bond.Rival &&
                 restored.Personality(b) == Temper.Calm && restored.Personality(c) == Temper.Steady && restored.Saved,
                 "independent AB and AC settings persist across restarts");
             group.Configure([Demo("fixture-person-B"), Demo("fixture-person-A")], false, false);
-            Check(group.Space.Relationship == Bond.Friend && group.Pets[0].Actor.Trait == Temper.Calm,
+            Check(group.Space.Relationship == Bond.Friend && group.Pets[0].Actor.Trait == Temper.Calm && group.Space.Range==NoticeRange.Wide,
                 "reordered active pair keeps relationship and respective personalities");
             var text = File.ReadAllText(path);
             Check(!new[] {"fixture-person", "fixture-only", "changed-name", "another-key", "구름", "http", "character_image"}
@@ -80,6 +90,7 @@ internal static partial class Checks
             {
                 solo.First.SelectedIndex = 2;
                 solo.SaveChoices();
+                Check(new Preferences(path).Distance(a,b)==NoticeRange.Wide, "solo edit leaves distance alone");
                 Check(solo.Pair.Visibility == Visibility.Collapsed && group.Current.Actor.Trait == Temper.Steady,
                     "solo trait editor does not change pair settings");
             }
@@ -127,11 +138,24 @@ internal static partial class Checks
                 if (Poses[i].Extra is { } f) _ = f.Image;
             }
         }
+        // Gesture, memory and feed tests need a known eligible encounter.
+        // A time limit on autonomous reunions no longer makes sense.
         public void Meet()
         {
-            int before = group.Space.Count;
-            for (int i = 0; i < 1500 && group.Space.Count == before; i++) Tick();
-            if (group.Space.Count == before) throw new Exception("no spontaneous approach within 60 seconds");
+            if (!group.Pets[0].Actor.Ready) Tick();
+            var a=group.Pets[0].Actor;
+            var b=group.Pets[1].Actor;
+            Time+=30.1;
+            a.X=a.Route.Right-a.Route.Radius;
+            b.X=b.Route.Left+b.Route.Radius;
+            group.Space.Evaluate(a,Time);
+            double half=MeetingSpace.Threshold(a,b)/2;
+            a.X=a.Route.Center+half;
+            b.X=a.Route.Center-half;
+            a.Life.End();
+            b.Life.End();
+            group.Space.Evaluate(a,Time);
+            if (!group.Space.Reacting) throw new Exception("controlled contact did not greet");
         }
         public void Finish()
         {
@@ -142,7 +166,7 @@ internal static partial class Checks
 
     private static async Task CheckPatrol()
     {
-        using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i));
+        using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i), encounters:new GreetingRoll(0));
         group.Configure(PetSpec.Samples(true), false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
         group.SetSocial(Temper.Lively, Temper.Calm, Bond.Friend);
@@ -155,9 +179,8 @@ internal static partial class Checks
         Check(Math.Abs(first - a.X) > Math.Abs(second - b.X) && Math.Abs(a.X - b.X) < Math.Abs(first-second),
             "temperament changes departure time without overriding selected speed");
         stage.Meet();
-        Console.WriteLine($"NATURAL floor first meeting {stage.Time:F2}s");
-        Check(stage.Time < 20 && a.Reaction == Greeting.Cheer && b.Reaction == Greeting.Smile,
-            "autonomous first meeting from default sample routes on taskbar");
+        Check(a.Reaction == Greeting.Cheer && b.Reaction == Greeting.Smile,
+            "first friendly reaction on taskbar");
         await Until(() => group.Pets.All(p => !p.Loading));
         for (int i = 0; i < 13; i++) stage.Tick();
         Check(!stage.Poses[0].Pose.Right && stage.Poses[1].Pose.Right && stage.Poses[0].Rise > stage.Poses[1].Rise &&
@@ -186,9 +209,7 @@ internal static partial class Checks
         using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i));
         group.Configure(PetSpec.Samples(true), false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
-        double max = 0;
-        int trials = 0;
-        bool separated = true;
+        int trials = 0, entries = 0, greetings = 0, rolls = 0;
         foreach (var first in Enum.GetValues<Temper>())
         foreach (var second in Enum.GetValues<Temper>())
         foreach (var ledge in new[] {false, true})
@@ -204,24 +225,24 @@ internal static partial class Checks
             if (delayed)
                 for (int i = 0; i < 78; i++) patrol.Tick(firstOnly:true);
             b.SetWalk(true);
-            double start = patrol.Time;
-            patrol.Meet();
-            max = Math.Max(max, patrol.Time - start);
-            await Until(() => group.Pets.All(p => !p.Loading));
-            patrol.Finish();
-            for (int i = 0; i < 40; i++) patrol.Tick();
-            separated &= Math.Abs(a.Actor.X - b.Actor.X) > MeetingSpace.Threshold(a.Actor, b.Actor);
-            patrol.Meet();
+            for(int i=0;i<3000;i++) patrol.Tick();
+            await Until(() => group.Pets.All(p=>!p.Loading));
+            if(a.Actor.Walked<1000 || b.Actor.Walked<1000 ||
+                group.Space.Count>group.Space.Rolls || group.Space.Rolls>group.Space.Encounters)
+                throw new Exception("two independent patrols must keep moving and decide once per entry");
+            entries+=group.Space.Encounters;
+            greetings+=group.Space.Count;
+            rolls+=group.Space.Rolls;
             trials++;
         }
-        Console.WriteLine($"ARRIVAL {trials} trials, latest first contact after {max:F2}s");
-        Check(trials == 36 && max < 30, "all temperament pairs approach on floor and ledge with simultaneous or staggered start");
-        Check(separated, "all 36 patrols separate and meet again without forced coordinates");
+        Console.WriteLine($"ARRIVAL {trials} routes in 120s each, noticed={entries} eligible={rolls} greeted={greetings}");
+        Check(trials==36 && entries>36 && greetings>0 && greetings<rolls,
+            "all temperament pairs roam without a compulsory meeting deadline");
     }
 
     private static async Task CheckDrop()
     {
-        using var group = new PetGroup(_ => new Feed(), (f,i) => new Surface(f,i));
+        using var group = new PetGroup(_ => new Feed(), (f,i) => new Surface(f,i), encounters:new GreetingRoll(0));
         group.Configure([Demo("A"), Demo("C")], false, true);
         group.SetSocial(Temper.Steady, Temper.Lively, Bond.Rival);
         await Until(() => group.Pets.All(p => !p.Loading));
@@ -230,9 +251,8 @@ internal static partial class Checks
         var a = group.Current.Actor;
         var c = group.Pets[1].Actor;
         stage.Meet();
-        Console.WriteLine($"NATURAL ledge first meeting {stage.Time:F2}s");
-        Check(stage.Time < 20 && a.Route.Platform.Window == 87 && a.Reaction == Greeting.Glare &&
-            c.Reaction == Greeting.Glare, "second pair autonomously meets on a window as rivals");
+        Check(a.Route.Platform.Window == 87 && a.Reaction == Greeting.Glare &&
+            c.Reaction == Greeting.Glare, "rivals react to a close encounter on one window");
         await Until(() => group.Pets.All(p => !p.Loading));
         stage.Finish();
         int baseStyle = WalkWindow.PassThrough | WalkWindow.NoActivate | WalkWindow.ToolWindow;
@@ -243,6 +263,7 @@ internal static partial class Checks
         bool on = false;
         a.Interactive += Enabled;
         void Enabled(bool value) => on = value;
+        stage.Time += 30.1; // Wait before grabbing. The drag itself expires after 20 s.
         space.SetMove(true, stage.Time);
         double pointer = a.X + 13;
         Check(on && space.Grab(a, pointer, stage.Time) && !space.Grab(c, c.X, stage.Time),
@@ -323,7 +344,7 @@ internal static partial class Checks
         delayed.Handler = (s,_) => s.Emotion == "E09.0" ? gate.Task : Task.FromResult(Sample.Make(s));
         var faulty = new Feed();
         faulty.Handler = (s,_) => s.Emotion != "E00" ? Task.FromException<Frame>(new LoadError("missing")) : Task.FromResult(Sample.Make(s));
-        using var group = new PetGroup(s => s.Name == "A" ? delayed : faulty, (f,i) => new Surface(f,i));
+        using var group = new PetGroup(s => s.Name == "A" ? delayed : faulty, (f,i) => new Surface(f,i), encounters:new GreetingRoll(0));
         group.Configure([Demo("A"), Demo("B")], false, true);
         group.SetSocial(Temper.Lively, Temper.Calm, Bond.Friend);
         await Until(() => group.Pets.All(p => !p.Loading));

@@ -43,6 +43,20 @@ internal static partial class Checks
         {
             try
             {
+                if (args.Contains("--life-only"))
+                {
+                    await CheckLife();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Contains("--life-probe"))
+                {
+                    LifeProbe.Run();
+                    Console.WriteLine("PASS  1 checks");
+                    app.Shutdown(0);
+                    return;
+                }
                 if (args.Contains("--direct-only"))
                 {
                     await CheckDirect();
@@ -172,6 +186,7 @@ internal static partial class Checks
                                                 await CheckClimb();
                                                 CheckIntensity();
                                                 await CheckDirect();
+                                                await CheckLife();
                                             }
                                         }
                                     }

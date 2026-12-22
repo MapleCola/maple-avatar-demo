@@ -10,6 +10,10 @@ namespace Avatar;
 // The only inputs are window geometry, eligibility flags and session idle age.
 internal readonly record struct DesktopArea(Rect Work, double Dpi, nint Target = 0, Rect Frame = default, Rect Monitor = default)
 {
+    // WPF Rect comparisons via the default record comparer box values at draw rate.
+    public bool Equals(DesktopArea other) => Target==other.Target && Dpi==other.Dpi &&
+        Work==other.Work && Frame==other.Frame && Monitor==other.Monitor;
+    public override int GetHashCode()=>HashCode.Combine(Work,Dpi,Target,Frame,Monitor);
     public DesktopArea Floor => new(Work, Dpi, Monitor: Monitor);
     // Tiny auto-hide reveal strips and side/top taskbars are not bottom seating space.
     public double BottomSpace => Monitor.Contains(Work) && Monitor.Bottom - Work.Bottom >= Math.Ceiling(4 * Dpi)
@@ -49,7 +53,7 @@ internal interface ILedgeProbe
 internal sealed class DrawClock
 {
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
-    private static readonly TimeSpan Normal = TimeSpan.FromMilliseconds(25), Idle = TimeSpan.FromMilliseconds(60);
+    private static readonly TimeSpan Normal = TimeSpan.FromMilliseconds(25), Idle = TimeSpan.FromMilliseconds(100);
     private event Action<double>? Draw;
     public bool Running => timer.IsEnabled;
     public void Add(Action<double> next)
@@ -93,6 +97,15 @@ internal sealed class Scene(IEnvironmentSource source)
     public DesktopArea At(Point cursor, DesktopArea fallback) =>
         (source as IDropSource)?.At(cursor)?.Floor ?? fallback.Floor;
     private List<DesktopArea>? snapshot;
+    private readonly List<DesktopArea> candidates=new(8);
+    private double sampled=-1, expires;
+    private int emptyStreak;
+    public bool NoCandidates => snapshot is {Count:0};
+    private void Invalidate()
+    {
+        expires=0;
+        emptyStreak=0;
+    }
     private DesktopArea surveyed;
     // Use the very same Z order for both ascent methods. Only live during one decision.
     public readonly struct SurveyScope(Scene scene) : IDisposable
@@ -101,12 +114,23 @@ internal sealed class Scene(IEnvironmentSource source)
     }
     public SurveyScope Survey(DesktopArea floor)
     {
-        var list=new List<DesktopArea>();
+        // Share only speculative surveys. Drop placement, final validation and
+        // attached surfaces always query fresh data through the source.
+        if (sampled>=0 && sampled<expires && floor==surveyed)
+        {
+            snapshot=candidates;
+            return new(this);
+        }
+        if(floor!=surveyed) Invalidate();
+        var list=candidates;
+        list.Clear();
         foreach(var item in Supports(floor))
         {
             list.Add(item);
             if(list.Count==WindowBand.MaxSurfaces) break;
         }
+        emptyStreak=list.Count==0 ? Math.Min(4,emptyStreak+1) : 0;
+        expires=sampled+(emptyStreak==0?.32:emptyStreak*3);
         surveyed=floor;
         snapshot=list;
         return new(this);
@@ -123,8 +147,9 @@ internal sealed class Scene(IEnvironmentSource source)
     public ScreenBlock Block { get; private set; }
     public bool Available(nint handle) => handle == 0 || source is ILedgeProbe probe && probe.Available(handle);
     public const uint RestAfter = 60_000;
-    private double nextRead, changedAt, lastIdleRead = double.NegativeInfinity;
+    private double quietSince, nextRead, changedAt, lastIdleRead = double.NegativeInfinity;
     private nint? candidate;
+    public DesktopArea? Front { get; private set; }
     public DesktopArea? Area { get; private set; }
     public bool Resting { get; private set; }
 
@@ -132,8 +157,12 @@ internal sealed class Scene(IEnvironmentSource source)
     public void Update(double now)
     {
         if (now < nextRead) return;
-        nextRead = now + .16;
+        sampled=now;
         var reading = source.Read();
+        Front=reading.Area;
+        bool changed=reading.Block!=Block || reading.Area!=Area;
+        if(changed) Invalidate();
+        bool wasIdle=Resting;
         Block = reading.Block;
         if (reading.IdleMs is { } ms)
         {
@@ -141,6 +170,10 @@ internal sealed class Scene(IEnvironmentSource source)
             lastIdleRead = now;
         }
         else if (now - lastIdleRead > 1.5) Resting = false;
+
+        if(wasIdle!=Resting) Invalidate();
+        if(changed || !Resting || !wasIdle) quietSince=now;
+        nextRead=now+(Resting && now-quietSince>=2 ? .36 : .16);
 
         if (reading.Area is not { } incoming)
         {
@@ -197,6 +230,47 @@ internal static class WindowBand
             if(++seen>=MaxSurfaces) yield break;
         }
         if(h==0 && target is { } t && inspect(t.Target)==t) yield return t;
+    }
+}
+
+// Only used when the foreground itself has already failed eligibility.
+// Keep a handle, never a title, screenshot or whole-window list.
+internal sealed class ForegroundSearch
+{
+    private nint previous, found;
+    private bool hadPopup;
+    private long due;
+    private int misses;
+
+    public void Reset() { previous=found=0; due=0; misses=0; }
+
+    public DesktopArea? Locate(nint front,bool popup,bool idle,long now,nint shell,
+        Func<nint> top,Func<nint,nint> next,Func<nint,nint,DesktopArea?> inspect)
+    {
+        if(front!=previous || hadPopup!=popup)
+        {
+            Reset();
+            previous=front;
+            hadPopup=popup;
+        }
+        if(now<due)
+        {
+            if(found==0) return null;
+            if(inspect(found,shell) is { } live) return live;
+        }
+        found=0;
+        nint h=top();
+        for(int i=0;i<WindowBand.MaxHandles && h!=0;i++,h=next(h))
+        {
+            if(h==front || inspect(h,shell) is not { } choice) continue;
+            found=h;
+            misses=0;
+            due=now+(idle?1400:560);
+            return choice;
+        }
+        misses=Math.Min(4,misses+1);
+        due=now+(idle?1000:500)*misses;
+        return null;
     }
 }
 
@@ -320,20 +394,28 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             ? new(true, frame.Rect) : default;
     }
 
-    private DesktopArea? Locate(nint foreground, bool blocked)
+    private readonly ForegroundSearch fallback=new();
+    private readonly Func<nint,nint,DesktopArea?> inspect;
+    public WindowsSource() => inspect=Inspect;
+    private DesktopArea? Locate(nint foreground, bool blocked,bool idle)
     {
-        if (foreground == 0) return null;
+        if (foreground == 0) { fallback.Reset(); return null; }
         nint shell = GetShellWindow();
-        if (!blocked && Inspect(foreground, shell) is { } front) return front;
-        // Our viewer may still be on top. Scan only if the active window is ineligible.
-        nint h = GetTopWindow(0);
-        for (int count = 0; count < WindowBand.MaxHandles && h != 0; count++, h = GetWindow(h, 2))
-            if (h != foreground && Inspect(h, shell) is { } window) return window;
-        return Measure(foreground);
+        if (!blocked && Inspect(foreground, shell) is { } front)
+        {
+            fallback.Reset();
+            return front;
+        }
+        return fallback.Locate(foreground,blocked,idle,Environment.TickCount64,shell,
+            static ()=>GetTopWindow(0),static h=>GetWindow(h,2),inspect) ?? Measure(foreground);
     }
 
     private nint gallery;
-    public void RegisterGallery(nint handle) => gallery = handle;
+    public void RegisterGallery(nint handle)
+    {
+        if(gallery!=handle) fallback.Reset();
+        gallery=handle;
+    }
     public bool IsGallery(nint handle) => handle!=0 && handle==gallery;
     internal bool PermittedOwner(nint handle, bool own) => !own || IsGallery(handle);
 
@@ -358,7 +440,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         {
             var foreground = GetForegroundWindow();
             var block = ForegroundBlock(foreground);
-            return new(Locate(foreground, block.Present), idle, block);
+            return new(Locate(foreground, block.Present,idle>=Scene.RestAfter), idle, block);
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {

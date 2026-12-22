@@ -53,6 +53,20 @@ internal readonly record struct SpriteLayout(Rect Box, Rect Ink, Frame Image, do
                     top = contact - anchor;
                 }
             }
+            else if(result.Action.Gesture)
+            {
+                if(center-radius<area.Work.Left || center+radius>area.Work.Right ||
+                    contact-above<area.Work.Top || contact+under>area.Work.Bottom) extra=null;
+                else
+                {
+                    double pad=Math.Ceiling(Math.Max(0,radius-width*.5));
+                    left-=pad;
+                    width+=2*pad;
+                    anchor=Math.Max(above,anchor);
+                    below=Math.Max(below,under);
+                    top=contact-anchor;
+                }
+            }
             else if (result.Foot.Mode is TravelMode.Held or TravelMode.Climb || result.Foot.Flying)
             {
                 // Keep the grip contact fixed even if the jump image exceeds the walk envelope.

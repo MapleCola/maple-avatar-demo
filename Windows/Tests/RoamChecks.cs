@@ -241,7 +241,7 @@ internal static partial class Checks
         {
             World=w;
             Time=time;
-            Space=space??new MeetingSpace();
+            Space=space??new MeetingSpace(new Random(seed+303));
             Scene=scene??new Scene(w);
             Motion=new WalkMotion(body71,lane,new Random(seed+431));
             Actor=new Walker(lane,Space,new GreetingFrames(new RestFrames(new Library())),()=>{},new Random(seed));
@@ -504,7 +504,7 @@ internal static partial class Checks
     private static void CheckPairRoam()
     {
         var w=new World();
-        var space=new MeetingSpace();
+        var space=new MeetingSpace(new Random(704));
         var a=new Tour(w,401,0,space);
         var b=new Tour(w,904,0,space,1,a.Scene);
         b.Actor.SpeedPercent=80;
@@ -533,7 +533,7 @@ internal static partial class Checks
             Step(b,1);
         }
         Console.WriteLine($"PAIR-ROAM 600s meets={space.Count} stopBins={stops[0].Count},{stops[1].Count} inner={interior[0]},{interior[1]}");
-        Check(space.Count>10 && stops.All(bins=>bins.Count>5) && interior.All(n=>n>1),
+        Check(space.Encounters>10 && space.Count>0 && space.Rolls>space.Count && stops.All(bins=>bins.Count>5) && interior.All(n=>n>1),
             "long paired patrol retains interior stops, route variety and spontaneous reunions");
         int meetings=space.Count;
         w.Windows=[w.Edge(1,360,855,1200)];

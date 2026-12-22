@@ -508,7 +508,7 @@ internal static partial class Checks
             One(a,b);
             One(b,a);
         }
-        Check(a.Space.Count>10 && skips>3,"paired patrol still meets and only skips clear of the partner");
+        Check(a.Space.Encounters>10 && a.Space.Count>0 && a.Space.Rolls>a.Space.Count && skips>3,"paired patrol mixes greetings with passes and only skips clear of the partner");
         Console.WriteLine($"SKIP pair 600s hops={skips} meets={a.Space.Count}");
     }
 }
