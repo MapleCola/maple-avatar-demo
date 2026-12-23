@@ -9,7 +9,7 @@
     <ApplicationIcon>Avatar.ico</ApplicationIcon>
     <AssemblyName>메이플 펫</AssemblyName>
     <AssemblyTitle>메이플 펫</AssemblyTitle>
-    <Version>1.19.0</Version>
+    <Version>1.20.0</Version>
     <RootNamespace>Avatar</RootNamespace>
     <Product>메이플 펫</Product>
   </PropertyGroup>

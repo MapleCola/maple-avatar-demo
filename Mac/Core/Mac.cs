@@ -39,6 +39,7 @@ public static class Mac
         image[lane]=bitmap;
         return numbers.GetValue(f,static _=>new(++serial)).Value;
     }
+    static PetUpdate? update;
     static Roster? roster;
     static CancellationTokenSource? listing;
     static string message="";
@@ -183,6 +184,19 @@ public static class Mac
                 case 24:
                     if(d.Length!=1 || (d[0]!=0 && d[0]!=1))return -1;
                     group.Settings.SetTrayNotice(d[0]==1);break;
+                case 25:
+                    if (update != null && !update.Completion.IsCompleted) return -1;
+                    var launch = JsonSerializer.Deserialize<string[]>(bytes);
+                    if (launch?.Length != 2 || !Version.TryParse(launch[0], out var version) ||
+                        !Path.IsPathFullyQualified(launch[1])) return -1;
+                    update = new PetUpdate(version, launch[1]);
+                    return 1;
+                case 26:
+                    if (update == null) return -1;
+                    var progress = JsonSerializer.SerializeToUtf8Bytes(update.Progress);
+                    progress.CopyTo(bytes);
+                    return progress.Length;
+                case 27: update?.Cancel();return 1;
                 default:return -1;
             }
             if(op>9)revision++;
