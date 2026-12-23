@@ -68,6 +68,11 @@ final class Runtime {
         let n=Int32(data.count)
         return call(3,&data,n,nil,0)>0
     }
+    func updateStatus()->UpdateProgress?{
+        let size=Int(call(26,nil,0,&json,65536))
+        guard size>0 else{return nil}
+        return try? JSONDecoder().decode(UpdateProgress.self,from:Data(json.prefix(size)))
+    }
     func snapshot()->Snapshot?{
         let size=Int(call(5,nil,0,&json,65536))
         guard size>0 else{return nil}

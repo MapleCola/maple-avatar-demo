@@ -5,6 +5,7 @@ import Security
 final class Studio:ObservableObject {
     let fields=AccessFields()
     let engine:Runtime
+    let updater:PetUpdater
     @Published var info:Snapshot
     @Published var page=0
     @Published var focus=0
@@ -25,7 +26,7 @@ final class Studio:ObservableObject {
     var didLoad=false
     let test:Bool
     init(_ engine:Runtime,test:Bool){
-        self.test=test;self.engine=engine;info=engine.snapshot()!
+        self.test=test;self.engine=engine;updater=PetUpdater(engine,isolated:test);info=engine.snapshot()!
         if !test {reconnect=UserDefaults.standard.bool(forKey:"reconnect")}
     }
     var pet:Pet {info.people[min(info.people.count-1,focus)]}

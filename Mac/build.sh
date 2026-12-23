@@ -15,6 +15,9 @@ fi
 cp "$BUILD/bin"/PetCore.{dll,deps.json,runtimeconfig.json} "$res/Core/"
 cp Info.plist "$app/Contents/"
 if [ -f Pet.icns ];then cp Pet.icns "$res/";fi
+mkdir -p "$app/Contents/Helpers"
+swiftc -target arm64-apple-macos14.4 -swift-version 5 -O -module-cache-path "$BUILD/swift-cache" -file-prefix-map "$PWD"=. Installer/main.swift -o "$app/Contents/Helpers/MapleUpdate"
+codesign -f -s - --timestamp=none "$app/Contents/Helpers/MapleUpdate"
 swiftc ${FLAGS:-} -target arm64-apple-macos14.4 -swift-version 5 -O -module-cache-path "$BUILD/swift-cache" -file-prefix-map "$PWD"=. Native/*.swift -o "$app/Contents/MacOS/MapleAvatar"
 codesign -f -s - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"

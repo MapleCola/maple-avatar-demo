@@ -16,7 +16,7 @@ final class Inspection {
     init(_ a:WalkApp) {self.a=a;dest=URL(fileURLWithPath:CommandLine.arguments.last!)}
     func setup(){
         setbuf(stdout,nil)
-        if args.contains("--tray-check") {
+        if args.contains("--tray-check") || args.contains("--update-check") {
             a.panel.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline:.now()+35){NSApp.terminate(nil)}
             return
@@ -246,6 +246,19 @@ final class Inspection {
         if began==0 {began=now;cpu=clock()}
         let t=now-began
         ticks+=1
+        if args.contains("--update-check"){
+            let button=a.model.updater
+            if last == -1 && t>0.8 {
+                last=0;shot(a.panel.contentView!,"button")
+                button.press()
+            } else if last==0 && t>1.5 && !button.busy && !button.installing {
+                last=1
+                print("update result",button.note,"version",ControlRoom.version)
+                shot(a.panel.contentView!,"result")
+                DispatchQueue.main.async{self.a.quit()}
+            }
+            return
+        }
         if args.contains("--tray-check"){
             if t>=23 {stop=true;DispatchQueue.main.async{self.a.quit()};return}
             if last != Int(t) {last=Int(t);trayCheck(last)}

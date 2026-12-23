@@ -38,6 +38,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         model=Studio(engine,test:isolated)
         if !testing && isolated && !args.contains("--pair"){model.samples(1)}
         model.onVisibility={ [weak self] show in if show{self?.show()}else{self?.hide()} }
+        model.updater.restart={ [weak self] in self?.quit() }
         installMenu()
         panel=NSWindow(contentRect:NSRect(origin:.zero,size:ControlRoom.size),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
         panel.delegate=self;panel.isReleasedWhenClosed=false
@@ -89,6 +90,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
             }
         }
         tick()
+        model.updater.didStart()
     }
     @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
     @objc func recheck(){desktop.nextRead=0}
@@ -240,7 +242,11 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         test?.check(now)
         #endif
     }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        model?.updater.finishBeforeQuit()==true ? .terminateLater : .terminateNow
+    }
     func applicationWillTerminate(_ note:Notification){
+        model?.updater.stop()
         timer?.invalidate();notice?.dismiss()
         for o in layers{o.hide()}
         engine?.send(15)

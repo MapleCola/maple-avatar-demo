@@ -119,6 +119,7 @@ public partial class Gallery : Window
         Closed += (_, _) =>
         {
             closed = true;
+            updateJob?.Cancel();
             Notice?.Close();
             group.RegisterGallery(0);
             timer.Stop();
@@ -168,6 +169,12 @@ public partial class Gallery : Window
     internal void ExitApp()
     {
         if (closed || exiting) return;
+        if (updateJob != null)
+        {
+            quitAfterDownload = true;
+            updateJob.Cancel();
+            return;
+        }
         exiting = true;
         Close();
     }

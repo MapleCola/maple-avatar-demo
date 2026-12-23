@@ -45,6 +45,7 @@ struct ControlRoom:View {
                 Spacer()
                 if !model.info.saved {Text("설정을 저장하지 못했어요.").foregroundStyle(.orange).font(.caption)}
                 Button{model.onVisibility?(false)} label:{Label("트레이 모드",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
+                UpdateControl(updater:model.updater)
                 Text(Self.version+"  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
             }.padding(.horizontal,13).padding(.vertical,21).frame(width:181).background(.regularMaterial)
             Divider()

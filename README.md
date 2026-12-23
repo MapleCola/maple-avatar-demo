@@ -2,13 +2,19 @@
 
 메이플스토리 캐릭터가 바탕화면에서 창틀을 타고, 작업 표시줄에 걸터앉고, 산책하다 우연히 마주치면 가끔 인사합니다. Windows와 Apple Silicon Mac에서 최대 두 명을 동시에 띄울 수 있습니다.
 
-**1.19.0**부터 두 앱의 이름은 **메이플 펫**입니다. Windows와 Mac에서 왼쪽 메뉴로 산책 설정, 동작 보기, 숙제 표시, 캐릭터 연결을 전환할 수 있습니다. 창의 **×** 또는 **트레이 모드**를 누르면 산책이 계속되고 알림이 나타납니다. **다시 보지 않기**를 체크하면 다음 실행에도 알림을 숨깁니다.
+**1.20.0부터 앱 안에서 업데이트할 수 있습니다.** 1.19.0 이하를 쓰고 있다면 기존 앱을 종료한 뒤 아래에서 운영체제에 맞는 ZIP을 한 번 내려받아 새 폴더에 풀어 주세요. 기존 설정과 저장한 키는 그대로 사용할 수 있습니다.
 
-**1.19.0 다운로드** · [Windows x64 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.19.0/Maple-Pet-1.19.0-win-x64.zip) · [Mac Apple Silicon ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.19.0/Maple-Pet-1.19.0-mac-arm64.zip) · [릴리스 안내](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.19.0) · [SHA-256 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.19.0/Maple-Pet-1.19.0-SHA256SUMS.txt)
+**1.20.0 다운로드** · [Windows x64 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.20.0/Maple-Pet-1.20.0-win-x64.zip) · [Mac Apple Silicon ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.20.0/Maple-Pet-1.20.0-mac-arm64.zip) · [릴리스 안내](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.20.0) · [SHA-256 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.20.0/Maple-Pet-1.20.0-SHA256SUMS.txt)
 
 [Windows 사용법](Windows/README.md) · [macOS 사용법](Mac/README.md) · [macOS 빌드](#macos-빌드)
 
 [실행](#실행) · [움직임 강도](#움직임-강도) · [최종 목표](#최종-목표) · [기술 흐름도](#기술-흐름도) · [로드맵](#로드맵) · [검증 기록](#검증-기록) · [복구](#다시-설치할-때) · [빌드](#소스에서-빌드)
+
+## 앱에서 업데이트하기
+
+왼쪽 아래 **업데이트**를 누르면 최신 정식 버전을 확인합니다. 새 버전이 있으면 파일을 내려받아 검증한 뒤 설치하고 앱을 다시 시작합니다. 입력 중인 내용은 먼저 저장해 주세요. 확인하거나 내려받는 도중에는 같은 버튼을 한 번 더 눌러 취소할 수 있습니다.
+
+평소에는 업데이트를 확인하기 위해 통신하지 않습니다. 설치 폴더에 쓰기 권한이 필요합니다. [업데이트 파일과 복구 방법](UPDATES.md)
 
 ## 실행
 
@@ -17,7 +23,7 @@
 Windows x64용 실행 파일에는 코드 서명이 없어 실행 경고가 나타날 수 있습니다. [Windows 검증 범위](#windows-검증)를 확인하세요.
 
 1. [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/ko-kr/download/dotnet/8.0)가 필요합니다. 설치되어 있다면 바로 다음 단계로 이동하세요.
-2. [Windows 1.19.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.19.0/Maple-Pet-1.19.0-win-x64.zip)을 풀고 **메이플 펫.exe**를 실행하세요. 키 없이 체험하려면 **캐릭터 연결 → 샘플 2명**을 선택하세요. 같은 동작을 명령으로 실행하려면 압축을 푼 폴더에서 PowerShell로 `& '.\메이플 펫.exe' --sample --pair`를 실행하세요.
+2. [Windows 1.20.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.20.0/Maple-Pet-1.20.0-win-x64.zip)을 풀고 **메이플 펫.exe**를 실행하세요. 키 없이 체험하려면 **캐릭터 연결 → 샘플 2명**을 선택하세요. 같은 동작을 명령으로 실행하려면 압축을 푼 폴더에서 PowerShell로 `& '.\메이플 펫.exe' --sample --pair`를 실행하세요.
 3. 내 캐릭터를 쓰려면 **캐릭터 연결**에서 본인의 [NEXON Open API](https://openapi.nexon.com/) 키로 목록을 불러오세요. 레벨 상위 최대 10명 중 한 명이나 두 명을 골라 산책을 시작하세요.
 4. 캐릭터의 몸을 잡아 창 윗선에 놓아 보세요. 발밑에 자리가 있으면 그 창에 섭니다. 투명한 여백과 배지는 클릭을 통과합니다. 몸 위에서도 아래 창을 클릭하려면 트레이의 **캐릭터 바로 드래그**를 끄세요.
 5. 메인 창의 **×**를 누르면 창만 숨기고 알림 영역에 아이콘을 남깁니다. 아이콘을 두 번 누르거나 우클릭해 **동작 보기 열기**를 선택하면 창이 돌아옵니다. 알림을 다시 보려면 트레이에서 **트레이 이동 알림**을 켜세요. 모두 종료하려면 트레이에서 **앱 종료**를 선택하세요.
@@ -52,7 +58,7 @@ Windows와 macOS에서 같은 산책 엔진을 사용합니다. 캐릭터마다 
 
 ### macOS Apple Silicon
 
-macOS 14.4 이상을 사용하는 Apple Silicon Mac에서 [Mac 1.19.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.19.0/Maple-Pet-1.19.0-mac-arm64.zip)의 압축을 풀고 **메이플 펫.app**을 여세요. .NET 런타임이 포함되어 있습니다. Apple 공증을 받지 않은 로컬 서명 앱이므로 실행 경고가 나타날 수 있습니다.
+macOS 14.4 이상을 사용하는 Apple Silicon Mac에서 [Mac 1.20.0 ZIP](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.20.0/Maple-Pet-1.20.0-mac-arm64.zip)의 압축을 풀고 **메이플 펫.app**을 여세요. .NET 런타임이 포함되어 있습니다. Apple 공증을 받지 않은 로컬 서명 앱이므로 실행 경고가 나타날 수 있습니다.
 
 처음에는 오프라인 샘플 두 명으로 시작합니다. 개인 캐릭터를 선택하거나 동작과 숙제 표시를 바꾸려면 [macOS 사용법](Mac/README.md)을 참고하세요. 메뉴 막대의 잎사귀에서 **산책 설정**으로 창을 다시 열거나 **트레이 이동 알림**을 켤 수 있습니다. 완전히 종료하려면 **메이플 펫 종료** 또는 ⌘Q를 사용하세요.
 
@@ -136,6 +142,8 @@ flowchart TD
 
 ### Windows 검증
 
+**1.20.0**은 Mac에서 Windows x64용 단일 실행 파일과 검사 프로젝트를 교차 빌드했습니다. Windows에서 앱 실행과 업데이트 설치·복구는 확인하지 않았습니다.
+
 **1.19.0**은 Mac에서 Windows x64 배포판과 검사 프로젝트를 교차 빌드했습니다. Windows에서의 실행과 트레이 조작은 확인하지 않았습니다.
 
 **1.18.0**은 Mac에서 Windows x64용으로 교차 빌드했습니다. Windows에서 실행하거나 트레이 동작을 직접 확인하지 않았습니다.
@@ -149,6 +157,8 @@ flowchart TD
 1.12.1에서는 기존 602개에 직접 드래그와 발판 탐색 관련 검사 58개를 추가해 비표시 검사 660개가 통과했습니다. 가상 창과 합성 좌표를 사용했으며 실제 Windows의 마우스 캡처와 다른 앱으로의 클릭 전달은 확인이 남아 있습니다. 걷기와 점프·등반의 25가지 조합을 빈 바닥, 낮은 창, 높은 창에서 각각 10분씩 모의 실행했습니다. 이전 설정 복원과 두 캐릭터의 경로 선택, 발판이 사라질 때의 복귀도 확인했습니다. 실제 계정과 실제 바탕화면에서의 최종 외형은 이번 자동 검사의 범위에 포함되지 않습니다. [사용법과 검사 명령](Windows/README.md) · [메모리 측정](Windows/Memory.md)
 
 ### macOS 검증
+
+**1.20.0**은 Mac 자동 검사 370건을 통과했습니다. 공개 릴리스 조회와 다운로드를 확인하고, 별도 시험 폴더에서 로컬 업데이트 파일을 사용해 앱 교체와 재시작, 시작 실패 시 이전 버전 복구, 파일 변조 시 설치 차단을 확인했습니다.
 
 **1.19.0**은 Mac에서 공용 엔진과 설정 검사 352건을 통과했습니다. 오프라인 샘플 두 명을 띄운 시험 앱에서 닫기, 알림 끄기와 다시 켜기, 자동 닫기, 설정 창 복원과 산책 유지 등 14건을 확인했습니다. 실제 계정은 사용하지 않았습니다.
 
@@ -169,7 +179,7 @@ flowchart TD
 
 **Windows**에서는 이전 버전을 종료하고 새 배포 ZIP을 별도 폴더에 푸세요. 본인 키를 직접 입력하거나 키 파일을 선택할 수 있습니다. **키 저장 및 자동 연결**를 선택하고 목록 조회에 성공하면 현재 Windows 사용자용으로 암호화하여 보관합니다. 새 컴퓨터에서는 본인 키로 다시 연결하세요. 설정 파일, 키 파일, 캐릭터 목록은 이슈나 공개 저장소에 첨부하지 마세요.
 
-**macOS**에서는 이전 앱을 종료하고 1.19.0 ZIP의 압축을 풀어 새 앱을 실행하세요. 개인 캐릭터를 쓰려면 캐릭터 연결에서 본인 키를 사용하세요. 키체인 저장은 선택 사항입니다. 기존 1.0 데모의 연동 폴더는 필요하지 않습니다.
+**macOS**에서는 이전 앱을 종료하고 1.20.0 ZIP의 압축을 풀어 새 앱을 실행하세요. 개인 캐릭터를 쓰려면 캐릭터 연결에서 본인 키를 사용하세요. 키체인 저장은 선택 사항입니다. 기존 1.0 데모의 연동 폴더는 필요하지 않습니다.
 
 **macOS 1.0 데모**의 기존 연동은 다음과 같이 복구합니다.
 

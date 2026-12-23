@@ -4,6 +4,14 @@ Windows x64에서 **.NET 8 데스크톱 런타임 x64**를 설치한 뒤 **메�
 
 **걷기**, **점프·등반**, **생활 행동**을 모두 **자동**으로 두면, PC를 쓰는 중에도 캐릭터가 스스로 멈춰 주위를 살피고 걸터앉습니다. 혼자 몸을 움직이다 쉬거나 앞창 근처에서 가볍게 두드리는 시늉을 하기도 합니다. 주변 창을 클릭하거나 움직이지 않습니다.
 
+## 앱에서 업데이트하기
+
+왼쪽 아래 **업데이트**를 누르면 GitHub에서 더 높은 버전의 정식 릴리스를 확인합니다. 새 버전이 있으면 내려받아 검증한 뒤 설치하고 앱을 다시 시작합니다. 확인하거나 내려받는 도중에는 같은 버튼을 눌러 취소할 수 있습니다. 평소에는 버전 확인을 위해 통신하지 않습니다.
+
+1.19.0 이하에서는 업데이트 버튼이 있는 버전을 한 번 직접 설치하세요. 기존 설정과 저장 키의 위치는 그대로 유지됩니다. 저장하지 않은 입력과 현재 산책 위치는 재시작하면 사라집니다.
+
+ZIP을 쓰기 가능한 폴더에 풀고 **메이플 펫.exe**를 원래 파일명 그대로 실행하세요. 앱은 관리자 권한을 요청하지 않습니다. 실행 파일만 교체하므로 함께 받은 문서는 처음 설치한 버전으로 남습니다.
+
 ## 트레이 모드
 
 메인 창의 **×** 또는 왼쪽 아래 **트레이 모드**를 누르면 창이 숨겨지고 산책은 계속됩니다. 알림 영역의 아이콘을 두 번 누르면 창을 다시 열 수 있습니다. 완전히 종료하려면 아이콘을 우클릭해 **앱 종료**를 선택하세요.
@@ -60,7 +68,7 @@ Windows x64에서 **.NET 8 데스크톱 런타임 x64**를 설치한 뒤 **메�
 
 걷는 캐릭터를 바로 잡아 옮길 수 있습니다. 새로 설치해도 따로 켤 필요가 없습니다. 창을 탐색할 때 숨겨진 창이 많거나 다른 화면에 팝업이 있어도 이동할 수 있는 경로를 확인합니다. 이전에 저장한 캐릭터별 산책 설정은 그대로 사용합니다.
 
-**업데이트와 복구** — 기존 실행 파일을 보관하세요. 실행 중인 버전의 트레이 메뉴에서 **앱 종료**를 누른 뒤, 새 ZIP을 다른 폴더에 풀고 그 안의 **메이플 펫.exe**를 실행하세요. 이전 버전으로 돌아갈 때는 새 앱을 종료하고 보관한 실행 파일을 여세요. 설치 프로그램과 관리자 권한은 필요하지 않습니다. 두 버전은 같은 Windows 사용자 설정을 공유하므로 실행본을 바꿔도 직접 변경한 설정은 남습니다.
+**수동 설치와 복구** — 기존 실행 파일을 보관하세요. 실행 중인 버전의 트레이 메뉴에서 **앱 종료**를 누른 뒤, 새 ZIP을 다른 폴더에 풀고 그 안의 **메이플 펫.exe**를 실행하세요. 이전 버전으로 돌아갈 때는 새 앱을 종료하고 보관한 실행 파일을 여세요. 설치 프로그램과 관리자 권한은 필요하지 않습니다. 두 버전은 같은 Windows 사용자 설정을 공유하므로 실행본을 바꿔도 직접 변경한 설정은 남습니다.
 
 **메인 창의 ×** 또는 작업 표시줄의 **창 닫기**를 누르면 산책을 유지한 채 창만 숨깁니다. 산책을 시작하기 전에도 알림 영역의 로봇 아이콘을 두 번 누르거나 우클릭해 **동작 보기 열기**를 선택하면 같은 창을 복원할 수 있습니다. 아이콘이 보이지 않으면 숨겨진 아이콘 목록을 확인하세요.
 
@@ -269,7 +277,7 @@ Windows와 .NET 8 또는 9 SDK를 준비하고 소스의 Windows 폴더에서 Po
 ```powershell
 dotnet build .\Tests\WindowsTests.csproj -c Release
 dotnet .\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.19.0
+dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.20.0
 ```
 
 Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 참조 팩, 앱 호스트 팩을 사용하세요. 이 버전은 맥에서 SDK 8.0.428과 Windows용 8.0.34 팩을 사용해 빌드했습니다. 소스 ZIP을 서로 다른 두 폴더에 풀고 각각 압축을 푼 루트에서 아래를 실행합니다. 필요한 팩이 이미 설치되어 있을 때의 로컬 빌드입니다. 실행본 ZIP에는 실행 파일의 SHA-256이 들어 있습니다.
@@ -278,7 +286,7 @@ Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 
 $flags = @('-c','Release','-p:UseSharedCompilation=false','-p:RestoreSources=.','-p:NuGetAudit=false','-p:DebugType=None','-p:DebugSymbols=false','-p:IncludeSourceRevisionInInformationalVersion=false',"-p:PathMap=$((Get-Location).Path)=/_/src")
 dotnet build Windows/Tests/WindowsTests.csproj @flags -warnaserror
 dotnet .\Windows\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.19.0 -warnaserror -o .\release
+dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.20.0 -warnaserror -o .\release
 Get-FileHash '.\release\메이플 펫.exe', .\Windows\FrameRoute.cs, .\Windows\WalkPolicy.cs, .\Windows\RoutePicker.cs
 ```
 
@@ -306,6 +314,6 @@ Get-FileHash '.\release\메이플 펫.exe', .\Windows\FrameRoute.cs, .\Windows\W
 | `--panel-check` | 실제 편집 창에서 속도를 바꿔 저장한 후 역순 복원 확인. 테스트용 임시 프로필 사용 |
 | `--popup-check` | 시작 메뉴를 열고 닫아 가림과 복원을 확인한 뒤 검사 종료 |
 
-기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.19.0은 Mac에서 Windows x64용 배포판을 빌드했습니다. Windows에서의 실행과 트레이 동작은 검증하지 않았습니다. 공용 행동 코드는 Mac에서만 검사했습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. Roadmap과 Memory의 이전 버전 수치는 해당 버전의 기록입니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
+기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.20.0은 Mac에서 Windows x64용 배포판을 빌드했습니다. Windows에서의 실행과 트레이 동작은 검증하지 않았습니다. 공용 행동 코드는 Mac에서만 검사했습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. Roadmap과 Memory의 이전 버전 수치는 해당 버전의 기록입니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
 
 Data based on NEXON Open API

@@ -10,6 +10,11 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--maple-install")
+        {
+            WindowsInstall.Apply(args);
+            return;
+        }
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         bool isolated = args.Contains("--sample") && args.Contains("--sample-check");
         var preferences = isolated
@@ -27,6 +32,7 @@ internal static class Program
             timeout.Tick += (_, _) => { timeout.Stop(); window.ExitApp(); };
             timeout.Start();
         }
+        window.UpdateButton.IsEnabled = !isolated && !args.Contains("--verify");
         app.MainWindow = window;
         window.Loaded += Start;
         app.Run(window);
@@ -57,6 +63,7 @@ internal static class Program
                 window.Configure(PetSpec.Samples(true), walk);
             else
                 window.Start(null, walk && !connect);
+            if (!verify && !isolated) window.ReportLaunch(args);
             if (connect) window.Dispatcher.InvokeAsync(() =>
             {
                 if (window.IsVisible) window.OpenPicker(walk, start.Automatic);
