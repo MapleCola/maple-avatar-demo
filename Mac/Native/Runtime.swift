@@ -110,6 +110,7 @@ struct Pet:Decodable,Equatable {
     let status,boss,park:String
 }
 struct Snapshot:Decodable,Equatable {
+    let availableUpdate:String?
     let people:[Pet]
     var range,bond:Int
     let drag,trayNotice,saved,busy:Bool

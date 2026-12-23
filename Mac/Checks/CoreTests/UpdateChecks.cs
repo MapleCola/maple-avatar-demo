@@ -5,6 +5,55 @@ using System.Text.Json;
 namespace Avatar;
 internal static partial class Checks
 {
+    sealed class ReleaseHandler(Func<CancellationToken,Task<string>> payload) : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests.Add($"{request.Method} {request.RequestUri}");
+            return new(System.Net.HttpStatusCode.OK) { Content=new StringContent(await payload(token)) };
+        }
+    }
+
+    static async Task CheckNotice(Version current, string good)
+    {
+        var notice=new PetUpdate.StartupNotice();
+        int changes=0;
+        void Changed()=>changes++;
+        var handler=new ReleaseHandler(_=>Task.FromResult(good));
+        await notice.CheckOnce(current,Changed,handler);
+        await notice.CheckOnce(current,Changed,handler);
+        Check(handler.Requests.SequenceEqual(new[]{"GET https://api.github.com/repos/MapleCola/maple-avatar-demo/releases/latest"}),
+            "startup reads release metadata once and never downloads");
+        Check(notice.Available=="1.20.0" && changes==1,"notify once for a compatible newer release");
+        Check(!notice.Observe(new("cancelled","")) && notice.Available=="1.20.0","manual cancellation keeps the known update");
+        Check(notice.Observe(new("current","")) && notice.Available=="","manual check clears outdated notice");
+        Check(notice.Observe(new("error","",Version:"1.21.0")) && notice.Available=="1.21.0",
+            "a failed download still reports a newer compatible release");
+
+        foreach (string? payload in new[]{good.Replace("1.20.0","1.19.0"),good.Replace("1.20.0","1.9.9"),
+                 good.Replace("mac-arm64","win-x64"),"broken",null}) {
+            var silent=new PetUpdate.StartupNotice();
+            await silent.CheckOnce(current,Changed,new ReleaseHandler(_=>Task.FromResult(payload ?? throw new HttpRequestException())));
+            bool valid = payload != null && (payload.Contains("v1.19.0") || payload.Contains("v1.9.9"));
+            Check(silent.Available==(valid ? "" : null),"no dot for same, older, mismatched, invalid or offline");
+        }
+        var pending=new PetUpdate.StartupNotice();
+        var requested=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var check=pending.CheckOnce(current,Changed,new ReleaseHandler(_=>{requested.SetResult();return response.Task;}));
+        await requested.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        pending.Cancel();
+        pending.Observe(new("current",""));
+        response.SetResult(good);
+        await check;
+        Check(pending.Available=="","stale startup response cannot override a manual check");
+        var quitting=new PetUpdate.StartupNotice();
+        quitting.Cancel();
+        await quitting.CheckOnce(current,Changed,handler);
+        Check(handler.Requests.Count==1 && quitting.Available==null,"no request after shutdown");
+    }
+
     static void CheckUpdate()
     {
         var current=new Version(1,19,0);
@@ -16,6 +65,7 @@ internal static partial class Checks
         }
         string hash="sha256:"+new string('a',64);
         var good=Payload("v1.20.0",hash);
+        CheckNotice(current,good).GetAwaiter().GetResult();
         static bool Invalid(Action action) {
             try {action();return false;} catch(InvalidDataException){return true;}
         }

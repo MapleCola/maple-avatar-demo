@@ -26,6 +26,8 @@
        <Path Data="M10,1 A9,9 0 1 0 10,19 A9,9 0 1 0 10,1 M10,5 V14 M6,10 L10,14 14,10"
         Stroke="#53656C" StrokeThickness="1.5" Width="17" Height="17" Stretch="Uniform" Margin="2,0,9,0"/>
        <TextBlock x:Name="UpdateLabel" Text="업데이트" FontSize="13"/>
+       <Ellipse x:Name="UpdateDot" Width="8" Height="8" Fill="#DC2D36" Margin="7,0,0,0"
+        Visibility="Collapsed" VerticalAlignment="Center" IsHitTestVisible="False"/>
       </StackPanel>
      </Button>
      <TextBlock x:Name="UpdateNote" Style="{StaticResource Note}" Visibility="Collapsed"

@@ -63,7 +63,11 @@ internal static class Program
                 window.Configure(PetSpec.Samples(true), walk);
             else
                 window.Start(null, walk && !connect);
-            if (!verify && !isolated) window.ReportLaunch(args);
+            if (!verify && !isolated)
+            {
+                window.ReportLaunch(args);
+                if (!args.Contains("--sample") && !args.Contains("--sample-check")) window.CheckForUpdatesOnLaunch();
+            }
             if (connect) window.Dispatcher.InvokeAsync(() =>
             {
                 if (window.IsVisible) window.OpenPicker(walk, start.Automatic);

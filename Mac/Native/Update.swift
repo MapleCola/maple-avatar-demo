@@ -7,13 +7,20 @@ struct UpdateProgress:Decodable {
 
 struct UpdateControl:View {
     @ObservedObject var updater:PetUpdater
+    let availableVersion:String
+    private var showDot:Bool {!availableVersion.isEmpty && !updater.busy && !updater.installing}
     var body:some View {
         VStack(alignment:.leading,spacing:3) {
             Button(action:updater.press) {
-                Label(updater.label,systemImage:updater.busy ? "xmark.circle":"arrow.down.circle")
-                    .lineLimit(1).padding(.horizontal,7).frame(minHeight:25)
+                HStack(spacing:6) {
+                    Label(updater.label,systemImage:updater.busy ? "xmark.circle":"arrow.down.circle").lineLimit(1)
+                    if showDot {
+                        Circle().fill(Color(nsColor:.systemRed)).frame(width:8,height:8).accessibilityHidden(true)
+                    }
+                }.padding(.horizontal,7).frame(minHeight:25).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(updater.installing)
-             .help(updater.busy ? "다운로드 취소":"새 버전이 있으면 설치 후 다시 시작합니다.")
+             .accessibilityLabel(showDot ? "업데이트, 새 버전 \(availableVersion) 사용 가능" : updater.label)
+             .help(updater.busy ? "다운로드 취소" : showDot ? "새 버전 \(availableVersion) 설치 후 다시 시작합니다." : "새 버전이 있으면 설치 후 다시 시작합니다.")
             if !updater.note.isEmpty {
                 Text(updater.note).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal:false,vertical:true).padding(.leading,7)
