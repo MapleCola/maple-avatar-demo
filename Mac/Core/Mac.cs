@@ -39,6 +39,7 @@ public static class Mac
         image[lane]=bitmap;
         return numbers.GetValue(f,static _=>new(++serial)).Value;
     }
+    static readonly PetUpdate.StartupNotice updateNotice = new();
     static PetUpdate? update;
     static Roster? roster;
     static CancellationTokenSource? listing;
@@ -100,6 +101,7 @@ public static class Mac
         d[57]=error;
     }
     static byte[] State() => JsonSerializer.SerializeToUtf8Bytes(new {
+        availableUpdate=updateNotice.Available,
         people=group.Pets.Select(s=>new {
             name=s.Spec.Caption, lane=s.Lane, sample=s.Spec.Character==null, current=group.Current==s,
             walking=s.WantsWalk, loaded=s.Library.Loaded, failed=s.Library.Failed,
@@ -164,7 +166,7 @@ public static class Mac
                 case 12: viewing=d[0]!=0;group.SetViewer(viewing);break;
                 case 13: group.Focus(group.Pets[(int)d[0]]);break;
                 case 14: group.Space.SetDirectDrag(d[0]!=0);break;
-                case 15: ResetRoster();group.Dispose();return 1;
+                case 15: updateNotice.Cancel();ResetRoster();group.Dispose();return 1;
                 case 16: group.Pets[(int)d[0]].SetWalk(d[1]!=0);break;
                 case 17: group.Pets[(int)d[0]].Retry();break;
                 case 18:
@@ -189,14 +191,21 @@ public static class Mac
                     var launch = JsonSerializer.Deserialize<string[]>(bytes);
                     if (launch?.Length != 2 || !Version.TryParse(launch[0], out var version) ||
                         !Path.IsPathFullyQualified(launch[1])) return -1;
+                    updateNotice.Cancel();
                     update = new PetUpdate(version, launch[1]);
                     return 1;
                 case 26:
                     if (update == null) return -1;
-                    var progress = JsonSerializer.SerializeToUtf8Bytes(update.Progress);
+                    var result = update.Progress;
+                    if (updateNotice.Observe(result)) Notify();
+                    var progress = JsonSerializer.SerializeToUtf8Bytes(result);
                     progress.CopyTo(bytes);
                     return progress.Length;
                 case 27: update?.Cancel();return 1;
+                case 28:
+                    if (!Version.TryParse(Encoding.UTF8.GetString(bytes), out var installed)) return -1;
+                    _ = updateNotice.CheckOnce(installed, Notify);
+                    return 1;
                 default:return -1;
             }
             if(op>9)revision++;

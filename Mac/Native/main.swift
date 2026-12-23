@@ -91,6 +91,11 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         }
         tick()
         model.updater.didStart()
+        var checkVersion = !isolated
+        #if QA
+        if testing && args.contains("--badge-check") {checkVersion=true}
+        #endif
+        if checkVersion {engine.send(28,[],ControlRoom.version)}
     }
     @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
     @objc func recheck(){desktop.nextRead=0}

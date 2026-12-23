@@ -119,6 +119,7 @@ public partial class Gallery : Window
         Closed += (_, _) =>
         {
             closed = true;
+            updateNotice.Cancel();
             updateJob?.Cancel();
             Notice?.Close();
             group.RegisterGallery(0);

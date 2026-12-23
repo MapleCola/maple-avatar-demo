@@ -89,22 +89,78 @@ internal sealed class PetUpdate
         throw new HttpRequestException();
     }
 
+    private static HttpClient Client(Version current, HttpMessageHandler? handler = null)
+    {
+        var http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Maple-Pet/" + current);
+        return http;
+    }
+
+    private static async Task<Asset?> LatestAsset(HttpClient http, Version current, CancellationToken token)
+    {
+        using var response = await Fetch(http, Latest, token);
+        await response.Content.LoadIntoBufferAsync(1024 * 1024).WaitAsync(token);
+        return Select(await response.Content.ReadAsStringAsync(token), current);
+    }
+
+    // Owned by the app, not a view. Only the metadata request runs off the UI context.
+    internal sealed class StartupNotice
+    {
+        private CancellationTokenSource? pending;
+        private bool started;
+        public string? Available { get; private set; } // null until a release has been checked successfully
+
+        public void Cancel()
+        {
+            started = true;
+            pending?.Cancel();
+        }
+
+        public async Task CheckOnce(Version current, Action notify, HttpMessageHandler? handler = null)
+        {
+            if (started) return;
+            started = true;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            pending = timeout;
+            Asset? asset;
+            try
+            {
+                asset = await Task.Run(async () =>
+                {
+                    using var http = Client(current, handler);
+                    return await LatestAsset(http, current, timeout.Token);
+                }, timeout.Token);
+            }
+            catch (Exception) { return; } // The button can retry explicitly, even if launch was offline.
+            finally { pending = null; }
+            if (timeout.IsCancellationRequested) return;
+            Available = asset?.Version ?? "";
+            notify();
+        }
+
+        // Manual checks take priority. Keep a known update if the download fails or is cancelled.
+        public bool Observe(Status result)
+        {
+            if (result.State != "current" && result.Version.Length == 0) return false;
+            if (Available == result.Version) return false;
+            Available = result.Version;
+            return true;
+        }
+    }
+
     private async Task Run(Version current, string parent)
     {
         string? stage = null;
+        string available = "";
+        Status Failure(string text) => new("error", text, Version: available);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("Maple-Pet/" + current);
-            Asset? asset;
-            using (var response = await Fetch(http, Latest, timeout.Token))
-            {
-                await response.Content.LoadIntoBufferAsync(1024 * 1024).WaitAsync(timeout.Token);
-                asset = Select(await response.Content.ReadAsStringAsync(timeout.Token), current);
-            }
+            using var http = Client(current);
+            var asset = await LatestAsset(http, current, timeout.Token);
             if (asset == null) { status = new("current", "새 버전 없음"); return; }
+            available = asset.Version;
             timeout.CancelAfter(TimeSpan.FromMinutes(4));
             status = new("busy", "받는 중 0%");
             string temp = Path.Combine(parent, ".maple-pet-" + Guid.NewGuid().ToString("N"));
@@ -126,10 +182,10 @@ internal sealed class PetUpdate
             status = new("ready", "설치 준비 중", stage, asset.Version);
             stage = null; // The platform installer owns this directory from here.
         }
-        catch (OperationCanceledException) { status = cancel.IsCancellationRequested ? new("cancelled", "") : new("error", "응답 시간 초과"); }
-        catch (HttpRequestException) { status = new("error", "연결 실패 · 다시 시도"); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { status = new("error", "설치 폴더·공간 확인"); }
-        catch (Exception) { status = new("error", "업데이트 파일 확인 실패"); }
+        catch (OperationCanceledException) { status = cancel.IsCancellationRequested ? new("cancelled", "", Version: available) : Failure("응답 시간 초과"); }
+        catch (HttpRequestException) { status = Failure("연결 실패 · 다시 시도"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { status = Failure("설치 폴더·공간 확인"); }
+        catch (Exception) { status = Failure("업데이트 파일 확인 실패"); }
         finally
         {
             if (stage != null) Discard(stage);

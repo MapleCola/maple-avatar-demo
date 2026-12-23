@@ -6,9 +6,11 @@ Windows x64에서 **.NET 8 데스크톱 런타임 x64**를 설치한 뒤 **메�
 
 ## 앱에서 업데이트하기
 
-왼쪽 아래 **업데이트**를 누르면 GitHub에서 더 높은 버전의 정식 릴리스를 확인합니다. 새 버전이 있으면 내려받아 검증한 뒤 설치하고 앱을 다시 시작합니다. 확인하거나 내려받는 도중에는 같은 버튼을 눌러 취소할 수 있습니다. 평소에는 버전 확인을 위해 통신하지 않습니다.
+앱을 실행하면 GitHub에서 최신 정식 버전을 한 번 확인합니다. 이 컴퓨터에 맞는 새 버전이 있으면 왼쪽 아래 **업데이트** 옆에 빨간 점이 나타납니다. 버튼에 마우스를 올리면 새 버전 번호가 보입니다. 다운로드는 버튼을 눌러야 시작됩니다.
 
-1.19.0 이하에서는 업데이트 버튼이 있는 버전을 한 번 직접 설치하세요. 기존 설정과 저장 키의 위치는 그대로 유지됩니다. 저장하지 않은 입력과 현재 산책 위치는 재시작하면 사라집니다.
+인터넷에 연결할 수 없으면 알림 없이 넘어갑니다. 점이 없어도 **업데이트**를 눌러 다시 확인할 수 있습니다. 새 버전이 있으면 파일을 내려받아 검증한 뒤 설치하고 앱을 다시 시작합니다. 확인하거나 내려받는 도중에는 같은 버튼을 눌러 취소할 수 있습니다.
+
+1.20.0에서는 **업데이트**를 직접 눌러 1.21.0을 설치할 수 있습니다. 1.19.0 이하에서는 ZIP을 한 번 직접 내려받아 설치하세요. 기존 설정과 저장 키의 위치는 그대로 유지됩니다. 저장하지 않은 입력과 현재 산책 위치는 재시작하면 사라집니다.
 
 ZIP을 쓰기 가능한 폴더에 풀고 **메이플 펫.exe**를 원래 파일명 그대로 실행하세요. 앱은 관리자 권한을 요청하지 않습니다. 실행 파일만 교체하므로 함께 받은 문서는 처음 설치한 버전으로 남습니다.
 
@@ -277,7 +279,7 @@ Windows와 .NET 8 또는 9 SDK를 준비하고 소스의 Windows 폴더에서 Po
 ```powershell
 dotnet build .\Tests\WindowsTests.csproj -c Release
 dotnet .\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.20.0
+dotnet publish .\AvatarDemo.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:DebugType=None -p:IncludeSourceRevisionInInformationalVersion=false -p:Version=1.21.0
 ```
 
 Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 참조 팩, 앱 호스트 팩을 사용하세요. 이 버전은 맥에서 SDK 8.0.428과 Windows용 8.0.34 팩을 사용해 빌드했습니다. 소스 ZIP을 서로 다른 두 폴더에 풀고 각각 압축을 푼 루트에서 아래를 실행합니다. 필요한 팩이 이미 설치되어 있을 때의 로컬 빌드입니다. 실행본 ZIP에는 실행 파일의 SHA-256이 들어 있습니다.
@@ -286,7 +288,7 @@ Windows에서 별도의 재현 빌드를 비교할 때는 양쪽에 같은 SDK, 
 $flags = @('-c','Release','-p:UseSharedCompilation=false','-p:RestoreSources=.','-p:NuGetAudit=false','-p:DebugType=None','-p:DebugSymbols=false','-p:IncludeSourceRevisionInInformationalVersion=false',"-p:PathMap=$((Get-Location).Path)=/_/src")
 dotnet build Windows/Tests/WindowsTests.csproj @flags -warnaserror
 dotnet .\Windows\Tests\bin\Release\net8.0-windows\WindowsTests.dll
-dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.20.0 -warnaserror -o .\release
+dotnet publish Windows/AvatarDemo.csproj @flags -r win-x64 --self-contained false -p:PublishSingleFile=true -p:EnableSingleFileAnalyzer=false -p:Version=1.21.0 -warnaserror -o .\release
 Get-FileHash '.\release\메이플 펫.exe', .\Windows\FrameRoute.cs, .\Windows\WalkPolicy.cs, .\Windows\RoutePicker.cs
 ```
 
@@ -314,6 +316,6 @@ Get-FileHash '.\release\메이플 펫.exe', .\Windows\FrameRoute.cs, .\Windows\W
 | `--panel-check` | 실제 편집 창에서 속도를 바꿔 저장한 후 역순 복원 확인. 테스트용 임시 프로필 사용 |
 | `--popup-check` | 시작 메뉴를 열고 닫아 가림과 복원을 확인한 뒤 검사 종료 |
 
-기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.20.0은 Mac에서 Windows x64용 배포판을 빌드했습니다. Windows에서의 실행과 트레이 동작은 검증하지 않았습니다. 공용 행동 코드는 Mac에서만 검사했습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. Roadmap과 Memory의 이전 버전 수치는 해당 버전의 기록입니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
+기존 앱의 `--verify`와 테스트의 `--desktop`도 창을 표시합니다. v1.21.0은 Mac에서 Windows x64용 배포판을 빌드했습니다. Windows에서의 실행과 트레이 동작은 검증하지 않았습니다. 공용 행동 코드는 Mac에서만 검사했습니다. 실제 계정, 외형과 스케줄러도 사용하지 않았습니다. Roadmap과 Memory의 이전 버전 수치는 해당 버전의 기록입니다. [화면 확인과 수치 검증의 구분](Roadmap.md)을 참고하세요.
 
 Data based on NEXON Open API

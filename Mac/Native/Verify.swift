@@ -16,7 +16,7 @@ final class Inspection {
     init(_ a:WalkApp) {self.a=a;dest=URL(fileURLWithPath:CommandLine.arguments.last!)}
     func setup(){
         setbuf(stdout,nil)
-        if args.contains("--tray-check") || args.contains("--update-check") {
+        if args.contains("--tray-check") || args.contains("--update-check") || args.contains("--badge-check") {
             a.panel.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline:.now()+35){NSApp.terminate(nil)}
             return
@@ -240,12 +240,35 @@ final class Inspection {
         default:break
         }
     }
+    private func captureNotice(_ name:String){
+        let updater=a.model.updater
+        print(name,"installed",ControlRoom.version,"available",a.model.info.availableUpdate ?? "unknown",
+              "busy",updater.busy,"installing",updater.installing,"note",updater.note)
+        shot(a.panel.contentView!,name)
+    }
     func check(_ now:Double){
         guard !stop else{return}
         if #available(macOS 15.0,*),let movie=movie as? Movie,!movie.started{return}
         if began==0 {began=now;cpu=clock()}
         let t=now-began
         ticks+=1
+        if args.contains("--badge-check"){
+            if last == -1 && (a.model.info.availableUpdate != nil || t>10) {
+                last=0
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.5){ [self] in
+                    captureNotice("badge")
+                    a.conceal()
+                    DispatchQueue.main.asyncAfter(deadline:.now()+1.4){ [self] in
+                        a.show()
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){ [self] in
+                            captureNotice("reopened")
+                            a.quit()
+                        }
+                    }
+                }
+            }
+            return
+        }
         if args.contains("--update-check"){
             let button=a.model.updater
             if last == -1 && t>0.8 {

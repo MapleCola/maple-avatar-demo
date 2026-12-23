@@ -11,8 +11,27 @@ namespace Avatar;
 
 public partial class Gallery
 {
+    private readonly PetUpdate.StartupNotice updateNotice = new();
     private PetUpdate? updateJob;
     private bool quitAfterDownload;
+
+    private static Version InstalledVersion()
+    {
+        var version = typeof(Gallery).Assembly.GetName().Version!;
+        return new Version(version.Major, version.Minor, version.Build);
+    }
+
+    internal void CheckForUpdatesOnLaunch() => _ = updateNotice.CheckOnce(InstalledVersion(), RefreshUpdateBadge);
+
+    private void RefreshUpdateBadge()
+    {
+        var next = updateNotice.Available;
+        bool show = updateJob == null && !string.IsNullOrEmpty(next);
+        UpdateDot.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetItemStatus(UpdateButton, show ? $"새 버전 {next} 사용 가능" : "");
+        UpdateButton.ToolTip = updateJob != null ? "다운로드 취소" :
+            show ? $"새 버전 {next} 설치 후 다시 시작합니다." : "새 버전이 있으면 설치 후 다시 시작합니다.";
+    }
 
     private void UpdateStatus(string text)
     {
@@ -39,9 +58,9 @@ public partial class Gallery
             return;
         }
         UpdateStatus("");
-        var version = typeof(Gallery).Assembly.GetName().Version!;
-        var job = updateJob = new PetUpdate(new Version(version.Major, version.Minor, version.Build), parent);
-        UpdateButton.ToolTip = "다운로드 취소";
+        updateNotice.Cancel();
+        var job = updateJob = new PetUpdate(InstalledVersion(), parent);
+        RefreshUpdateBadge();
         while (!job.Completion.IsCompleted)
         {
             if (UpdateButton.IsEnabled) UpdateLabel.Text = job.Progress.Text + "  ×";
@@ -68,7 +87,8 @@ public partial class Gallery
         else if (!cancelled) UpdateStatus(result.Text);
         updateJob = null;
         UpdateLabel.Text = "업데이트";
-        UpdateButton.ToolTip = "새 버전이 있으면 설치 후 다시 시작합니다.";
+        updateNotice.Observe(result);
+        RefreshUpdateBadge();
         UpdateButton.IsEnabled = true;
         if (quitAfterDownload) ExitApp();
     }
