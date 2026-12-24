@@ -2,20 +2,18 @@
 
 메이플스토리 캐릭터를 최대 두 명까지 바탕화면에 띄울 수 있습니다. 캐릭터들은 각자 창틀을 오르내리고, 피곤하면 앉아 쉬고, 우연히 마주치면 가끔 인사합니다.
 
-## 다운로드 · 1.22.0
+## 다운로드 · 1.23.0
 
 | 다운로드 | 실행 조건 | 압축을 풀고 열 파일 |
 | --- | --- | --- |
-| [Windows x64](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.22.0/Maple-Pet-1.22.0-win-x64.zip) | [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/ko-kr/download/dotnet/8.0) | `메이플 펫.exe` |
-| [Mac · Apple Silicon](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.22.0/Maple-Pet-1.22.0-mac-arm64.zip) | macOS 14.4 이상 | `메이플 펫.app` |
+| [Windows x64](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.23.0/Maple-Pet-1.23.0-win-x64.zip) | [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/ko-kr/download/dotnet/8.0) | `메이플 펫.exe` |
+| [Mac · Apple Silicon](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.23.0/Maple-Pet-1.23.0-mac-arm64.zip) | macOS 14.4 이상 | `메이플 펫.app` |
 
 Windows 실행 파일은 서명이 없고 Mac 앱은 Apple 공증을 받지 않아 실행 경고가 나타날 수 있습니다. Windows판은 Mac에서 빌드했으며 실제 Windows 환경에서의 실행은 확인하지 않았습니다.
 
-[릴리스 안내](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.22.0) · [SHA-256 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.22.0/Maple-Pet-1.22.0-SHA256SUMS.txt)
+[릴리스 안내](https://github.com/MapleCola/maple-avatar-demo/releases/tag/v1.23.0) · [SHA-256 체크섬](https://github.com/MapleCola/maple-avatar-demo/releases/download/v1.23.0/Maple-Pet-1.23.0-SHA256SUMS.txt)
 
-## 시험판 소스 · main
-
-위에서 내려받는 **1.22.0**에는 아래 기능이 포함되어 있지 않습니다. 시험판을 직접 빌드하려면 [Windows 안내](Windows/README.md) 또는 [Mac 안내](Mac/BUILD.md)를 참고하세요. 시험판의 앱 버전 표시는 아직 1.22.0입니다.
+## 1.23.0에서 달라진 점
 
 - 창을 오르는 펫을 잡아 아래로 끌어내리면 모든 펫이 5분 동안 그 창에 자동으로 오르지 않습니다.
 - 사용 중인 창에는 오르지 않습니다. 게임 창과 블랙리스트에 넣은 창은 뒤로 지나가고, 창을 최대화하면 그 화면에서 펫이 가려집니다.
