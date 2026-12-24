@@ -20,15 +20,18 @@ public partial class SocialDialog : Window
             chooser.ItemsSource = SocialText.Traits;
             chooser.SelectedIndex = (int)pet.Actor.Trait;
             var walk = i == 0 ? FirstWalk : SecondWalk;
+            var climb = i == 0 ? FirstClimb : SecondClimb;
             var jump = i == 0 ? FirstJump : SecondJump;
             var life = i == 0 ? FirstLife : SecondLife;
-            walk.ItemsSource = jump.ItemsSource = life.ItemsSource = Activity.Labels;
+            walk.ItemsSource = jump.ItemsSource = climb.ItemsSource = life.ItemsSource = Activity.Labels;
             life.SelectedIndex = Activity.Index(pet.Actor.Options.Lifestyle);
             AutomationProperties.SetName(life,pet.Spec.Caption + " 생활 행동");
             walk.SelectedIndex = Activity.Index(pet.Actor.Options.Walking);
+            climb.SelectedIndex = Activity.Index(pet.Actor.Options.RailLevel);
             jump.SelectedIndex = Activity.Index(pet.Actor.Options.Jumping);
             AutomationProperties.SetName(walk,pet.Spec.Caption + " 걷기");
-            AutomationProperties.SetName(jump,pet.Spec.Caption + " 점프·등반");
+            AutomationProperties.SetName(jump,pet.Spec.Caption + " 점프");
+            AutomationProperties.SetName(climb,pet.Spec.Caption + " 밧줄·사다리");
             var speed = i == 0 ? FirstSpeed : SecondSpeed;
             for (int value = 75; value <= 125; value += 5) speed.Items.Add($"{value}%");
             speed.SelectedIndex = (pet.Actor.SpeedPercent - 75) / 5;
@@ -83,9 +86,9 @@ public partial class SocialDialog : Window
             WalkTrack.Smallest + FirstSize.SelectedIndex * WalkTrack.SizeStep,
             pair ? WalkTrack.Smallest + SecondSize.SelectedIndex * WalkTrack.SizeStep : null,
             new WalkOptions(FirstHigh.IsChecked == true, group.Pets[0].Actor.Options.FramesPerSecond,
-                Activity.At(FirstWalk.SelectedIndex),Activity.At(FirstJump.SelectedIndex),Activity.At(FirstLife.SelectedIndex)),
+                Activity.At(FirstWalk.SelectedIndex),Activity.At(FirstJump.SelectedIndex),Activity.At(FirstLife.SelectedIndex),Activity.At(FirstClimb.SelectedIndex)),
             pair ? new WalkOptions(SecondHigh.IsChecked == true, group.Pets[1].Actor.Options.FramesPerSecond,
-                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex),Activity.At(SecondLife.SelectedIndex)) : null,
+                Activity.At(SecondWalk.SelectedIndex),Activity.At(SecondJump.SelectedIndex),Activity.At(SecondLife.SelectedIndex),Activity.At(SecondClimb.SelectedIndex)) : null,
             pair ? (NoticeRange)DistanceChoice.SelectedIndex : null);
     }
 

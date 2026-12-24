@@ -55,6 +55,7 @@ public partial class Gallery : Window
         InitializeComponent();
         group.Configure(PetSpec.Samples(false), false, false);
         group.Changed += OnPetChanged;
+        group.DetailRequested += OpenDetails;
         group.Space.ModeChanged += UpdateCards;
         BuildCards();
         var work = SystemParameters.WorkArea;
@@ -126,6 +127,7 @@ public partial class Gallery : Window
             timer.Stop();
             timer.Tick -= OnTick;
             group.Changed -= OnPetChanged;
+            group.DetailRequested -= OpenDetails;
             group.Space.ModeChanged -= UpdateCards;
             LeavePage();
             roster = null;
@@ -268,13 +270,13 @@ public partial class Gallery : Window
     {
         if (index < 0 || index >= group.Pets.Count || Active == group.Pets[index]) return;
         SettingsPage.FinishDrag();
-        DisconnectTasks();
+        HomePage.Unbind();
         group.Focus(group.Pets[index]);
         last = time.Elapsed.TotalSeconds;
         if (!suspended)
         {
             if (page == StudioPage.Walk) SettingsPage.Bind(group);
-            if (page == StudioPage.Tasks) ConnectTasks();
+            if (page == StudioPage.Home) HomePage.Bind(Active);
             Refresh();
         }
     }
@@ -291,8 +293,9 @@ public partial class Gallery : Window
         WalkButton.Content = group.Pets.All(p => p.WantsWalk) ? "모두 중지" : "함께 산책";
         if (page == StudioPage.Walk) SettingsPage.Sync(group);
         SettingsPage.MoveButton.IsChecked = group.Space.DirectDrag;
+        SettingsPage.TrayAlerts.IsChecked = group.Settings.ShowTrayNotice;
         SaveWarning.Visibility = group.Settings.Saved ? Visibility.Collapsed : Visibility.Visible;
-        string? problem = Active.WalkError ?? failure ??
+        string? problem = Active.WalkError ?? failure ?? Active.ExpressionError ??
             (Library.Failed > 0 ? "일부 동작을 받지 못했어요." : null);
         ProblemText.Text = problem;
         ProblemBar.Visibility = problem != null && page != StudioPage.Connect ? Visibility.Visible : Visibility.Collapsed;
@@ -321,20 +324,33 @@ public partial class Gallery : Window
     internal void Start(Selection? input, bool onlyWalk = false)
         => Configure([new PetSpec(input)], onlyWalk);
 
-    internal void Configure(PetSpec[] choices, bool onlyWalk, bool startWalk = false)
+    internal void Configure(PetSpec[] choices, bool onlyWalk, bool startWalk = false, bool selectFirst = false)
     {
         SettingsPage.FinishDrag();
-        DisconnectTasks();
+        HomePage.Unbind();
         configuring = true;
         hideOnWalk = suspended = onlyWalk;
-        if (onlyWalk) { timer.Stop(); ClearImages(); }
-        try { group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length == 2); }
+        WalkWait.Visibility = onlyWalk ? Visibility.Visible : Visibility.Collapsed;
+        if (onlyWalk)
+        {
+            timer.Stop();
+            ClearImages();
+            PageTitle.Text = (string)tabs[(int)page].Content;
+            Mode.Visibility = Visibility.Collapsed;
+            ProblemBar.Visibility = Visibility.Collapsed;
+        }
+        try
+        {
+            group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length == 2);
+            if (selectFirst) group.Focus(group.Pets[0]);
+        }
         finally { configuring = false; }
         // A paused solo session can now start without ever opening the viewer.
         if (!onlyWalk && page != StudioPage.Motions && !startWalk && choices.Length == 1) group.Settings.Save();
         last = time.Elapsed.TotalSeconds;
         SettingsPage.Bind(group);
-        if (!suspended && page == StudioPage.Tasks) ConnectTasks();
+        if (onlyWalk) UpdateCards();
+        if (!suspended && page == StudioPage.Home) HomePage.Bind(Active);
         OnPetChanged(Active);
     }
 
@@ -420,6 +436,7 @@ public partial class Gallery : Window
     {
         if (suspended) return;
         UpdateCards();
+        if (page == StudioPage.Home) HomePage.RefreshImage();
         if (page != StudioPage.Motions) return;
         var m = Player.Motion;
         Library.Display(m.Id);

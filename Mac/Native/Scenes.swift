@@ -196,9 +196,11 @@ final class Painted:NSView {
         let center=bounds.midX
         let mint=NSColor(srgbRed:0.56,green:1,blue:0.89,alpha:1)
         let lilac=NSColor(srgbRed:0.89,green:0.82,blue:1,alpha:1)
-        label("메이플 펫    /    macOS  "+ControlRoom.version+"    /    "+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
+        let intro=legend[1].isEmpty && legend[2].isEmpty && subviews.isEmpty
+        let header=intro ? "메이플 펫    /    macOS 시험판    /    " : "메이플 펫    /    macOS  "+ControlRoom.version+"    /    "
+        label(header+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
         label(legend[0],center,57,34,.white,.bold)
-        if !subviews.isEmpty {return}
+        if !subviews.isEmpty || intro {return}
         for i in 0..<2 {
             let x=center+(i==0 ? -212.0:212.0)
             NSColor(srgbRed:0.075,green:0.106,blue:0.24,alpha:0.8).setFill()
@@ -225,6 +227,7 @@ final class Portrait:NSView {
     var lane=0
     var key=0.0, next=0.0
     var image:CGImage?
+    var title:String?
     var caption="",mood="",cadence=""
     var facing=false, dreaming=false
     func update(_ sprite:SpriteView,_ d:[Double],_ i:Int){
@@ -267,7 +270,7 @@ final class Portrait:NSView {
         func label(_ text:String,_ x:Double,_ y:Double,_ size:Double,_ color:NSColor,_ weight:NSFont.Weight) {
             (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color])
         }
-        label(lane==0 ? "민트   /   활발":"보라   /   조용",135,14,16,tint,.semibold)
+        label(title ?? (lane==0 ? "민트   /   활발":"보라   /   조용"),135,14,16,tint,.semibold)
         label(caption,135,39,25,.white,.bold)
         if !cadence.isEmpty {label(cadence,292,43,20,tint,.bold)}
         label(mood,135,80,16,.white.withAlphaComponent(0.86),.medium)

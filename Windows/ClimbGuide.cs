@@ -10,7 +10,7 @@ internal readonly record struct GuideLayout(bool Rope,double X,double First,doub
 {
     public static Rect View(ClimbDrawing? drawing,Rect host,Rect work,double scale)
     {
-        if (drawing is not { } d || d.Pose.Phase is RailPhase.Crest or RailPhase.Arrive or RailPhase.Back ||
+        if (drawing is not { } d || d.Pose.Finished || d.Pose.Phase==RailPhase.Crest ||
             scale<=0) return host;
         double gap=d.Route.Start-d.Route.Join;
         if (gap>0 && gap<=320*scale && d.Pose.Y>d.Route.Join-64*scale)
@@ -25,7 +25,7 @@ internal readonly record struct GuideLayout(bool Rope,double X,double First,doub
     }
     public static GuideLayout? Plan(ClimbDrawing? drawing,Rect host,double scale)
     {
-        if(drawing is not { } d || d.Pose.Phase is RailPhase.Crest or RailPhase.Arrive or RailPhase.Back || scale<=0) return null;
+        if(drawing is not { } d || d.Pose.Finished || d.Pose.Phase==RailPhase.Crest || scale<=0) return null;
         double y=d.Pose.Y,join=d.Route.Join,start=d.Route.Start;
         double u=Math.Clamp((y-join+64*scale)/(64*scale),0,1);
         double top=Math.Max(host.Top,Math.Max(d.Route.Top-50*scale,Math.Min(join,y-95*scale)));

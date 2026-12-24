@@ -13,7 +13,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     var desktop=Desktop()
     var layers=[Overlay]()
     var data=[Double](repeating:0,count:64)
-    var badgeRevision = -1.0
+    let quickTasks=TaskPanel()
     var lastState=true
     var testing=false
     var isolated=false
@@ -45,13 +45,14 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         panel.title="메이플 펫"
         panel.setContentSize(ControlRoom.size);panel.center()
         desktop.inspector=panel.windowNumber
+        desktop.ownIDs.insert(quickTasks.windowNumber)
         for i in 0..<2 {
             let o=Overlay(i)
             desktop.ownIDs.insert(o.host.windowNumber)
-            desktop.ownIDs.insert(o.badge.windowNumber)
             o.sprite.onMouse={ [weak self] op,p in
                 guard let self else{return false}
                 let now=CACurrentMediaTime()
+                if op==31 {return self.openTasks(i,p,now)}
                 if op==9 {self.desktop.update(self.engine,now,false,true)}
                 return self.engine.send(op,[Double(i),p.x,p.y,now])>0
             }
@@ -62,7 +63,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         NotificationCenter.default.addObserver(self,selector:#selector(power),name:.NSProcessInfoPowerStateDidChange,object:nil)
         power()
         #if QA
-        if testing {data=[Double](repeating:0,count:76);test=Inspection(self);test?.setup()}
+        if testing {data=[Double](repeating:0,count:78);test=Inspection(self);test?.setup()}
         #endif
         if testing || !args.contains("--walk"){show()}
         if !isolated && model.reconnect {model.page=3;show();model.stored()}
@@ -99,6 +100,19 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
     @objc func recheck(){desktop.nextRead=0}
+    private func openTasks(_ lane:Int, _ point:CGPoint, _ now:Double)->Bool {
+        quickTasks.dismiss(respond:false)
+        guard let pet=model.info.people.first(where:{$0.lane==lane && $0.walking}),
+              let screen=layers[lane].host.screen ?? NSScreen.main,
+              engine.send(31,[Double(lane),point.x,point.y,now,Double(pet.ticket)])>0 else{return false}
+        model.refresh()
+        let actual=CGPoint(x:point.x,y:desktop.ceiling-point.y)
+        let selected=NSScreen.screens.first(where:{$0.visibleFrame.contains(actual)}) ?? screen
+        let other=layers[1-lane].host
+        quickTasks.present(pet,model,at:actual,near:layers[lane].host.frame,on:selected,
+                           avoiding:other.isVisible ? other.frame : nil)
+        return true
+    }
     @objc func show(){
         guard let panel else{return}
         notice?.dismiss()
@@ -145,9 +159,9 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         guard sender===panel else{return true}
         hide();return false
     }
-    @objc func controls(){model.page=0;show()}
+    @objc func controls(){model.page=2;show()}
     @objc func motions(){model.page=1;show()}
-    @objc func progress(){model.page=2;show()}
+    @objc func progress(){model.page=0;show()}
     @objc func grab(){engine.send(14,[model.info.drag ? 0:1]);model.refresh()}
     @objc func one(_ sender:NSMenuItem){
         let i=sender.tag
@@ -164,10 +178,10 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         func add(_ t:String,_ s:Selector,_ key:String="")->NSMenuItem{
             let m=menu.addItem(withTitle:t,action:s,keyEquivalent:key);m.target=self;return m
         }
-        _=add("산책 설정",#selector(controls),",")
+        _=add("내 캐릭터",#selector(progress))
         _=add("동작 보기",#selector(motions))
-        _=add("숙제 표시",#selector(progress))
-        add("캐릭터 바로 드래그",#selector(grab)).state=model.info.drag ? .on:.off
+        _=add("설정",#selector(controls),",")
+        add("클릭과 드래그",#selector(grab)).state=model.info.drag ? .on:.off
         menu.addItem(.separator())
         for (i,p) in model.info.people.enumerated(){
             add(p.name+(p.walking ? "  ·  중지":"  ·  시작"),#selector(one(_:))).tag=i
@@ -181,7 +195,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     func installMenu(){
         func actions()->NSMenu {
             let menu=NSMenu()
-            for (title,action,key) in [("산책 설정 열기",#selector(controls),","),("트레이 모드",#selector(hide),"h"),("메이플 펫 종료",#selector(quit),"q")] {
+            for (title,action,key) in [("설정 열기",#selector(controls),","),("트레이 모드",#selector(hide),"h"),("메이플 펫 종료",#selector(quit),"q")] {
                 if key=="q"{menu.addItem(.separator())}
                 menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=self
             }
@@ -209,31 +223,24 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         guard !busy else{return}
         busy=true;defer{busy=false}
         let now=CACurrentMediaTime()
-        model.editing(model.page==2 && panel.isVisible && !panel.isMiniaturized)
+        model.editing(model.page==0 && panel.isVisible && !panel.isMiniaturized)
         model.viewer(model.page==1 && panel.isVisible && !panel.isMiniaturized)
         let live=model.info.people.contains{$0.walking}
         if live || lastState {desktop.update(engine,now,hz==10,!lastState);lastState=live}
         data[0]=now
         guard engine.frame(&data) else{pace(10);return}
         model.update(data)
-        if badgeRevision != data[52] {
-            badgeRevision=data[52]
-            for o in layers {
-                o.badgeValue=""
-                if let pet=model.info.people.first(where:{$0.lane==o.lane}),pet.badges & 1 != 0 {
-                    var parts=[String]()
-                    if pet.badges & 2 != 0 {parts.append(pet.boss)}
-                    if pet.badges & 4 != 0 {parts.append(pet.park)}
-                    o.badgeValue=parts.joined(separator:"  ·  ")
-                }
+        if let pet=quickTasks.pet {
+            let k=pet.lane*24
+            if !model.info.drag || data[k]<=0 ||
+                !model.info.people.contains(where:{$0.ticket==pet.ticket && $0.menu && $0.walking}) {
+                quickTasks.dismiss(respond:false)
             }
         }
         let pt=globalPointer(desktop.ceiling)
-        var prev=CGRect.zero
         for o in layers {
-            if o.sprite.held && !testing && NSEvent.pressedMouseButtons & 1==0 {o.sprite.releaseMouse()}
-            o.update(data,engine,desktop.ceiling,pt,desktop.work,prev)
-            prev=o.badgeRect
+            if o.sprite.held && !testing {o.sprite.checkCapture(now)}
+            o.update(data,engine,desktop.ceiling,pt)
         }
         let sleeping=data[23]>0 || data[47]>0
         // Keep full cadence while any actor needs movement, reaction or drag.
@@ -252,7 +259,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     func applicationWillTerminate(_ note:Notification){
         model?.updater.stop()
-        timer?.invalidate();notice?.dismiss()
+        timer?.invalidate();notice?.dismiss();quickTasks.dismiss(respond:false)
         for o in layers{o.hide()}
         engine?.send(15)
     }

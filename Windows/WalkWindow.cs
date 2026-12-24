@@ -47,26 +47,11 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private double dpi, last;
     private int lastX = int.MinValue, lastY = int.MinValue;
     private Walker? actor;
-    private Homework? homework;
-    private TaskBadge? badge;
-    private BadgeOverlay? badgeHost;
+    private PetSession? session;
+    private PetMenu? menu;
     private Size previousSize;
     private Point spriteOffset = new(double.NaN, double.NaN);
-    public void BindHomework(Homework tracker)
-    {
-        homework = tracker;
-        tracker.Changed += BadgeChanged;
-        BadgeChanged();
-    }
-    private void BadgeChanged()
-    {
-        if (closed || homework == null) return;
-        if (badge == null && homework.Enabled)
-        {
-            badge = new TaskBadge();
-        }
-        badge?.Update(homework);
-    }
+    public void BindSession(PetSession pet) => session = pet;
     private bool resize, closed;
     private readonly int lane;
     internal Pose Current { get; private set; }
@@ -76,7 +61,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     internal double SourceScale => path.Scale;
     internal TravelMode Travel { get; private set; }
     internal bool Released => closed && painted == null && source == null && !subscribed && setAir == null && air == null && actor == null && rest == null &&
-        setRest == null && homework == null && badge == null && badgeHost==null && !gesture.Pressed && sprite.Source == null && frames.Length == 0 && hwnd == 0;
+        setRest == null && session == null && menu == null && !gesture.Pressed && sprite.Source == null && frames.Length == 0 && hwnd == 0;
 
     public void Bind(Walker walker)
     {
@@ -104,20 +89,27 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private void RefreshInput()
     {
         if (closed || hwnd==0) return;
+        if (menu != null && (session?.MenuOpen != true || actor?.Space.DirectDrag != true))
+            menu.Dismiss(false);
         bool active=actor!=null && (actor.Space.IsHeld(actor) ||
-            painted.HasValue && DirectDrag.Available(actor));
-        if (accepting==active) return;
+            painted.HasValue && DirectDrag.CanPress(actor));
+        var pointer=active ? actor!.InTransit && !actor.Space.IsHeld(actor) ? Cursors.Hand : Cursors.SizeAll : null;
+        if (accepting==active)
+        {
+            if(Cursor!=pointer) Cursor=pointer;
+            return;
+        }
         SetStyle(hwnd,ExtendedStyle,InputStyle(GetStyle(hwnd),active));
         if (((GetStyle(hwnd)&PassThrough)==0)!=active) return;
         accepting=IsHitTestVisible=active;
-        Cursor=active ? Cursors.SizeAll : null;
+        Cursor=pointer;
     }
 
     private Point Physical(MouseEventArgs args) => PointToScreen(args.GetPosition(this));
 
     private bool HasPixel(Point pointer) =>
-        painted is { } drawing && actor!=null && DirectDrag.Available(actor) &&
-        DirectDrag.Hits(drawing,pointer,path.Scale,Current.Right,actor.Badge,hitPixel);
+        painted is { } drawing && actor!=null && DirectDrag.CanPress(actor) &&
+        DirectDrag.Hits(drawing,pointer,path.Scale,Current.Right,hitPixel);
 
     private IntPtr HitTestOverlay(IntPtr handle, int message, IntPtr w, IntPtr l, ref bool handled)
     {
@@ -156,7 +148,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
         if (e.LeftButton!=MouseButtonState.Pressed)
         {
-            if (actor.Space.IsHeld(actor)) driver.Move(Physical(e));
+            gesture.Finish(actor,driver,Physical(e),MeetingSpace.Clock);
             CancelPress();
         }
         else if (!gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock)) CancelPress();
@@ -167,7 +159,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     {
         base.OnMouseLeftButtonUp(e);
         if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
-        gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock);
+        gesture.Finish(actor,driver,Physical(e),MeetingSpace.Clock);
         CancelPress();
         e.Handled=true;
     }
@@ -175,9 +167,30 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonDown(e);
-        if (!gesture.Pressed) return;
-        CancelPress();
-        e.Handled=true;
+        // Right-click during a press keeps its older, cancel-only meaning.
+        if (gesture.Pressed || IsMouseCaptured)
+        {
+            CancelPress();
+            e.Handled = true;
+            return;
+        }
+        if (closed || !accepting || session == null || menu != null || painted is not { } drawing) return;
+        var pointer = Physical(e);
+        var target = session;
+        if (!HasPixel(pointer) || !target.OpenMenu()) return;
+        e.Handled = true;
+        try
+        {
+            var panel = menu = new PetMenu(this, target, pointer, drawing.Ink);
+            panel.Closed += (_, _) => { if (menu == panel) menu = null; };
+            panel.Show();
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            menu?.Dismiss(false);
+            menu = null;
+            target.CloseMenu(false);
+        }
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
@@ -196,7 +209,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (Mouse.LeftButton!=MouseButtonState.Pressed)
         {
             // The render clock may see the release before WPF delivers MouseUp.
-            if (actor.Space.IsHeld(actor)) driver.Move(pointer);
+            gesture.Finish(actor,driver,pointer,now);
             CancelPress();
         }
         else if (!gesture.Track(actor,driver,pointer,now)) CancelPress();
@@ -250,6 +263,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             subscribed = true;
             this.scene.Clock.Add(UpdatePosition);
         };
+        Closing += (_, _) => menu?.Dismiss(false);
         Closed += (_, _) =>
         {
             closed = true;
@@ -267,11 +281,9 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
                 actor.Space.ModeChanged -= RefreshInput;
             }
             actor = null;
-            if (homework != null) homework.Changed -= BadgeChanged;
-            homework = null;
-            badgeHost?.Dispose();
-            badgeHost=null;
-            badge = null;
+            session?.CloseMenu(false);
+            session = null;
+            menu = null;
             guide.Update(null,Rect.Empty,1,1);
             sprite.Source = null;
             canvas.Clip = null;
@@ -326,14 +338,13 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         }
         bool idle = scene.Resting;
         bool returned = !idle && cycle.Resting;
-        if (idle != cycle.Resting)
-        {
-            setRest?.Invoke(idle);
-            scene.Clock.Throttle(idle);
-        }
+        if (idle != cycle.Resting) scene.Clock.Throttle(idle);
+        var lifestyle=actor?.Options.Lifestyle ?? Intensity.Auto;
+        bool showRest=idle && lifestyle!=Intensity.Off;
+        if (rest?.Active!=showRest) setRest?.Invoke(showRest);
         double dt = last == 0 ? 0 : MotionV4.Delta(now - last);
         last = now;
-        var step = cycle.Advance(dt, idle, rest,actor?.Tempo.Scale??1);
+        var step = cycle.Advance(dt, idle, rest,actor?.Tempo.Scale??1,lifestyle);
         var areaValue = area.Value;
         var result = actor != null
             ? driver.Advance(scene, areaValue, actor, step, idle, returned, dt, now)
@@ -355,36 +366,18 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         Travel = result.Foot.Mode;
         var chosen = drawing.Image;
         var original = drawing.Box;
-        var placed = new BadgePlan(original, Rect.Empty);
-        if (actor != null)
-        {
-            // Reserve the entire opaque envelope, including weapons and the highest alternate pose.
-            double top = drawing.ContactY - (200 - Math.Min(bounds.Top, chosen.Bounds.Y)) * path.Scale;
-            actor.Body = new Rect(original.X, Math.Floor(top), original.Width, Math.Max(1, original.Bottom - Math.Floor(top)));
-            if (badge != null && !actor.Space.Moving && badge.ContentSize.Width > 0)
-            {
-                var neighbor = actor.Space.Other(actor);
-                placed = BadgePlan.Place(areaValue.Work, original, actor.Body, badge.ContentSize,
-                    areaValue.Dpi, lane, neighbor?.Body ?? Rect.Empty, neighbor?.Badge ?? Rect.Empty);
-            }
-        }
         var climbing=scene.Block.BlocksTravel(areaValue.Work) ? null : result.Climbing;
         var host = GuideLayout.View(climbing,original,areaValue.Work,path.Scale);
-        // The badge and transparent walking envelope must not decide visibility of the body.
-        var mask = Occlusion.For(scene.Block, drawing.Ink, placed.Badge);
-        if (mask.HideBadge) placed = placed with { Badge = Rect.Empty };
+        var mask = Occlusion.For(scene.Block, drawing.Ink);
         bool raise = seatOrder.Enter(idle || result.Sitting, drawing.OverBottom, scene.Block.Present, actor?.Space.Moving == true);
         if (actor != null)
         {
-            actor.Badge = placed.Badge;
             actor.Occluded = mask.BodyHit;
+            if (menu != null && (mask.BodyHit || session?.MenuOpen != true)) menu.Dismiss(false);
             if (gesture.Pressed && (mask.BodyHit || !gesture.Valid(actor,now))) CancelPress();
         }
         guide.Update(climbing,host,path.Scale,device);
         ApplyOcclusion(mask,host,device);
-        if (badge!=null && IsLoaded && !placed.Badge.IsEmpty && !mask.Full)
-            (badgeHost??=new BadgeOverlay(this,badge)).Place(placed.Badge);
-        else badgeHost?.Conceal();
         if (mask.Full)
         {
             painted = null;

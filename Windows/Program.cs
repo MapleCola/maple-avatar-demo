@@ -33,6 +33,7 @@ internal static class Program
             timeout.Start();
         }
         window.UpdateButton.IsEnabled = !isolated && !args.Contains("--verify");
+        window.HomePage.Scouter.IsEnabled = window.UpdateButton.IsEnabled;
         app.MainWindow = window;
         window.Loaded += Start;
         app.Run(window);

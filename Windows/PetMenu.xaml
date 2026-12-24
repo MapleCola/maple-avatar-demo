@@ -1,0 +1,29 @@
+<Window x:ClassModifier="internal" x:Class="Avatar.PetMenu" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Avatar"
+ Title="메이플 펫" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="True"
+ WindowStartupLocation="Manual" Topmost="True" UseLayoutRounding="True" Background="White"
+ FontFamily="Segoe UI, Malgun Gothic" FontSize="14" Foreground="#202F35"
+ PreviewKeyDown="KeyPress" KeyboardNavigation.TabNavigation="Cycle">
+ <Window.Resources><ResourceDictionary Source="StudioStyles.xaml"/></Window.Resources>
+ <Border BorderBrush="#ACC5C0" BorderThickness="1" Padding="15,12">
+  <Grid>
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,8">
+    <Button DockPanel.Dock="Right" Style="{StaticResource Flat}" Click="DismissClick" Width="30" Margin="9,0,0,0"
+     AutomationProperties.Name="메뉴 닫기" ToolTip="닫기 (Esc)">
+     <Path Stroke="#53656C" StrokeThickness="1.6" Data="M1 1 L12 12 M12 1 L1 12"/>
+    </Button>
+    <TextBlock Name="SampleHint" DockPanel.Dock="Right" Margin="6,0,0,0" VerticalAlignment="Center"
+     Text="모의 진행도" Style="{StaticResource Note}"/>
+    <Ellipse x:Name="Lane" Width="9" Height="9" Margin="0,0,8,0" VerticalAlignment="Center"/>
+    <TextBlock x:Name="NameText" TextTrimming="CharacterEllipsis" FontWeight="Bold" FontSize="16"
+     VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
+   </DockPanel>
+   <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <local:ScheduleView x:Name="Schedule"/>
+   </ScrollViewer>
+   <Button Name="Details" Grid.Row="2" IsDefault="True" Style="{StaticResource Primary}" Content="자세히 보기" Click="ShowDetails"
+    MinHeight="33" Margin="0,9,0,0"/>
+  </Grid>
+ </Border>
+</Window>

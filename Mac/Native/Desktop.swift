@@ -19,6 +19,8 @@ struct Desktop {
     var wall=0
     #if QA
     var qaIdle:Double?
+    var hitChecks=0
+    var traceWindow:((Int,Int,CGRect,String)->Void)?
     #else
     private let qaIdle:Double?=nil
     #endif
@@ -39,27 +41,52 @@ struct Desktop {
             let w=work[i],r=flip(s.frame,ceiling)
             d += [w.minX,w.minY,w.width,w.height,r.minX,r.minY,r.width,r.height]
         }
-        let refresh = force || nextRead==0 || now>=scanAt || previous.count<8 || !previous[8..<min(previous.count,8+8*screens.count)].elementsEqual(d.dropFirst(8))
+        // Removing the last screen leaves an identical prefix. Never pair a
+        // cached extra screen and its windows with a shorter list of live IDs.
+        let refresh = force || nextRead==0 || now>=scanAt || previous.count<d.count ||
+            previous[2] != d[2] || !previous[8..<d.count].elementsEqual(d.dropFirst(8))
         if refresh {
             scans+=1
             let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-            var count=0
+            var count=0,above=0
+            let popup=Int(CGWindowLevelForKey(.popUpMenuWindow))
             for item in list.prefix(256) {
                 guard let level=item[kCGWindowLayer as String] as? Int, let id=item[kCGWindowNumber as String] as? Int else {continue}
                 if wall>0 && id==wall { break }
-                if ownIDs.contains(id) || (level != 0 && level != Int(CGWindowLevelForKey(.popUpMenuWindow))) || (item[kCGWindowAlpha as String] as? Double ?? 1)<0.04 {continue}
+                // Exclude all nearer windows from this window's mouse hit test,
+                // including our own overlays. Never send a mouse event.
+                defer {above=id}
+                if ownIDs.contains(id) || level<0 || level>popup || (item[kCGWindowAlpha as String] as? Double ?? 1)<0.04 {continue}
                 guard let dict=item[kCGWindowBounds as String] as? NSDictionary,
                       let r=CGRect(dictionaryRepresentation:dict),r.width>12,r.height>12 else{continue}
                 var idx=0,best:CGFloat=0
                 for (i,w) in work.enumerated(){let a=r.intersection(w);if !a.isNull && a.width*a.height>best {idx=i;best=a.width*a.height}}
                 guard best>0 else {continue}
-                if level != 0 {
+                if level==popup {
                     if d[6]==0 {d[4]=r.minX;d[5]=r.minY;d[6]=r.width;d[7]=r.height}
-                    continue
                 }
-                d += [Double(id),Double(idx),r.minX,r.minY,r.width,r.height]
+                // A clear borderless helper can report a global alpha of 1.
+                // Only offer a normal, interactive edge. A zero handle is a
+                // rectangle that can obscure other edges but cannot be climbed.
+                let full=r.contains(work[idx])
+                var supports=false
+                if level != popup && !(level==0 && full) {
+                    let visible=r.intersection(work[idx])
+                    let point=NSPoint(x:visible.midX,y:ceiling-visible.minY-min(12,visible.height/2))
+                    #if QA
+                    hitChecks+=1
+                    #endif
+                    let hit=NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:above)==id
+                    // Ignore non-interactive HUDs above the ordinary window layer.
+                    if level>0 && !hit {continue}
+                    supports=level==0 && hit
+                }
+                #if QA
+                traceWindow?(id,level,r,supports ? "support" : full ? "full" : level>0 ? "raised" : "pass-through")
+                #endif
+                d += [supports ? Double(id) : 0,Double(idx),r.minX,r.minY,r.width,r.height]
                 count+=1
-                if count>=64 {break}
+                if count>=64 || (full && work.allSatisfy({r.contains($0)})) {break}
             }
             d[3]=Double(count);frontCount=count;previous=d
             empty=count==0 ? min(4,empty+1) : 0
@@ -69,6 +96,11 @@ struct Desktop {
             d[0]=min(idle,600)*1000
         }
         d.append(NSEvent.pressedMouseButtons & 1 == 0 ? 0 : 1)
+        // Optional trailer after the button state keeps the original geometry
+        // packet readable by old engines. IDs are local to the display session.
+        for screen in screens {
+            d.append((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.doubleValue ?? 0)
+        }
         engine.send(2,d)
         nextRead=now+(resting ? 0.25:0.15)
     }
@@ -102,17 +134,30 @@ final class SpriteView:NSView {
     var rail=Rungs()
     var onMouse:((Int32,CGPoint)->Bool)?
     private func at(_ e:NSEvent)->CGPoint{let p=window?.convertPoint(toScreen:e.locationInWindow) ?? NSEvent.mouseLocation;return CGPoint(x:p.x,y:topY()-p.y)}
-    var held=false
+    private var releasedAt:Double?
+    // AppKit may queue mouseUp behind the render tick that first observes the button up.
+    func checkCapture(_ now:Double) {
+        guard held && NSEvent.pressedMouseButtons & 1 == 0 else {releasedAt=nil;return}
+        if let t=releasedAt {if now-t>0.12 {releaseMouse()}}
+        else {releasedAt=now}
+    }
+    var held=false {didSet {releasedAt=nil}}
     var key=0.0
     override var isFlipped:Bool {true}
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
-    override func mouseDown(with event:NSEvent){held=onMouse?(7,at(event)) ?? false}
+    override func mouseDown(with event:NSEvent){
+        if event.modifierFlags.contains(.control) {rightMouseDown(with:event);return}
+        held=onMouse?(7,at(event)) ?? false
+    }
     override func mouseDragged(with event:NSEvent){if held {held=onMouse?(8,at(event)) ?? false}}
     override func mouseUp(with event:NSEvent){
-        if held { _=onMouse?(8,at(event)); releaseMouse() }
+        if held { _=onMouse?(9,at(event)); held=false }
     }
-    override func rightMouseDown(with event:NSEvent){releaseMouse()}
-    func releaseMouse(){if held {_=onMouse?(9,globalPointer(topY()));held=false}}
+    override func rightMouseDown(with event:NSEvent){
+        if held {releaseMouse();return}
+        _=onMouse?(31,at(event))
+    }
+    func releaseMouse(){if held {_=onMouse?(30,globalPointer(topY()));held=false}}
     func paint(_ c:CGContext) {
         guard let texture else{return}
         if rail.kind>0 {
@@ -149,30 +194,23 @@ final class SpriteView:NSView {
 final class Overlay {
     let lane:Int
     let host=FloatPanel(), sprite=SpriteView()
-    let badge=FloatPanel(), label=NSTextField(labelWithString:"")
-    var badgeWidth=0.0
-    var badgeValue=""
     var accepting=false
     var last=CGRect.zero
-    var badgeRect=CGRect.zero
+    private var lastCeiling:CGFloat?
     init(_ lane:Int) {
         self.lane=lane
         host.contentView=sprite
         host.title="메이플 펫 \(lane+1)"
-        label.textColor = .white;label.font = .systemFont(ofSize:11,weight:.medium);label.alignment = .center
-        let holder=NSView();holder.wantsLayer=true;holder.layer?.backgroundColor=NSColor(white:0.08,alpha:0.82).cgColor
-        holder.layer?.cornerRadius=8;holder.addSubview(label);badge.contentView=holder
     }
     func hide(){
         sprite.releaseMouse()
         if host.isVisible {host.orderOut(nil)}
-        if badge.isVisible {badge.orderOut(nil)}
-        sprite.texture=nil;sprite.key=0;badgeRect = .zero
+        sprite.texture=nil;sprite.key=0
     }
-    func update(_ d:[Double],_ engine:Runtime,_ top:CGFloat,_ pointer:CGPoint,_ work:[CGRect],_ previous:CGRect) {
+    func update(_ d:[Double],_ engine:Runtime,_ top:CGFloat,_ pointer:CGPoint) {
         let k=lane*24
         let key=d[k]
-        if key==0{if sprite.key != 0 || sprite.held || host.isVisible || badge.isVisible {hide()};return}
+        if key==0{if sprite.key != 0 || sprite.held || host.isVisible {hide()};return}
         let x=d[k+1], y=d[k+2], z=d[k+3],right=d[k+4] != 0
         let box=CGRect(x:d[k+5],y:d[k+6],width:d[k+7],height:d[k+8])
         guard box.width>0 && box.height>0 && box.width<8000 && box.height<8000 else{hide();return}
@@ -185,17 +223,8 @@ final class Overlay {
         let hitY=Int(floor(200+(pointer.y-y)/z))
         let handle=sprite.held || (d[k+9]>0 && box.contains(pointer) && sprite.texture?.opaque(x:right ? 299-hitX:hitX,y:hitY)==true)
         if accepting != handle {host.ignoresMouseEvents = !handle;accepting=handle}
-        if box != last || !host.isVisible {host.show(at:flip(box,top));last=box}
-        badgeRect = .zero
-        if badgeValue.isEmpty || sprite.held { if badge.isVisible{badge.orderOut(nil)};return }
-        if label.stringValue != badgeValue {label.stringValue=badgeValue;label.sizeToFit();badgeWidth=ceil(label.fittingSize.width)+18}
-        let width=badgeWidth
-        var r=CGRect(x:(x-width/2).rounded(),y:(d[62+lane]-28).rounded(),width:width,height:21)
-        if let w=work.first(where:{$0.intersects(box)}) {
-            r.origin.x=max(w.minX,min(w.maxX-width,r.minX))
-            if r.intersects(previous){r.origin.y-=23}
-            if r.minY<w.minY {badge.orderOut(nil);return}
+        if box != last || top != lastCeiling || !host.isVisible {
+            host.show(at:flip(box,top));last=box;lastCeiling=top
         }
-        badgeRect=r;badge.show(at:flip(r,top));if label.frame.width != width-8 {label.frame=NSRect(x:4,y:3,width:width-8,height:15)}
     }
 }

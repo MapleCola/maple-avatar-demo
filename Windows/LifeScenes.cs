@@ -8,7 +8,12 @@ internal sealed partial class LocalLife
 {
     public Action? PrepareMore { get; set; }
     public bool Restoring=>Current is BreakPose.Sit or BreakPose.Sprawl or BreakPose.Nap or BreakPose.Restore;
-    private int dreamCooldown, lastDream=-1, lastAction=-1, priorAction=-1;
+    private int dreamCooldown, lastDream=-1, priorDream=-1, lastAction=-1, priorAction=-1;
+    private const int StarterDreams=3;
+    private int dreamGoal=StarterDreams;
+    private bool dreamShown;
+    // Start with three visually different short clips, then expand as used.
+    private static ReadOnlySpan<int> DreamMotions=>[41,5,30,35,36,40,32,38,33,39,34,37,31];
     // Take one sample per clip. A mid-swing change must not replay a frame
     // or truncate the last frame. The next clip adopts the new pace.
     private double animation=1;
@@ -24,7 +29,8 @@ internal sealed partial class LocalLife
     {
         completed=null;
         previousReply=null;
-        lastAction=priorAction=lastDream=-1;
+        lastAction=priorAction=lastDream=priorDream=-1;
+        dreamGoal=StarterDreams;
         trailUntil=dreamCooldown=0;
         changed=false;
         observed=null;
@@ -58,23 +64,54 @@ internal sealed partial class LocalLife
 
     // Reservoir selection among already available whole clips. Avoid the last
     // two variants without forcing a cycle or a fixed sequence of weapon poses.
-    private Slot[]? Pick(GreetingFrames faces,int from,int to,bool dreaming=false)
+    private Slot[]? Pick(GreetingFrames faces,int from,int to)
     {
         Slot[]? result=null;
         double total=0;
         for(int id=from;id<=to;id++) {
             var group=faces.Cached(id);
             if(!Usable(group))continue;
-            double weight=dreaming ? (id==lastDream?.035:1) :
-                id==lastAction?.015:id==priorAction?.26:1;
+            double weight=id==lastAction?.015:id==priorAction?.26:1;
             total+=weight;
             if(random.NextDouble()*total<weight)result=group;
         }
-        if(result!=null){
-            if(dreaming)lastDream=result[0].Motion.Id;
-            else { priorAction=lastAction; lastAction=result[0].Motion.Id; }
-        }
+        if(result!=null){ priorAction=lastAction; lastAction=result[0].Motion.Id; }
         return result;
+    }
+
+    internal Slot? NextDreamFrame(GreetingFrames faces)
+    {
+        var body=faces.Cached(4);
+        if(!Usable(body) || !DreamBubble.Fits(body[0].Frame!))return null;
+        Slot? candidate=null;
+        int ready=0;
+        foreach(int id in DreamMotions) {
+            if(!Viable(faces.Cached(id),out var missing))continue;
+            if(missing!=null)candidate??=missing;
+            else if(++ready>=dreamGoal)return null;
+        }
+        return candidate;
+    }
+
+    private static bool HasDream(GreetingFrames faces)
+    {
+        foreach(int id in DreamMotions)if(Usable(faces.Cached(id)))return true;
+        return false;
+    }
+
+    private Slot[]? PickDream(GreetingFrames faces)
+    {
+        Slot[]? choice=null, repeat=null;
+        double total=0;
+        foreach(int id in DreamMotions) {
+            var group=faces.Cached(id);
+            if(!Usable(group))continue;
+            if(id==lastDream){repeat=group;continue;}
+            double weight=id==priorDream?.25:1;
+            total+=weight;
+            if(random.NextDouble()*total<weight)choice=group;
+        }
+        return choice??repeat;
     }
 
     private void ChooseReply(GreetingFrames faces,Greeting mood,double chance)
@@ -126,8 +163,8 @@ internal sealed partial class LocalLife
             case BreakPose.Nap:
                 locked=true;
                 detail=faces.Cached(4);
-                var story=lastDream!=5 && random.NextDouble()<.16 && Usable(faces.Cached(5)) ? faces.Cached(5) : Pick(faces,30,41,true);
-                if(story!=null){lastDream=story[0].Motion.Id;dream.Begin(detail[0].Frame!,story);}
+                dreamShown=false;
+                if(PickDream(faces) is {} story)dream.Begin(detail[0].Frame!,story);
                 duration=intro+3.35+random.NextDouble()*1.85+fatigue;
                 dreamCooldown=6+random.Next(6);
                 ChooseReply(faces,random.NextDouble()<.32?Greeting.Flustered:Greeting.Smile,.82);
@@ -208,7 +245,15 @@ internal sealed partial class LocalLife
         var facing=pose with {Right=lookRight};
         if(Current==BreakPose.Nap) {
             var basePose=detail[0].Frame;
-            return new(x,0,facing,t>.50 && left>.66 ? dream.Picture((t-.50)*animation)??basePose:basePose,false,true);
+            var bubble=t>.50 && left>.66 ? dream.Picture((t-.50)*animation) : null;
+            if(bubble!=null && !dreamShown) {
+                // A nap interrupted before the bubble appears consumes no history or budget.
+                dreamShown=true;
+                priorDream=lastDream;
+                lastDream=bubble.DreamArt;
+                dreamGoal=Math.Min(DreamMotions.Length,dreamGoal+1);
+            }
+            return new(x,0,facing,bubble??basePose,false,true);
         }
         if(Current is BreakPose.Inspect or BreakPose.Restore && t>=span)return null;
         int index=Current==BreakPose.Stand ? MotionV4.Stand(t*animation*1000) :

@@ -16,7 +16,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
 {
     private readonly Random rng = random ?? Random.Shared;
     public int SizePercent { get; set; } = 100;
-    private double wait;
+    private double wait, railWait;
     private bool initial=true;
     private int climbs, leaps;
     private double Delay(Walker actor,bool above=false)
@@ -34,18 +34,21 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     }
     private double check, lastSurvey = double.NegativeInfinity;
     private int hops;
-    private Intensity walking=Intensity.Auto, jumping=Intensity.Auto;
+    private Intensity walking=Intensity.Auto, jumping=Intensity.Auto, railLevel=Intensity.Auto;
     private double interval=1;
     public void Sync(Walker actor)
     {
-        if(!initial && walking==actor.Options.Walking && jumping==actor.Options.Jumping) return;
+        if(!initial && walking==actor.Options.Walking && jumping==actor.Options.Jumping &&
+            railLevel==actor.Options.RailLevel) return;
         initial=false;
         // Cancel only pending trips. The driver owns any in-flight contact.
         Cancel(actor);
         jumping=actor.Options.Jumping;
         walking=actor.Options.Walking;
-        interval=Activity.Interval(jumping);
+        railLevel=actor.Options.RailLevel;
+        interval=Activity.Interval(actor.CanJump ? jumping : railLevel);
         wait=jumping==Intensity.Auto?1.8+6.4*rng.NextDouble()+1.2*(1-actor.Life.Needs.Exploration):6+2*lane;
+        railWait=railLevel==jumping ? wait : railLevel==Intensity.Auto ? 2+6*rng.NextDouble() : 6+2*lane;
         clearFloor=watched=moved=false;
         lastFront=null;
         untilSkip=null;
@@ -86,7 +89,8 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             climbs=Math.Min(4,climbs+1);leaps=0;
             if (route.Exit is { } exit) Landed(exit.Id);
         }
-        wait=Delay(actor);
+        if (railLevel==jumping || !actor.CanJump || route.Exit.HasValue) wait=Delay(actor);
+        if (railLevel!=jumping) railWait=4+4*rng.NextDouble();
         clearFloor=false;
         untilSkip=null;
         watched=moved=false;
@@ -141,11 +145,12 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     {
         if (reset || pending.HasValue || climbing.HasValue)
         {
+            if (reset || pending.HasValue || railLevel==jumping) wait=Delay(actor);
+            if (railLevel!=jumping && (reset || climbing.HasValue)) railWait=4+4*rng.NextDouble();
             climbing = null;
             actor.Unbook();
             pending = null;
             actor.Aim(null);
-            wait = Delay(actor);
         }
         if (reset) { clearFloor = false; untilSkip = null; hops = 0; descending = watched = moved = false; lastFront = null; }
     }
@@ -207,7 +212,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         }
         // A newly reachable background ledge need not change the foreground sample.
         // Reuse a recent survey, otherwise bring forward the next normal decision.
-        if (now-lastSurvey > .48 && Survey(scene,home,actor,floor,solo,now)) return null;
+        if (now-lastSurvey > .48 && Survey(scene,home,actor,floor,solo,now,true,actor.CanClimb && railLevel==jumping)) return null;
         untilSkip = null;
         return skip;
     }
@@ -218,9 +223,9 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         Departure=null;
         descend = false;
         Sync(actor);
-        if (!actor.CanJump) return null;
+        if (!actor.CanJump && !actor.CanClimb) return null;
         if (ground.Id == 0) { descending = false; hops = 0; }
-        if (Settled(scene,home,actor,now) is { } target && hops < 3 &&
+        if (actor.CanJump && Settled(scene,home,actor,now) is { } target && hops < 3 &&
             Select(scene,home,actor,ground,solo,target) is { } priority)
         {
             clearFloor = false;
@@ -285,8 +290,15 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         }
         if (moved || actor.Life.Busy) return null;
         wait -= MotionV4.Delta(dt)/interval;
-        if (wait > 1e-9) return null;
-        if (!Survey(scene,home,actor,ground,solo,now) && ground.Id != 0)
+        // Only advance the rail clock on the floor, where a rail can actually start.
+        // Equal levels share one survey and retain the natural route choice.
+        bool separate=railLevel!=jumping;
+        if (separate && ground.Id==0 && actor.CanClimb)
+            railWait-=MotionV4.Delta(dt)/Activity.Interval(railLevel);
+        bool jumpDue=actor.CanJump && wait<=1e-9;
+        bool railDue=actor.CanClimb && ground.Id==0 && (separate ? railWait : wait)<=1e-9;
+        if (!jumpDue && !railDue && (ground.Id==0 || wait>1e-9)) return null;
+        if (!Survey(scene,home,actor,ground,solo,now,jumpDue,railDue) && ground.Id != 0)
         {
             descending=true;
             descend=Passage.ClearBelow(actor,actor.X,home.Work.Bottom);
@@ -294,18 +306,20 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         return null;
     }
 
-    private bool Survey(Scene scene, DesktopArea home, Walker actor, Ground ground, bool solo, double now)
+    private bool Survey(Scene scene, DesktopArea home, Walker actor, Ground ground, bool solo, double now,
+        bool jumpDue=true, bool railDue=false)
     {
-        lastSurvey = now;
-        wait = Delay(actor);
+        if (jumpDue) { lastSurvey=now; wait=Delay(actor); }
+        if (railDue && railLevel!=jumping) railWait=4+4*rng.NextDouble();
+        if (!jumpDue && !railDue) return false;
         if (descending || hops>=3) return false;
         using var survey=scene.Survey(home.Floor);
         if (scene.NoCandidates)
         {
-            clearFloor=ground.Id==0;
+            if(jumpDue) clearFloor=ground.Id==0;
             return false;
         }
-        var normal=Select(scene,home,actor,ground,solo);
+        var normal=jumpDue ? Select(scene,home,actor,ground,solo) : null;
         // A repeated sole destination can wait for a short floor outing.
         // The offered-window path has already run and never incurs this pause.
         if(!exploredFloor && ground.Id==0 && actor.CanWalk && actor.CanJump &&
@@ -318,9 +332,9 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             return false;
         }
         origin=ground;
-        if (ground.Id==0 && (normal==null || ChooseRail(actor)) &&
+        if (railDue && (!jumpDue || normal==null || ChooseRail(actor)) &&
             Climber.Pick(scene,home,actor,ground,SizePercent,
-                normal is {HighLimit:>0} candidate ? candidate.Area.Target : 0) is { } rail)
+                normal is {HighLimit:>0} candidate ? candidate.Area.Target : 0,sideOnly:!normal.HasValue || !actor.Options.HighJump) is { } rail)
         {
             clearFloor=false;
             climbing=rail;

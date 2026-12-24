@@ -47,7 +47,7 @@ internal static partial class Checks
         string second="sample-"+Guid.NewGuid().ToString("N");
         var store=new SavedKey(path);
         bool Same(string expected) => new SavedKey(path).Read(true,out var key).Ready && key==expected;
-        ConnectionPanel Dialog(OfflineList http) => new(null,new Nexon(http),saved:new SavedKey(path));
+        ConnectionPanel Dialog(OfflineList http) => new(null,new Nexon(http),saved:new SavedKey(path),settings:new Preferences(settings));
         static bool Contains(byte[] bytes,string value) =>
             bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(value))>=0 || bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(value))>=0;
         try
@@ -59,8 +59,15 @@ internal static partial class Checks
             var ui=Dialog(h);
             try
             {
-                Check(!ui.IsVisible && PresentationSource.FromVisual(ui)==null && ui.Remember.IsChecked==false &&
-                    ui.SavedPanel.Visibility==Visibility.Collapsed,"remember box starts unchecked without a presentation source");
+                Check(!ui.IsVisible && PresentationSource.FromVisual(ui)==null && ui.Remember.IsChecked==true &&
+                    ui.SavedPanel.Visibility==Visibility.Collapsed && !File.Exists(path) && h.Calls==0,
+                    "new profile preselects saving without creating or fetching credentials");
+                ui.Remember.IsChecked=false;
+                ui.Remember.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                ui.Close();
+                h=new OfflineList { Expected=first };
+                ui=Dialog(h);
+                Check(ui.Remember.IsChecked==false,"unchecked first connection stays unchecked after reopening");
                 ui.Secret.Password=first;
                 await ui.LookupAsync();
                 Check(h.Calls==1 && h.Matched && ui.Roster?.Members.Length==10 && ui.Secret.Password.Length==0 &&
@@ -93,7 +100,7 @@ internal static partial class Checks
                     "verified manual opt-in round trips through Windows current-user DPAPI");
                 var bytes=File.ReadAllBytes(path);
                 Check(!Contains(bytes,first) && !Contains(bytes,"character_list") && !Contains(bytes,"겨울바람") &&
-                    root.GetFiles().Length==1,"only the protected blob remains after atomic save");
+                    root.GetFiles().All(f=>f.Name is "settings.json" or "sample.bin"),"only preferences and protected blob remain after atomic save");
                 byte[] opened=ProtectedData.Unprotect(bytes,"MapleAvatar/Nexon/CurrentUser/v1"u8.ToArray(),DataProtectionScope.CurrentUser);
                 try
                 {
@@ -121,6 +128,7 @@ internal static partial class Checks
             ui=Dialog(h);
             try
             {
+                Check(ui.Remember.IsChecked==false,"stored key replacement is never preselected");
                 await ui.TryAutomaticAsync();
                 await ui.TryAutomaticAsync();
                 Check(h.Matched && h.Calls==1 && ui.Members.Items.Count==10 && ui.Members.SelectedItems.Count==0 &&
@@ -281,7 +289,7 @@ internal static partial class Checks
                 await ui.TryAutomaticAsync();
                 Check(store.Inspect().State==KeyState.Damaged && ConnectionStart.Decide([],store)==new ConnectionStart(true,false)
                     && ui.Forget.Visibility==Visibility.Visible && ui.UseSaved.Visibility==Visibility.Collapsed &&
-                    ui.Secret.IsEnabled && h.Calls==0,"damaged DPAPI blob opens manual recovery without sending data");
+                    ui.Secret.IsEnabled && ui.Remember.IsChecked==false && h.Calls==0,"damaged DPAPI blob opens manual recovery without sending data");
                 ui.Secret.Password=first;
                 ui.Remember.IsChecked=true;
                 await ui.LookupAsync();

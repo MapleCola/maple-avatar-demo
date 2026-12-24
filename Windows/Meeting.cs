@@ -21,32 +21,63 @@ internal sealed class GreetingFrames(RestFrames rest)
         new(Motion.All[0], 0, "E05.0")
     ];
     private Slot? desired;
-    private bool blocked;
-    public Slot? Next => !blocked && desired is { Pending: true } ? desired : null;
+    public Slot? Next => !rest.Blocked && desired is { Pending: true } ? desired : null;
+    public bool RetryPending => rest.RetryPending;
     public Frame? Current => desired?.Frame;
 
     public void Request(Greeting value)
     {
-        var next = Slots[(int)value];
+        rest.Retry(onDemand: true);
+        Select(Slots[(int)value]);
+    }
+    private void Select(Slot? next)
+    {
         if (next == desired) return;
         Release();
         desired = next;
+    }
+    // Use the same three standing expressions as the walking preload. Do not
+    // borrow a jump, a rival's glare, or a new set of network requests.
+    private static ReadOnlySpan<Greeting> TapChoices => [Greeting.Smile,Greeting.Wink,Greeting.Flustered];
+    private Slot? PickTap(Random rng,string? previous,bool allowPending)
+    {
+        Slot? picked=null, repeat=null;
+        int count=0;
+        foreach(var kind in TapChoices) {
+            var slot=Slots[(int)kind];
+            if(slot.Frame is {Walkable:true} image) {
+                if(image.Fingerprint==previous) { repeat=slot; continue; }
+            }
+            else if(!allowPending || !slot.Pending)continue;
+            if(++count==1 || rng.Next(count)==0)picked=slot;
+        }
+        return picked??repeat;
+    }
+    public void RequestTap(Random rng,string? previous)
+    {
+        rest.Retry(onDemand:true);
+        var next=previous==null ? PickTap(rng,null,false) : null;
+        next??=PickTap(rng,previous,!rest.Blocked && !rest.RetryPending);
+        // A due retry still belongs to the failed slot, even if the user
+        // clicked after the original gesture had already finished.
+        if(next==null && rest.RetryPending && rest.Next() is {} retry)
+            foreach(var kind in TapChoices)if(Slots[(int)kind]==retry)next=retry;
+        Select(next);
+    }
+    public Frame? ResolveTap(Random rng,string? previous)
+    {
+        if(Current is {Walkable:true} image && image.Fingerprint!=previous)return image;
+        // Some outfits yield the same pixels for two different emotion codes.
+        return PickTap(rng,previous,false)?.Frame;
     }
     public void Release()
     {
         desired?.Frame?.ReleaseImage();
         desired = null;
     }
-    public void Store(Slot slot, Frame frame)
-    {
-        if (frame.Walkable) slot.Frame = frame;
-        else slot.Error = "표정 이미지 오류";
-    }
-    public void Fail(Slot slot, LoadError error)
-    {
-        if (error.Kind is Problem.Connection or Problem.Limit) blocked = true;
-        slot.Error = error.Message;
-    }
+    public void Store(Slot slot, Frame frame) => rest.Store(slot, frame);
+    public void Fail(Slot slot, LoadError error) => rest.Fail(slot, error);
+    public void Retry() => rest.Retry();
     public void Clear()
     {
         Release();
@@ -201,7 +232,7 @@ internal sealed class MeetingSpace(Random? chance = null)
         double span = a.Route.Right - a.Route.Left - a.Route.Radius - b.Route.Radius;
         return near + Math.Min(72 * a.Route.Dpi, Math.Max(0, span - near) * .65);
     }
-    private void EndGreeting(double now)
+    internal void EndGreeting(double now)
     {
         if (!Reacting) return;
         Reacting = false;
@@ -225,7 +256,8 @@ internal sealed class MeetingSpace(Random? chance = null)
         if (!actor.Route.Aligned(peer.Route)) return;
         double distance = Math.Abs(actor.X - peer.X);
         double near = Threshold(actor, peer);
-        if (Moving || actor.Idle || peer.Idle || actor.InTransit || peer.InTransit || actor.Occluded || peer.Occluded)
+        if (Moving || actor.Touching || peer.Touching || actor.Options.Lifestyle==Intensity.Off ||
+            peer.Options.Lifestyle==Intensity.Off || actor.Idle || peer.Idle || actor.InTransit || peer.InTransit || actor.Occluded || peer.Occluded)
         {
             EndGreeting(now);
             return;
@@ -291,8 +323,111 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         Rails.Release();
     }
     public GripFaces Faces { get; } = new();
+    // Pointer feedback belongs to just this walker. Never claim a pair encounter
+    // or borrow its 30-second cooldown to time a user-initiated expression.
+    private bool pressing;
+    private double tappedAt, tapLength;
+    private double? tapOnLanding;
+    public bool AwaitingLanding => tapOnLanding.HasValue;
+    private const double FaceWait=.85;
+    private bool waitingForFace, faceResolved;
+    private Frame? tapPicture;
+    private string? lastTapPicture;
+    private bool lookRight;
+    private Temper tappedTrait;
+    internal HomeResponse Home { get; } = new();
+    private bool DirectTouch => pressing || tapLength>0;
+    public bool Touching => DirectTouch || Home.Busy;
+    public bool Checking => Home.Reading;
+    public void BeginMenu()
+    {
+        space.EndGreeting(lastNow);
+        CancelTouch();
+        Life.End();
+        Home.Begin();
+    }
+    public void EndMenu(bool pending) => Home.Close(pending && options.Lifestyle!=Intensity.Off,lastNow);
+    public event Action? MenuLost;
+    internal void LoseMenuSupport()
+    {
+        if (!Checking) return;
+        // Release the session interest before dropping the visual hold.
+        MenuLost?.Invoke();
+        Home.Reset();
+    }
+    public void CompleteSchedule()
+    {
+        if (!Ready || Idle || Occluded || space.Moving || DirectTouch || AwaitingLanding ||
+            options.Lifestyle==Intensity.Off) return;
+        space.EndGreeting(lastNow);
+        Life.End();
+        Home.Complete();
+    }
+    private double lastNow;
+    internal bool TapBusy(double now) => AwaitingLanding ||
+        tapLength>0 && now<tappedAt+tapLength+(waitingForFace?FaceWait:0);
+    public void Press(double now)
+    {
+        if(TapBusy(now))return;
+        Home.Cancel();
+        space.EndGreeting(now);
+        CancelTouch();
+        pressing=true;
+    }
+    public void ReleasePress() => pressing=false;
+    public void Tap(double x,double now)
+    {
+        if(TapBusy(now))return;
+        CancelTouch();
+        Home.Cancel();
+        if (InTransit) { tapOnLanding=x; return; }
+        space.EndGreeting(now);
+        Life.End();
+        tappedAt=now;
+        tappedTrait=Trait;
+        lookRight=Math.Abs(x-X)<2*Route.Dpi ? right : x>X;
+        tapLength=tappedTrait switch { Temper.Lively=>1.55, Temper.Calm=>1.90, _=>2.15 };
+        frames.RequestTap(random??Random.Shared,lastTapPicture);
+        waitingForFace=frames.Next!=null;
+        if(waitingForFace || frames.RetryPending) schedule();
+    }
+    private void CancelTouch()
+    {
+        pressing=false;
+        tapOnLanding=null;
+        if(tapLength>0) frames.Release();
+        tapPicture?.ReleaseImage();
+        tapPicture=null;
+        waitingForFace=faceResolved=false;
+        tapLength=0;
+    }
+    private Performance Respond(double now)
+    {
+        if(pressing) return new(X,0,new Pose(0,right,0),null);
+        // Start the gesture when its image arrives. Bound a cold-cache pause
+        // even if the connection is slow or the image never becomes available.
+        if (waitingForFace)
+        {
+            if (frames.Next!=null && now-tappedAt<FaceWait)
+                return new(X,0,new Pose(0,lookRight,0),null,Gesture:true);
+            tappedAt=Math.Min(now,tappedAt+FaceWait);
+            waitingForFace=false;
+        }
+        double t=now-tappedAt;
+        // Personality sets timing and gaze. Lock the chosen picture on its
+        // first visible beat, so new arrivals cannot replace it mid-gesture.
+        bool turn=tappedTrait==Temper.Calm && t is >.53 and <1.12;
+        if(!faceResolved && (tappedTrait!=Temper.Steady || t>=.23)) {
+            tapPicture=frames.ResolveTap(random??Random.Shared,lastTapPicture);
+            if(tapPicture!=null)lastTapPicture=tapPicture.Fingerprint;
+            faceResolved=true;
+        }
+        return new(X,0,new Pose(MotionV4.Stand(t*1000),lookRight!=turn,0),tapPicture,Gesture:true);
+    }
     public void StartGrip()
     {
+        Home.Cancel();
+        CancelTouch();
         Life.MovedByHand(Walked);
         Faces.Begin();
         schedule();
@@ -319,6 +454,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
     private double pause, standing, since, sway, retreat, bout, expressionScale;
     public bool CanWalk => options.Walking!=Intensity.Off;
     public bool ReuseImages => !Idle && !space.Moving && (CanWalk || options.Lifestyle!=Intensity.Off);
+    public bool CanClimb => options.RailLevel!=Intensity.Off;
     public bool CanJump => options.Jumping!=Intensity.Off;
     private readonly Stride stride = new();
     private WalkOptions options = WalkOptions.Default;
@@ -336,9 +472,10 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
                 goals.Reset();
             }
             if(next.Lifestyle!=options.Lifestyle) Life.Reschedule();
+            if(next.Lifestyle==Intensity.Off) Home.Cancel();
             if(next.Jumping!=options.Jumping && Life.Burst) Life.End();
             if(next.Walking!=options.Walking || next.Jumping!=options.Jumping || next.Lifestyle!=options.Lifestyle) Images.Clear();
-            if(next.Jumping==Intensity.Off) goals.Aim(null);
+            if(next.Jumping!=options.Jumping || next.RailLevel!=options.RailLevel) goals.Aim(null);
             options=next;
         }
     }
@@ -366,8 +503,6 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
     public bool Ready { get; private set; }
     public bool Idle { get; private set; }
     public Corridor Route { get; private set; }
-    public Rect Body { get; set; } = Rect.Empty;
-    public Rect Badge { get; set; } = Rect.Empty;
     public Greeting? Reaction { get; private set; }
     public event Action<bool>? Interactive;
     internal bool Released => Interactive == null && !Ready && Reaction == null;
@@ -375,12 +510,14 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
 
     public void Reset()
     {
+        Home.Reset();
+        CancelTouch();
+        lastTapPicture=null;
         Unbook();
         Life.Reset();
         Tempo.Reset();
         Images.Clear();
         Ready = Idle = false;
-        Body = Badge = Rect.Empty;
         right = lane == 1;
         pause = standing = bout = 0;
         lastStep = double.NegativeInfinity;
@@ -501,9 +638,26 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         Route = route;
         if(idle && !Idle)Images.Clear();
         Idle = idle || step.Waking;
+        lastNow=now;
+        if (DirectTouch || AwaitingLanding)
+        {
+            if (Idle || Occluded || space.IsHeld(this) || !space.DirectDrag) CancelTouch();
+            else if (!InTransit && tapOnLanding is double tapX)
+            {
+                tapOnLanding=null;
+                Tap(tapX,now);
+            }
+            else if (DirectTouch && (InTransit || !pressing && !TapBusy(now))) CancelTouch();
+        }
         if ((Idle || Occluded || space.Moving) && Life.Current.HasValue) Life.End();
         space.Evaluate(this, now);
+        if (DirectTouch) return Respond(now);
         if (InTransit) return new(X, 0, new Pose(0, right, 0), null);
+        if (Home.Busy)
+        {
+            if (Idle || Occluded || space.IsHeld(this)) Home.Cancel();
+            if (Home.Show(this,path,right,frames,random ?? Random.Shared,now) is {} feedback) return feedback;
+        }
         if (Reaction != null) return React(now,dt);
         if (space.IsHeld(this)) return new(X, 0, new Pose(0, right, 0), null);
         if (Idle) return new(X, 0, step.Pose with { Right = right }, step.Extra);
@@ -528,6 +682,7 @@ internal sealed class Walker(int lane, MeetingSpace space, GreetingFrames frames
         }
         if (!CanWalk)
         {
+            if(options.Lifestyle==Intensity.Off) return new(X,0,new Pose(0,right,0),null);
             standing=(standing+dt*Tempo.Scale)%1.2;
             return new(X,0,new Pose(MotionV4.Stand(standing*1000),right,0),null);
         }

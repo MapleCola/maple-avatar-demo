@@ -213,9 +213,6 @@ internal static partial class Checks
         var p=Find(true);
         Check(!Press(Find(false)) && !Press(draw.Box.TopLeft) && !gesture.Pressed,
             "transparent pixels, holes and padding pass through");
-        a.Badge=new Rect(p.X-2,p.Y-2,5,5);
-        Check(!Press(p),"badge excluded independently of sprite pixels");
-        a.Badge=Rect.Empty;
         space.SetDirectDrag(false);
         Check(!Press(p) && !DirectDrag.Available(b) && !space.Moving,"one switch restores full click-through");
         space.SetDirectDrag(true);
@@ -224,7 +221,7 @@ internal static partial class Checks
             "small click jitter is below the drag threshold");
         gesture.End(a,driver);
         Check(a.X==previous && !gesture.Pressed && first.Calls.Count==7 && a.Faces.Selected==null,
-            "a click neither drops nor requests a new pose");
+            "canceling a press neither drops nor requests a new pose");
         Check(Press(p) && gesture.Track(a,driver,p+new Vector(4,0),now) &&
             space.IsHeld(a) && !DirectDrag.Available(b) && !space.BeginDrag(b,b.X,now),
             "one physical threshold crossing claims only the pressed pet");

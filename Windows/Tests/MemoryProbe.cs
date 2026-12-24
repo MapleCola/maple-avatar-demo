@@ -19,15 +19,10 @@ internal static partial class Checks
         }, encounters:new GreetingRoll(0));
         var gallery = new Gallery(group, (_, _) => new TrayProbe());
         var pixels = new byte[360000];
-        var badges = new[] {new TaskBadge(), new TaskBadge()};
         void Report(string stage)
         {
-            foreach (var pet in group.Pets)
-            {
-                if (!pet.Homework.Scheduled || pet.Homework.Boss.Kind != ProgressKind.Fresh)
-                    throw new Exception("sample badge unavailable");
-                badges[pet.Lane].Update(pet.Homework);
-            }
+            if (group.Pets.Any(p => p.Homework.Scheduled))
+                throw new Exception("scheduler ran without a home page or open menu");
             var frames = group.Pets.SelectMany(p => p.Library.Groups.SelectMany(g => g).Concat(p.Rest.Expressions).Concat(p.Greetings.Slots).Concat(p.Actor.Faces.Slots))
                 .Select(s => s.Frame).OfType<Frame>().Distinct().ToArray();
             var bitmaps = frames.Select(f => f.Resident).OfType<BitmapSource>().Distinct().ToArray();
@@ -44,7 +39,6 @@ internal static partial class Checks
         try
         {
             group.Configure(PetSpec.Samples(true), false, true);
-            foreach (var p in group.Pets) p.Homework.Configure(ShowBoth);
             await Until(() => group.Pets.All(p => !p.Loading && !p.Homework.Loading));
             Report("walk");
             gallery.Navigate(StudioPage.Motions);

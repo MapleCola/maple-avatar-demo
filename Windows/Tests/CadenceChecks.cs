@@ -109,9 +109,9 @@ internal static partial class Checks
             prefs.Assign(a,b,Bond.Shy);
             prefs.Speed(a,80); prefs.Speed(b,120);
             prefs.Size(a,75); prefs.Size(b,145);
-            prefs.SetChoices(a,ShowBoth);
-            prefs.SetChoices(b,BadgeChoice.Park);
+            prefs.Save();
             var json=JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            json["Badges"]=new JsonObject { [a]=7,[b]=2 };
             json["Options"]=new JsonObject
             {
                 [a]=new JsonObject{ ["Smooth"]=true, ["HighJump"]=false },
@@ -129,8 +129,8 @@ internal static partial class Checks
                     "missing frame rate in both kinds of legacy profile defaults without resetting jump or bond");
                 Check(first.SizePercent==75 && second.SizePercent==145 && first.SpeedPercent==80 && second.SpeedPercent==120 &&
                     first.Trait==Temper.Lively && second.Trait==Temper.Calm &&
-                    group.Settings.Choices(a)==ShowBoth && group.Settings.Choices(b)==BadgeChoice.Park,
-                    "legacy sizes, speeds, traits and badge switches preserved");
+                    group.Pets.All(p=>!p.Homework.Scheduled),
+                    "legacy appearance survives and old visibility flags cannot start polling");
                 var panel=new SocialDialog(group);
                 try
                 {
@@ -146,7 +146,6 @@ internal static partial class Checks
             Check(reverse.Space.MotionFps==12 && reverse.Pets.All(p=>p.Actor.Tempo.Fps==12) &&
                 reverse.Pets[0].Actor.Options.HighJump && !reverse.Pets[1].Actor.Options.HighJump &&
                 reverse.Pets[0].Actor.SpeedPercent==120 && reverse.Pets[1].Actor.SizePercent==75 &&
-                reverse.Settings.Choices(a)==ShowBoth && reverse.Settings.Choices(b)==BadgeChoice.Park &&
                 reverse.Space.Relationship==Bond.Shy,"reversed selection after restart restores common cadence");
             string stored=File.ReadAllText(file);
             Check(!stored.Contains("Smooth") && !stored.Contains("mock-stage9") && !stored.Contains("fixture-only"),
@@ -190,11 +189,12 @@ internal static partial class Checks
         gallery.Navigate(StudioPage.Motions);
         gallery.Configure([Demo("A"),Demo("B")],false);
         await Until(()=>overlays.Count==2 && feeds[0].Calls.Count==8 && menu!=null);
-        foreach (var p in group.Pets) p.Homework.Configure(ShowBoth);
+        group.Pets[0].Homework.Edit(true);
+        group.Pets[1].Homework.Menu(true);
         await Until(()=>schedules.All(s=>s.Calls==1));
         var imageToken=feeds[0].Token;
         Check(group.Space.Registered==2 && group.Pets.All(p=>p.Actor.Options.HighJump && p.Walking && p.Homework.Scheduled) &&
-            gallery.HideButton.Visibility==Visibility.Visible && !gallery.IsVisible,"two walkers running with high jump and pending badge requests");
+            gallery.HideButton.Visibility==Visibility.Visible && !gallery.IsVisible,"two walkers running with high jump and pending home and context menu requests");
         if (viaTray)
         {
             gallery.HideViewer();
@@ -213,7 +213,7 @@ internal static partial class Checks
         await Task.Delay(30);
         Check(trayCount==1 && overlays.Count==2 && overlays.All(w=>!w.Open) &&
             group.Pets.All(p=>!p.Loading && !p.Walking && p.Library.Loaded==0 && !p.Homework.Scheduled &&
-                p.Homework.Boss==ProgressLine.Empty),"late image and progress responses cannot bring the app back");
+                p.Homework.Released && !p.Homework.Loading),"late image and progress responses cannot bring the app back");
     }
 
     private static async Task CheckHiddenStop()

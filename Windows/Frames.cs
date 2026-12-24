@@ -168,7 +168,7 @@ internal sealed class Slot(Motion motion, int index, string emotion = "E00")
     public Frame? Frame { get=>contents; set { value?.Label(this); contents=value; } }
     public string? Error { get; set; }
     public string? Duplicate { get; set; }
-    public bool Pending => Frame == null && Error == null;
+    public bool Pending => Frame == null && Error == null && Duplicate == null;
 }
 
 internal sealed class Library

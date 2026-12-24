@@ -8,6 +8,8 @@ final class Inspection {
     var cpu=clock()
     let args=CommandLine.arguments
     var movie:AnyObject?
+    var homeProbe=HomeProbe()
+    var platform:PlatformCheck?
     var modes=[Set<Int>(),Set<Int>()]
     var rests=[Set<Int>(),Set<Int>()]
     var seats=[0,0]
@@ -16,8 +18,11 @@ final class Inspection {
     init(_ a:WalkApp) {self.a=a;dest=URL(fileURLWithPath:CommandLine.arguments.last!)}
     func setup(){
         setbuf(stdout,nil)
-        if args.contains("--tray-check") || args.contains("--update-check") || args.contains("--badge-check") {
+        if args.contains("--tray-check") || args.contains("--update-check") || args.contains("--badge-check") || args.contains("--checklist") {
             a.panel.animationBehavior = .none
+            if args.contains("--checklist") {
+                a.panel.appearance=NSAppearance(named:args.contains("--light") ? .aqua : .darkAqua)
+            }
             DispatchQueue.main.asyncAfter(deadline:.now()+35){NSApp.terminate(nil)}
             return
         }
@@ -40,20 +45,35 @@ final class Inspection {
             hills=w
         }
         lake.animationBehavior = .none;a.panel.animationBehavior = .none
-        a.panel.setFrameOrigin(CGPoint(x:work.midX-367,y:work.midY-a.panel.frame.height/2+(story ? -16:28)))
+        a.panel.setFrameOrigin(CGPoint(x:work.midX-ControlRoom.size.width/2,y:work.midY-a.panel.frame.height/2+(story ? -16:28)))
+        if ["--tempo-ui","--tempo","--tap-check","--life","--inspect"].contains(where:args.contains){a.model.page=2}
         if args.contains("--life") { lifePhase(0) }
         if args.contains("--story") {
             for i in [1,0] {
                 a.model.select(i)
                 a.model.edit { p in
-                    p.trait=i;p.size=125;p.life=self.args.contains("--tempo") ? 2 : 3;p.walk=4;p.jump=4
+                    p.trait=i;p.size=125;p.life=self.args.contains("--tempo") ? 2 : 5;p.walk=3;p.jump=3;p.climb=3
                 }
             }
-            sky.legend=["민트와 보라의 저녁 산책","보라    ·    조용","민트    ·    활발","생활 행동 높음    ·    걷기와 점프 자동"]
+            sky.legend=["민트와 보라의 저녁 산책","보라    ·    조용","민트    ·    활발","생활 행동 5    ·    걷기와 점프 3"]
             for i in 0..<2 {
                 let badge=Portrait(frame:CGRect(x:work.width/2+(i==1 ? -422:12),y:116,width:410,height:118))
                 badge.lane=i;sky.addSubview(badge);portraits.append(badge)
             }
+        }
+        if args.contains("--home-check") || args.contains("--home-edges") {
+            for i in [1,0] {
+                a.model.select(i)
+                a.model.edit { p in
+                    p.trait=i==1 ? 0:1;p.size=125;p.life=2;p.walk=4;p.jump=1;p.climb=0
+                }
+            }
+            sky.legend=["내 캐릭터에서 오늘의 진행도를 확인해요","","","오프라인 샘플 두 명 · 모의 숙제 기록"]
+            a.panel.setFrameOrigin(CGPoint(x:work.midX-ControlRoom.size.width/2,y:work.minY+work.height-a.panel.frame.height-118))
+        }
+        if args.contains("--home-platform") {
+            platform=PlatformCheck()
+            platform?.setup(self)
         }
         if args.contains("--record"),#available(macOS 15.0,*) {
             let recorder=Movie();movie=recorder
@@ -70,9 +90,9 @@ final class Inspection {
             model.edit { pet in
                 pet.trait=0
                 pet.speed=100
-                pet.walk=(stage==0 && i==0) ? 0 : 3
-                pet.jump=stage==2 ? 3 : 0
-                pet.life=(stage<2 && i==1) ? 0 : 3
+                pet.walk=(stage==0 && i==0) ? 0 : 5
+                pet.jump=stage==2 ? 5 : 0;pet.climb=pet.jump
+                pet.life=(stage<2 && i==1) ? 0 : 5
             }
         }
         let titles=["제자리에서도 생활해요","같이 걸어도 쉬는 모습은 달라요","창 위까지 자유롭게"]
@@ -126,13 +146,14 @@ final class Inspection {
         if phase>0{print("PROFILE",label,"sec",t-phase,"CPU%",100*(c-process)/(t-phase),"scans",a.desktop.scans-reads,"ticks",ticks-count,"maxRSS MiB",Double(stats.ru_maxrss)/1048576)}
         reads=a.desktop.scans;count=ticks;phase=t;process=c
     }
-    func mouse(_ kind:NSEvent.EventType,_ point:CGPoint){
-        let o=a.layers[0]
+    func mouse(_ kind:NSEvent.EventType,_ point:CGPoint,lane:Int=0){
+        let o=a.layers[lane]
         let local=o.host.convertPoint(fromScreen:CGPoint(x:point.x,y:topY()-point.y))
         let e=NSEvent.mouseEvent(with:kind,location:local,modifierFlags:[],timestamp:CACurrentMediaTime(),windowNumber:o.host.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
         switch kind {
         case .leftMouseDown:o.sprite.mouseDown(with:e)
         case .leftMouseDragged:o.sprite.mouseDragged(with:e)
+        case .rightMouseDown:o.sprite.rightMouseDown(with:e)
         default:o.sprite.mouseUp(with:e)
         }
     }
@@ -154,6 +175,66 @@ final class Inspection {
             }
         }
     }
+    // Use actual view events, including a short hold before release, in an isolated sample.
+    private var tapFaces=[Int]()
+    private var priorTap:Int?
+    private var repeatCount=0
+    private func checkTap(_ second:Int) {
+        let d=a.data
+        switch second {
+        case 0:
+            a.model.select(0)
+            a.model.edit { $0.trait=0; $0.walk=5; $0.life=0; $0.jump=0; $0.climb=0 }
+        case 1: shot(a.panel.contentView!,"levels")
+        case 2:
+            a.model.samples(1); a.conceal()
+            let badge=Portrait(frame:CGRect(x:wall.frame.width/2-205,y:120,width:410,height:118))
+            wall.contentView!.addSubview(badge);portraits.append(badge)
+        case 3,7,11,15,19,23:
+            let trait=second>11 ? 0 : (second-3)/4
+            a.model.edit { $0.trait=trait; $0.walk=5; $0.life=0; $0.jump=0; $0.climb=0 }
+            let sky=wall.contentView as! Painted
+            sky.legend=["클릭 한 번으로 표정 하나","","","클릭 반응 시험판    /    오프라인 샘플"]
+            sky.needsDisplay=true
+            portraits[0].title="민트   /   "+["활발","조용","느긋"][trait]
+            let p=CGPoint(x:d[1],y:d[2]-32*d[3])
+            mouse(.leftMouseDown,p)
+            tapFaces=[]
+            repeatCount=0
+            if !a.layers[0].sprite.held {print("FAIL press",trait);return}
+            pointer=p
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.12) { self.mouse(.leftMouseUp,p) }
+            for n in 1...6 {
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.38+Double(n)*0.16) { [self] in
+                    guard pointer==p else{return}
+                    mouse(.leftMouseDown,p)
+                    if a.layers[0].sprite.held {repeatCount+=1}
+                    mouse(.leftMouseUp,p)
+                    sky.legend[0]="연속 클릭   \(repeatCount)회   ·   같은 반응 유지"
+                    sky.needsDisplay=true
+                }
+            }
+        case 4,8,12,16,20,24:
+            let trait=second>12 ? 0 : (second-4)/4
+            print("tap",trait,"x",d[1],"face",d[65],"gesture",d[19])
+            guard let p=pointer,d[19]==1,abs(d[1]-p.x)<0.01,let face=tapFaces.first,
+                  [1,2,5].contains(face),face != priorTap else {
+                print("FAIL tap",trait,tapFaces);return
+            }
+            priorTap=face
+            shot(a.layers[0].sprite,"tap-\((second-4)/4)")
+        case 6,10,14,18,22,26:
+            if d[19] != 0 || d[18] != 0 || d[57] != 0 || tapFaces.count != 1 || repeatCount != 6 {
+                print("FAIL resume",second,repeatCount,tapFaces)
+            }
+            print("tap released",second,d[1],"faces",tapFaces,"repeated",repeatCount)
+            let sky=wall.contentView as! Painted
+            sky.legend[0]="산책 재개   ·   다시 클릭할 수 있어요"
+            sky.needsDisplay=true
+            pointer=nil
+        default:break
+        }
+    }
     // Exercise the AppKit event path with a sample and an actual test window.
     // The final mouse-up position intentionally differs from the last move.
     private func checkLanding(_ second:Int) {
@@ -164,7 +245,7 @@ final class Inspection {
         switch second {
         case 0:
             a.model.samples(1)
-            a.model.edit { $0.walk=0; $0.life=0; $0.jump=0 }
+            a.model.edit { $0.walk=0; $0.life=0; $0.jump=0; $0.climb=0 }
         case 1: a.conceal();lake.makeKeyAndOrderFront(nil)
         case 2:
             mouse(.leftMouseDown,CGPoint(x:d[1],y:d[2]-32*d[3]))
@@ -215,7 +296,7 @@ final class Inspection {
             if let view=a.notice?.contentView {shot(view,"tray")}
             a.notice?.skip.performClick(nil)
             verify(!a.model.info.trayNotice && a.model.info.saved,"suppress")
-            choose("산책 설정")
+            choose("설정")
         case 6:
             verify(a.panel.isVisible && a.notice?.isVisible==false,"reopen")
             a.model.onVisibility?(false)
@@ -223,7 +304,7 @@ final class Inspection {
             verify(menuItem("트레이 이동 알림")?.state == .off,"menu off")
             choose("트레이 이동 알림")
             verify(a.model.info.trayNotice && menuItem("트레이 이동 알림")?.state == .on,"restore")
-            choose("산책 설정")
+            choose("설정")
         case 7:
             a.model.onVisibility?(false)
             verify(a.notice?.isVisible==true && a.notice?.skip.state == .off,"button")
@@ -235,7 +316,7 @@ final class Inspection {
         case 21:
             verify(a.notice?.isVisible==false,"12 second timeout away from pointer")
             verify(a.layers.allSatisfy{$0.host.isVisible} && a.data[57]==0,"walk continuity")
-            choose("산책 설정")
+            choose("설정")
         case 22:verify(a.panel.isVisible && a.panel.contentView != nil,"rebuilt")
         default:break
         }
@@ -292,6 +373,14 @@ final class Inspection {
             modes[i].insert(Int(d[24*i+18]));rests[i].insert(Int(d[24*i+20]))
             if d[24*i+16] != 0 {seats[i]+=1}
             let b=24*i
+            if args.contains("--tap-check") && i==0 {
+                portraits.first?.update(a.layers[0].sprite,d,0)
+                if let p=pointer,d[19]>0 {
+                    if abs(d[1]-p.x)>0.01 {print("FAIL movement",d[1],p.x)}
+                    let face=Int(d[65])
+                    if face>0 && tapFaces.last != face {tapFaces.append(face)}
+                }
+            }
             if args.contains("--story") {
                 let k=64+5*i
                 let art=Int(d[k]),face=Int(d[k+1]),dream=Int(d[k+2])
@@ -321,11 +410,19 @@ final class Inspection {
             if #available(macOS 15.0,*),let movie=movie as? Movie {movie.end()}else{DispatchQueue.main.async{NSApp.terminate(nil)}}
             return
         }
+        if let platform {platform.run(self,t);return}
+        if args.contains("--home-check") {homeFrame(t)}
+        if args.contains("--home-switches") {selectionFrame(t);return}
         if args.contains("--profile") || args.contains("--drag") {drag(t)}
         if last==Int(t){return};last=Int(t)
+        if args.contains("--checklist") {MainActor.assumeIsolated {checkChecklist(last)};return}
         print(last,"win",a.desktop.frontCount,a.hz,"xy mode pose ledge", [1,2,18,20,21,25,26,42,44,45,53,54,55,57].map{Int(d[$0])})
         if last==1 {print("frames",a.model.info.people.map{$0.loaded},a.model.info.motions.count,"drag",a.model.info.drag,"ids",a.desktop.inspector,lake.windowNumber)}
-        if args.contains("--landing") { checkLanding(last) }
+        if args.contains("--home-check") {checkHome(last)}
+        else if args.contains("--home-edges") {checkHomeEdges(last)}
+        else if args.contains("--home-layout") {checkHomeLayout(last)}
+        else if args.contains("--tap-check") { checkTap(last) }
+        else if args.contains("--landing") { checkLanding(last) }
         else if args.contains("--tempo-ui") {
             switch last {
             case 1: shot(a.panel.contentView!,"normal"); a.model.motionSpeed(6)
@@ -383,8 +480,8 @@ final class Inspection {
             switch last {
             case 1:shot(a.panel.contentView!,"walk");shot(a.layers[0].sprite,"bot");a.model.page=1
             case 3:shot(a.panel.contentView!,"motion")
-            case 6:print("viewer",d[48],a.model.info.people.map{$0.loaded});a.model.page=2;a.model.edit{$0.badges=7}
-            case 7:print("badge",a.layers[0].badgeValue);shot(a.panel.contentView!,"tasks");a.model.page=3
+            case 6:print("viewer",d[48],a.model.info.people.map{$0.loaded});a.model.page=0
+            case 7:print("tasks",a.model.pet.rows.count);shot(a.panel.contentView!,"tasks");a.model.page=3
             case 8:shot(a.panel.contentView!,"account");a.model.samples(1)
             case 9:print("one",d[0],d[24]);a.model.samples(2)
             case 10:print("two",d[0],d[24]);a.conceal();lake.makeKeyAndOrderFront(nil)

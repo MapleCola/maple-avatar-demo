@@ -86,7 +86,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             // Dragging and impact re-evaluate immediately. While standing on a
             // known floor the foot stays within this monitor by construction.
             followAt=now+(scene.Resting?1.2:.64);
-            return scene.At(point,attached);
+            return scene.SupportFloor(point,attached);
         }
         bool airborne = transit.Point.Flying || transit.Point.Mode == TravelMode.Prepare;
         if (scene.Follow(attached.Target) is { } updated && (!airborne || updated == attached))
@@ -119,12 +119,13 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         }
         // Lost support must not trigger a new jump to a different fragment.
         lostSupport = true;
+        actor.LoseMenuSupport();
         if (takeoff.HasValue)
         {
             Restrict(null);
-            return attached.Floor;
+            return scene.SupportFloor(point,attached);
         }
-        var lower = scene.At(point,attached);
+        var lower = scene.SupportFloor(point,attached);
         var site = DropPlacement.Choose(scene,lower,point,bounds,lane,false,attached.Target,solo,size,actor);
         Restrict(site.Area.Target == 0 ? null : site.Ground);
         return site.Area;
@@ -152,6 +153,8 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         double dt, double now)
     {
         actor.Space.Expire(now);
+        if (actor.Options.Lifestyle==Intensity.Off && idle)
+            step=step with {Pose=step.Pose with {Index=0},Extra=null,Seated=false};
         actor.Life.Needs.Advance(MotionV4.Delta(dt),actor.Walked,actor.Trait,idle,
             actor.Life.Restoring,actor.Space.IsHeld(actor));
         actor.Tempo.Update(MotionV4.Delta(dt),actor.Life.Needs.Curiosity,actor.Life.Needs.Fatigue);
@@ -163,20 +166,19 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         placement=scene.Placement;
         if (ascentRun is { } run)
         {
-            bool activeTrip = actor.CanJump && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
+            bool activeTrip = actor.CanClimb && !actor.Checking && !actor.AwaitingLanding && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
                 !actor.Occluded && (!actor.Space.Moving || actor.Space.Dragging && !actor.Space.IsHeld(actor)) && !actor.Space.Reacting && actor.Rails.Ready &&
                 actor.SizePercent==size && run.Tick(scene,excursion.Climber,actor,size,now,dt);
-            if (activeTrip && run.Pose.Phase is not (RailPhase.Arrive or RailPhase.Back))
+            if (activeTrip && !run.Pose.Finished)
                 return run.Draw(actor);
 
-            // Sample the last rendered contact. A cancelled climb never uses the
-            // summit or the previous walking destination as a recovery point.
+            // Only a verified crest can transfer directly onto a window. A
+            // released grip or interruption falls from the last foot position.
             var foot=new Point(run.Pose.X,run.Pose.Y);
-            var home=scene.At(foot,run.Route.Area.Floor);
             var site=activeTrip && run.Route.Exit is { } exit
                 ? new DropSite(run.Route.Area,exit,true)
-                : activeTrip ? new DropSite(home,run.Ground,true)
-                : DropPlacement.Choose(scene,home,foot,bounds,lane,false,run.Route.Area.Target,solo,size,actor);
+                : DropPlacement.Choose(scene,scene.SupportFloor(foot,run.Route.Area),foot,bounds,lane,
+                    false,run.Route.Area.Target,solo,size,actor);
             actor.Unbook();
             Pin(site,foot,now);
             actor.X=foot.X;
@@ -256,8 +258,11 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         bool interrupted = idle || step.Waking || returned || block.BlocksTravel(area.Work) || actor.Space.IsHeld(actor) || actor.Occluded;
         if(interrupted && actor.Life.Current.HasValue) actor.Life.End();
         actor.Life.Notice(scene.Front,actor);
-        bool deferTrip = actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging;
-        if (takeoff != null && (interrupted || deferTrip || !actor.Options.HighJump && highFlight ||
+        bool deferTrip = actor.Touching || actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging;
+        // A schedule result may defer the next launch, but must not turn a
+        // jump already in flight into a fall. Recheck geometry as usual.
+        bool cancelLaunch = deferTrip && !(actor.Home.Busy && transit.Point.Mode==TravelMode.Jump);
+        if (takeoff != null && (interrupted || cancelLaunch || !actor.Options.HighJump && highFlight ||
             !actor.CanJump && transit.Point.Mode==TravelMode.Prepare))
         {
             pinned = area = area.Floor;
@@ -266,7 +271,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         }
         double? plannedX = null;
         double highLimit = 0;
-        if (!actor.CanJump || interrupted || deferTrip || area != previous || transit.Point.Mode != TravelMode.Walking)
+        if ((!actor.CanJump && !actor.CanClimb) || interrupted || deferTrip || area != previous || transit.Point.Mode != TravelMode.Walking)
             excursion.Cancel(actor);
         else if (started && scene.CanExplore && area.Target == transit.Point.Ground.Id)
         {

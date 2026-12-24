@@ -60,12 +60,14 @@
         <ComboBox x:Name="FirstWalk"/>
        </StackPanel>
        <StackPanel Grid.Column="2">
-        <TextBlock Text="점프·등반" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <TextBlock Text="점프" FontWeight="SemiBold" Margin="0,0,0,4"/>
         <ComboBox x:Name="FirstJump"/>
        </StackPanel>
       </Grid>
       <TextBlock Text="생활 행동" FontWeight="SemiBold" Margin="0,8,0,4"/>
       <ComboBox x:Name="FirstLife"/>
+      <TextBlock Text="밧줄·사다리" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="FirstClimb"/>
       <TextBlock Text="이동 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
       <ComboBox x:Name="FirstSpeed"/>
       <TextBlock Text="캐릭터 크기" FontWeight="SemiBold" Margin="0,8,0,4"/>
@@ -87,12 +89,14 @@
         <ComboBox x:Name="SecondWalk"/>
        </StackPanel>
        <StackPanel Grid.Column="2">
-        <TextBlock Text="점프·등반" FontWeight="SemiBold" Margin="0,0,0,4"/>
+        <TextBlock Text="점프" FontWeight="SemiBold" Margin="0,0,0,4"/>
         <ComboBox x:Name="SecondJump"/>
        </StackPanel>
       </Grid>
       <TextBlock Text="생활 행동" FontWeight="SemiBold" Margin="0,8,0,4"/>
       <ComboBox x:Name="SecondLife"/>
+      <TextBlock Text="밧줄·사다리" FontWeight="SemiBold" Margin="0,8,0,4"/>
+      <ComboBox x:Name="SecondClimb"/>
       <TextBlock Text="이동 속도" FontWeight="SemiBold" Margin="0,8,0,4"/>
       <ComboBox x:Name="SecondSpeed"/>
       <TextBlock Text="캐릭터 크기" FontWeight="SemiBold" Margin="0,8,0,4"/>

@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace Avatar;
 
 [JsonConverter(typeof(IntensityJson))]
-internal enum Intensity { Auto, Off, Low, Normal, High }
+internal enum Intensity { Auto, Off, Low, Normal, High, Brisk }
 
 // A malformed field must not erase the other settings in an existing profile.
 internal sealed class IntensityJson : JsonConverter<Intensity>
@@ -23,16 +23,20 @@ internal sealed class IntensityJson : JsonConverter<Intensity>
 
 internal static class Activity
 {
-    public static readonly string[] Labels = ["안 함","낮음","보통","높음","자동"];
+    public static readonly string[] Labels = ["0 끔","1","2","3","4","5 활발"];
     public static Intensity Valid(Intensity value) => Enum.IsDefined(value) ? value : Intensity.Auto;
-    public static int Index(Intensity value) => Valid(value)==Intensity.Auto ? 4 : (int)value-1;
-    public static Intensity At(int index) => index is >=0 and <4 ? (Intensity)(index+1) : Intensity.Auto;
+    // Numeric storage predates the 0–5 scale. Keep the existing wire values.
+    private static readonly Intensity[] Levels =
+        [Intensity.Off,Intensity.Low,Intensity.Normal,Intensity.Auto,Intensity.Brisk,Intensity.High];
+    public static int Index(Intensity value) => Array.IndexOf(Levels,Valid(value));
+    public static Intensity At(int index) => (uint)index<Levels.Length ? Levels[index] : Intensity.Auto;
 
     // Movement rate and the four-frame cadence are deliberately independent.
     public static double Rest(Intensity value,double natural) => value switch
     {
         Intensity.Low => 5.6,
         Intensity.Normal => 2.0,
+        Intensity.Brisk => .57,
         Intensity.High => .28,
         _ => natural
     };
@@ -46,6 +50,7 @@ internal static class Activity
     {
         Intensity.Low => 4.8,
         Intensity.Normal => 1.6,
+        Intensity.Brisk => .65,
         Intensity.High => .38,
         _ => 1
     };

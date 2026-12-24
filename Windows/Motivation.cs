@@ -82,6 +82,7 @@ internal sealed class Motivation
             Intensity.Off => double.PositiveInfinity,
             Intensity.Low => first ? 9+15*u : 21+18*u,
             Intensity.Normal => first ? 4+7*u : 9+8*u,
+            Intensity.Brisk => first ? 1.7+3.9*u : 4+5*u,
             Intensity.High => first ? 1.3+2.6*u : 2.8+3.2*u,
             _ => (first ? 2.2+5.4*u : 5.5+8*u) *
                  (trait==Temper.Calm?1.14:trait==Temper.Lively?.89:1) *

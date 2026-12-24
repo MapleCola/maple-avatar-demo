@@ -38,7 +38,7 @@ internal sealed class Grip(Point pointer, double center, double baseline, double
 
     public static bool Hit(SpriteLayout drawing, Point cursor, double scale, bool mirror, int[] pixel)
     {
-        if (!drawing.Ink.Contains(cursor) || scale<=0) return false;
+        if (scale<=0 || !drawing.Ink.Contains(cursor) || cursor.X>=drawing.Ink.Right || cursor.Y>=drawing.Ink.Bottom) return false;
         int x=(int)Math.Floor(150+(cursor.X-drawing.Center)/scale);
         int y=(int)Math.Floor(200+(cursor.Y-drawing.ContactY)/scale);
         if (mirror) x=299-x;

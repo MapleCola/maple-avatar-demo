@@ -381,6 +381,7 @@ internal static partial class Checks
             gallery.Configure([Demo("A"), Demo("B")], false);
             await Until(() => group.Pets.All(p => !p.Loading));
             group.SetSocial(Temper.Calm, Temper.Lively, Bond.Rival);
+            gallery.Navigate(StudioPage.Walk);
             Check(gallery.SettingsPage.Relation.SelectedItem?.ToString() == "라이벌" && gallery.SettingsPage.MoveButton.IsEnabled &&
                 gallery.PetCards.Children.Count == 2, "two visible card models with matching bond and drag command");
             gallery.SuspendViewer();

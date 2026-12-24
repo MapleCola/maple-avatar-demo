@@ -4,11 +4,18 @@ internal static partial class Checks {
   static void Check(bool ok,string msg) { if(!ok)throw new Exception(msg);passed++;Console.WriteLine("PASS "+msg); }
   public static void Run(){
      var cases=new Dictionary<string,Action>{
-         ["update"]=CheckUpdate,["tray-notice"]=CheckTrayNotice,["drop"]=CheckRelease,["window-drop"]=CheckMovedWindow,["tempo"]=CheckTempo,["stories"]=CheckStories,["pair-timing"]=CheckPairTiming,["motivation"]=CheckMotivation,["life-frequency"]=CheckLifeFrequency,
+         ["surface-occlusion"]=CheckSurfaceOcclusion,
+         ["display-retention"]=CheckDisplayRetention,
+         ["frame-visibility"]=CheckFrameVisibility,
+         ["tap-gate"]=CheckTapGate,["tap-variety"]=CheckTapVariety,
+         ["dream-supply"]=CheckDreamSupply,["dream-fallback"]=CheckDreamFallback,
+         ["load-recovery"]=CheckLoadRecovery,
+         ["checklist"]=CheckChecklist,
+         ["scheduler"]=CheckScheduler,["home-gestures"]=CheckHomeGestures,["key-default"]=CheckKeyDefault,["update"]=CheckUpdate,["tray-notice"]=CheckTrayNotice,["drop"]=CheckRelease,["window-drop"]=CheckMovedWindow,["tempo"]=CheckTempo,["stories"]=CheckStories,["pair-timing"]=CheckPairTiming,["motivation"]=CheckMotivation,["life-frequency"]=CheckLifeFrequency,
          ["distance"]=CheckDistantWalk,["encounters"]=CheckEncounters,["cooldown"]=CheckGreetingCooldown,["storage"]=CheckDistanceStorage,["pass"]=CheckPassing,["life"]=CheckLifeRelations,["roam"]=CheckPairRoam,["skips"]=CheckSkips,
-         ["size"]=CheckSizedWalk,["jump"]=CheckHighJump,["intensity"]=CheckSwitches,["sequence"]=CheckLifeSequences,
+         ["size"]=CheckSizedWalk,["jump"]=CheckHighJump,["tap"]=CheckTap,["levels"]=CheckLevels,["intensity"]=CheckSwitches,["sequence"]=CheckLifeSequences,
          ["wander"]=CheckWander,["boarding"]=CheckBoarding,["interruption"]=CheckRouteInterruptions,
-         ["crest"]=CheckHighEdge,["railMath"]=CheckRailMath,["recover"]=CheckRailRecovery,["bridge"]=CheckGuideBridge,["single"]=CheckSingleWidth,
+         ["crest"]=CheckHighEdge,["rope-drop"]=CheckRopeDrop,["railMath"]=CheckRailMath,["recover"]=CheckRailRecovery,["bridge"]=CheckGuideBridge,["single"]=CheckSingleWidth,
          ["layout1"]=()=>CheckLayout12(false),["layout2"]=()=>CheckLayout12(true),["layout3"]=()=>CheckLayout12(false,true),
          ["layout4"]=()=>CheckLayout12(true,true),["layout5"]=()=>CheckLayout12(false,true,false),["layout6"]=()=>CheckLayout12(true,true,false)
      };

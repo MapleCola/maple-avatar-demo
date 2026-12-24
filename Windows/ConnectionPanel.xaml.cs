@@ -12,6 +12,7 @@ namespace Avatar;
 public partial class ConnectionPanel : UserControl
 {
     private readonly SavedKey? saved;
+    private readonly Preferences settings;
     private KeySnapshot snapshot;
     private CancellationTokenSource? request;
     private bool closed, triedAutomatic;
@@ -24,14 +25,22 @@ public partial class ConnectionPanel : UserControl
     internal Roster? Roster { get; private set; }
 
     internal ConnectionPanel(Roster? existing = null, Nexon? source = null, Selection[]? selected = null,
-        SavedKey? saved = null, bool automatic = false)
+        SavedKey? saved = null, bool automatic = false, Preferences? settings = null)
     {
         InitializeComponent();
         previous = selected ?? [];
         api = source ?? new Nexon();
         this.saved = saved;
+        this.settings = settings ?? new Preferences();
         RememberPanel.Visibility = saved == null ? Visibility.Collapsed : Visibility.Visible;
         RefreshSaved();
+        Remember.IsChecked = saved != null && existing == null && snapshot.State == KeyState.Missing &&
+            this.settings.RememberNewKey;
+        // Only an explicit click changes the preference. Refresh and roster transitions reset the UI.
+        Remember.Click += (_, _) =>
+        {
+            if (snapshot.State == KeyState.Missing) this.settings.SetRememberNewKey(Remember.IsChecked == true);
+        };
         if (existing != null) ShowMembers(existing);
         Loaded += async (_, _) =>
         {
@@ -86,7 +95,9 @@ public partial class ConnectionPanel : UserControl
 
     private void RefreshSaved()
     {
+        var prior = snapshot;
         snapshot = saved?.Inspect() ?? default;
+        if (snapshot != prior) Remember.IsChecked = false;
         bool present = snapshot.State != KeyState.Missing;
         SavedPanel.Visibility = present ? Visibility.Visible : Visibility.Collapsed;
         SavedStatus.Text = snapshot.State switch
@@ -181,7 +192,11 @@ public partial class ConnectionPanel : UserControl
             {
                 if (!saved.SaveVerified(value, expected))
                     Error("목록을 불러왔지만 키를 저장하지 못했습니다. 이번 연결은 계속 사용할 수 있습니다.");
-                else InvalidatePrevious = true;
+                else
+                {
+                    settings.SetRememberNewKey(false);
+                    InvalidatePrevious = true;
+                }
             }
             ShowMembers(roster);
             RefreshSaved();
@@ -224,6 +239,7 @@ public partial class ConnectionPanel : UserControl
         CancelLookup();
         if (saved.Forget(snapshot))
         {
+            settings.SetRememberNewKey(false);
             InvalidatePrevious = true;
             ReturnToEntry();
             Error("저장 키와 자동 연결을 지웠습니다. 진행 중인 산책은 유지됩니다.");

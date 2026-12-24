@@ -4,7 +4,7 @@ import sys,shutil
 src=Path('../Windows')
 out=Path(sys.argv[1])
 out.mkdir(exist_ok=True,parents=True)
-for name in 'Climb ClimbFrames DirectDrag DragPlacement Excursion FrameRoute GripFaces Homework Intensity LocalLife LifeScenes Dream Motivation Meeting MotionTempo MotionV4 Nexon Pets Playback Preferences PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit VisibleEdges WalkGoals WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames'.split():
+for name in 'Checklist Climb ClimbFrames DirectDrag DragPlacement Excursion FrameRoute GripFaces HomeResponse Homework Intensity LocalLife LifeScenes Dream Motivation Meeting MotionTempo MotionV4 Nexon Pets Playback Preferences PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit VisibleEdges WalkGoals WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames'.split():
     f=name+'.cs'
     t=(src/f).read_text()
     if name=='Desktop':

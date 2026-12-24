@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace Avatar;
 
 // The coordinate space is the macOS global desktop, in logical points, y downward.
-// Only window IDs, dimensions and z-order cross this boundary.
+// Only display/window IDs, dimensions and z-order cross this boundary.
 internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource
 {
     public static WindowsSource Live = null!;
@@ -26,33 +26,59 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         block=d[6]>0 ? new(true,new Rect(d[4],d[5],d[6],d[7])):default;
         int end=8+8*n+6*m;
         mouseDown=d.Length>end && d[end]!=0;
+        bool hasDisplays=d.Length>=end+1+n;
         int k=8;
         screens.Clear(); windows.Clear();
         for (int i=0;i<n;i++,k+=8)
             screens.Add(new(new(d[k],d[k+1],d[k+2],d[k+3]),1,
-                Monitor:new(d[k+4],d[k+5],d[k+6],d[k+7])));
+                Monitor:new(d[k+4],d[k+5],d[k+6],d[k+7]),
+                DisplayId:hasDisplays ? (uint)d[end+1+i] : 0));
         for (int i=0;i<m;i++,k+=6) {
             int a=(int)d[k+1];if(a<0 || a>=screens.Count)continue;
             windows.Add(screens[a] with {Target=(nint)d[k],Frame=new(d[k+2],d[k+3],d[k+4],d[k+5])});
         }
     }
-    public Reading Read()=>new(windows.Count>0 ? windows[0] : screens.Count>0 ? screens[0] : null,idle,block);
+    public Reading Read()
+    {
+        // Keep tracking window moves behind a floating toolbar. Coverage is
+        // still applied to every contact, including automatic placement.
+        foreach(var front in windows) {
+            if(!front.CoverOnly) return new(front,idle,block);
+            if(front.Frame.Contains(front.Work)) return new(front.Floor,idle,block);
+        }
+        return new(screens.Count>0 ? screens[0] : null,idle,block);
+    }
     public bool Available(nint id)=>Follow(id)!=null;
     public DesktopArea? Follow(nint id) {
+        if (id==0) return null;
         foreach(var t in windows) if(t.Target==id)return t;
         return null;
     }
     public DesktopArea? At(Point p) {
-        foreach(var d in screens)if(d.Monitor.Contains(p))return d;
+        // Global cursor coordinates are top-left based. At a shared edge, the
+        // screen starting here owns the pixel regardless of enumeration order.
+        DesktopArea? edge = null;
+        foreach (var d in screens) {
+            var r = d.Monitor;
+            if (!r.Contains(p)) continue;
+            if (p.X < r.Right && p.Y < r.Bottom) return d;
+            edge ??= d; // A physical outer edge has no neighbour to claim it.
+        }
+        return edge;
+    }
+    public DesktopArea? Display(uint id) {
+        foreach(var d in screens)if(d.DisplayId==id)return d;
         return null;
     }
-    public IEnumerable<DesktopArea> Supports(DesktopArea floor) {
-        foreach(var w in windows) if(w.Work==floor.Work) yield return w;
-    }
-    public IEnumerable<DesktopArea> Through(DesktopArea target) {
+    public IEnumerable<DesktopArea> Supports(DesktopArea floor)=>Scan(floor,0);
+    public IEnumerable<DesktopArea> Through(DesktopArea target)=>Scan(target.Floor,target.Target);
+    private IEnumerable<DesktopArea> Scan(DesktopArea floor,nint until) {
         foreach(var w in windows) {
-            if(w.Frame.IntersectsWith(target.Work))yield return w;
-            if(w.Target==target.Target)yield break;
+            if(WindowBand.Project(w,floor) is { } item) {
+                if(item.CoverOnly && item.Frame.Contains(floor.Work))yield break;
+                yield return item;
+            }
+            if(until!=0 && w.Target==until)yield break;
         }
     }
 }
@@ -73,13 +99,16 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     SpriteLayout draw;
     public double InkTop=>draw.Ink.Top;
     internal double WalkFps=>pet.Tempo.Fps;
+#if PET_QA
+    internal int HomeCue => pet.Home.Reading ? 0 : pet.Home.Celebrating ? 2 : pet.Home.Busy ? 1 : 0;
+#endif
     Pose pose;
     public event EventHandler? Closed;
     public void Bind(Walker actor)=>pet=actor;
     public void Bind(RestFrames frames,Action<bool> set){rest=frames;setRest=set;}
     public void BindFlight(Slot slot,Action<bool> set){air=slot;setAir=set;}
-    public Homework Homework {get; private set;}=null!;
-    public void BindHomework(Homework homework)=>Homework=homework;
+    private PetSession session=null!;
+    public void BindSession(PetSession value)=>session=value;
     public void Show()=>active[lane]=this;
     public void Close() {
         drag.End(pet,driver);
@@ -88,9 +117,15 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     }
     public bool Pointer(int op,double x,double y,double now) {
         var p=new Point(x,y);
+        if(op==31) {
+            if(drag.Pressed){drag.End(pet,driver);return false;}
+            return scale>0 && DirectDrag.CanPress(pet) && DirectDrag.Hits(draw,p,scale,pose.Right,alpha) && session.OpenMenu();
+        }
         if(op==7)return scale>0 && drag.Press(pet,p,draw,scale,pose,1,now,alpha);
         if(op==8 && drag.Track(pet,driver,p,now))return true;
-        drag.End(pet,driver);return false;
+        if(op==9)drag.Finish(pet,driver,p,now);
+        else drag.End(pet,driver);
+        return false;
     }
     // Sample diagnostics reflect the accepted drawing, after geometry and clipping.
     public void Inspect(Span<double> d) {
@@ -104,19 +139,20 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         scene.Update(now);
         if(scene.Area is not {} area)return;
         bool idle=scene.Resting, returned=!idle && cycle.Resting;
-        if(idle!=cycle.Resting)setRest(idle);
+        bool showRest=idle && pet.Options.Lifestyle!=Intensity.Off;
+        if(showRest!=rest.Active)setRest(showRest);
         var dt=last==0?0:MotionV4.Delta(now-last);
         last=now;
         if(drag.Pressed&&!drag.Valid(pet,now))drag.End(pet,driver);
-        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest,pet.Tempo.Scale),idle,returned,dt,now);
+        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest,pet.Tempo.Scale,pet.Options.Lifestyle),idle,returned,dt,now);
         setAir(r.AirFrame);
         pose=r.Action.Pose;
         scale=r.Path.Scale;
-        // The macOS Dock can enlarge on hover. Keep seated feet inside visibleFrame.
+        // Preserve normal foot accessories without moving the seated anchor into the Dock.
         var stage=driver.DisplayArea;
-        draw=SpriteLayout.Plan(stage with {Monitor=stage.Work},r,frames[pose.Index],r.Picture(air.Frame));
-        pet.Body=draw.Box;
-        pet.Occluded=scene.Block.Covers(draw.Ink);
+        draw=SpriteLayout.Plan(stage,r,frames[pose.Index],r.Picture(air.Frame),useBottomReserve:false);
+        // A popup on a neighbouring display can share an edge without covering a pixel.
+        pet.Occluded=Occlusion.For(scene.Block,draw.Ink).BodyHit;
         if(pet.Occluded){ driver.ForgetDrawing();return;}
         var host=GuideLayout.View(r.Climbing,draw.Box,driver.DisplayArea.Work,scale);
         var guide=GuideLayout.Plan(r.Climbing,host,scale);
@@ -125,7 +161,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         data[0]=Mac.Hold(lane,draw.Image,bmp);
         data[1]=draw.Center; data[2]=draw.ContactY; data[3]=scale; data[4]=pose.Right?1:0;
         data[5]=host.X;data[6]=host.Y;data[7]=host.Width;data[8]=host.Height;
-        data[9]=DirectDrag.Available(pet)||drag.Pressed ? 1:0;
+        data[9]=DirectDrag.CanPress(pet)||drag.Pressed ? 1:0;
         if (guide is {} g){
             data[10]=g.Rope ? 1:2;data[11]=host.Left+scale*g.X;
             data[12]=host.Top+scale*g.First;data[13]=host.Top+scale*g.Last;

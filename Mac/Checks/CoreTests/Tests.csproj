@@ -9,5 +9,7 @@
     <Compile Include="../../Core/*.cs"/>
     <Compile Include="$(SharedPath)/*.cs"/>
     <Compile Include="../../../Windows/Tests/EncounterChecks.cs"/>
+    <Compile Include="../../../Windows/Tests/HomeworkChecks.cs"/>
+    <Compile Include="../../../Windows/Tests/RopeDropChecks.cs"/>
   </ItemGroup>
 </Project>

@@ -97,12 +97,20 @@ internal sealed partial class LocalLife(Random? seed=null)
 
     // Only a complete, already present sequence can replace the ordinary
     // standing fallback. No slot demand or bitmap decoding during planning.
-    private static bool Usable(Slot[] slots)
+    private static bool Usable(Slot[] slots) => Viable(slots,out var missing) && missing==null;
+
+    // A clip that is still loading can be completed. A known missing frame,
+    // wrong pose or repeated fallback cannot be fixed by reading its siblings.
+    private static bool Viable(Slot[] slots,out Slot? missing)
     {
-        for(int i=0;i<slots.Length;i++)
-            if(slots[i].Frame?.Walkable!=true || slots[i].Frame!.Art!=slots[i].Motion.Id || i>0 &&
-                slots[i].Frame!.Fingerprint==slots[i-1].Frame!.Fingerprint)return false;
-        return true;
+        missing=null;
+        for(int i=0;i<slots.Length;i++) {
+            var slot=slots[i];
+            if(slot.Pending){missing??=slot;continue;}
+            if(slot.Frame is not {Walkable:true} f || f.Art!=slot.Motion.Id ||
+                i>0 && f.Fingerprint==slots[i-1].Frame?.Fingerprint)return false;
+        }
+        return slots.Length>0;
     }
 
     public WalkPolicy.Skip? Bounce(Walker actor,Ground floor,WalkTrack body,DesktopArea home,Scene scene)
@@ -294,7 +302,8 @@ internal sealed partial class LocalLife(Random? seed=null)
                 Offer(BreakPose.Restore,1.02+.84*tiredness+(rested?1.76:0)+(recovering?1.03:0));
             if(!edge && !rested && Usable(faces.Cached(4))) {
                 Offer(BreakPose.Sprawl,.58+2.24*tiredness+(tired?.49:0));
-                if(dreamCooldown==0 && (tiredness>.27 || tired || calm) && faces.Cached(4)[0].Frame!.Bounds.Y>=83 && Usable(faces.Cached(35)))
+                if(dreamCooldown==0 && (tiredness>.27 || tired || calm) &&
+                    DreamBubble.Fits(faces.Cached(4)[0].Frame!) && HasDream(faces))
                     Offer(BreakPose.Nap,1.46+2.31*tiredness+(calm?.45:0));
             }
             if(cooldown==0 && !tired && Usable(faces.Cached(13)))
@@ -302,7 +311,7 @@ internal sealed partial class LocalLife(Random? seed=null)
             if(cooldown==0 && atEdge)
                 Offer(BreakPose.Tap,2.36+1.96*curiosity+(interest?.95:0)-.52*tiredness);
             if(!elevated && !edge && !nearFrame && !tired && bounceCooldown==0 &&
-                actor.CanWalk && actor.Options.Jumping is Intensity.Auto or Intensity.High &&
+                actor.CanWalk && actor.Options.Jumping is Intensity.Auto or Intensity.Brisk or Intensity.High &&
                 Usable(faces.Cached(6)))
                 Offer(BreakPose.Bounce,(lively?2.69:calm?1.20:2.07)+1.44*energy-.65*tiredness);
         }

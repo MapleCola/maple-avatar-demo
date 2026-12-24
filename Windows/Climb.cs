@@ -78,7 +78,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
         (last,older)=(route,last);
     }
 
-    public FrameRoute? Pick(Scene scene,DesktopArea home,Walker actor,Ground from,int size,nint repeat=0)
+    public FrameRoute? Pick(Scene scene,DesktopArea home,Walker actor,Ground from,int size,nint repeat=0,bool sideOnly=false)
     {
         // Decide at the survey, never halfway up a rail. A streak adds a soft
         // preference for the other motion. Missing artwork still falls back.
@@ -89,7 +89,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
         if (!actor.Rails.Enabled(rope)) return null;
         double score=double.PositiveInfinity;
         FrameRoute? chosen=null;
-        foreach(var route in FrameRoute.Routes(scene,home,bounds,lane,size,from,rope,repeat))
+        foreach(var route in FrameRoute.Routes(scene,home,bounds,lane,size,from,rope,repeat,sideOnly))
         {
             if (!actor.CanWalk && Math.Abs(route.X-actor.X)>.001 ||
                 Passage.StopAtPeer(actor,route.X)!=route.X) continue;
@@ -116,7 +116,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
         {
             if (w.Target!=area.Target)
             {
-                if (w.Target!=0 && w.Work==area.Work && w.Dpi==area.Dpi) covers.Add(w.Frame);
+                if ((w.Target!=0 || w.CoverOnly) && w.Work==area.Work && w.Dpi==area.Dpi) covers.Add(w.Frame);
                 continue;
             }
             if (w!=area) return false;
@@ -143,7 +143,6 @@ internal readonly record struct ClimbDrawing(FrameRoute Route, RailPose Pose);
 internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground ground,WalkTrack track)
 {
     public FrameRoute Route => route;
-    public Ground Ground => ground;
     public WalkTrack Track => track;
     public RailPose Pose { get; private set; }=route.At(0);
     private double elapsed,check,handPhase;
@@ -159,7 +158,7 @@ internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground groun
         var pose=route.At(elapsed);
         // Accumulate hand travel without modifying the route, summit or landing.
         handPhase+=Math.Abs(pose.Y-Pose.Y)*actor.Tempo.Scale/(16*route.Scale);
-        Pose=pose.Phase is RailPhase.Rope or RailPhase.Ladder or RailPhase.Edge or RailPhase.Down
+        Pose=pose.Phase is RailPhase.Rope or RailPhase.Ladder or RailPhase.Edge
             ? pose with {Frame=(int)handPhase & 1} : pose;
         return true;
     }

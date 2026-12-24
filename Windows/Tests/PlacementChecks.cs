@@ -53,11 +53,9 @@ internal static partial class Checks
             Grip.Hit(draw,new Point(draw.Center-10,draw.ContactY-5),2,false,pixel) &&
             Grip.Hit(draw,new Point(draw.Center+10,draw.ContactY-5),2,false,pixel),
             "both sample boot pixels lie in the reserved strip at 2x before shell compositing");
-        var withBadge=BadgePlan.Place(bottom.Work,draw.Box,draw.Ink,new Size(190,28),1,0,Rect.Empty,Rect.Empty);
-        var origin=draw.Origin(withBadge.Host,2,1.5);
-        Check(!withBadge.Badge.IsEmpty && withBadge.Badge.Bottom<draw.Ink.Top &&
-            CloseTo(withBadge.Host.Top+origin.Y*1.5+400,draw.ContactY) && withBadge.Host.Contains(draw.Ink),
-            "badge host and device-DIP conversion preserve the source seat anchor");
+        var origin=draw.Origin(draw.Box,2,1.5);
+        Check(CloseTo(draw.Box.Top+origin.Y*1.5+400,draw.ContactY) && draw.Box.Contains(draw.Ink),
+            "device-DIP conversion preserves the source seat anchor");
         var side=bottom with {Work=new Rect(screen.Left+55,screen.Top,screen.Width-55,screen.Height)};
         Check(side.BottomSpace==0 && (bottom with {Monitor=default}).BottomSpace==0 &&
             SpriteLayout.Plan(side,PoseAt(side,true,false),walking[0],seat).ContactY==screen.Bottom,
@@ -85,21 +83,18 @@ internal static partial class Checks
             !order.Enter(false,false,false,false) && order.Enter(true,true,false,false),
             "seat order cannot override popup or drag and fires once per inactivity period");
         var both=new Rect(300,400,100,140);
-        var tag=new Rect(240,330,215,35);
         var padded=new Rect(160,320,390,260);
         var onlyPad=new ScreenBlock(true,new Rect(165,402,51,92));
-        var onlyTag=new ScreenBlock(true,new Rect(250,340,15,7));
-        Check(onlyPad.Covers(padded) && !Occlusion.For(onlyPad,both,tag).BodyHit &&
-            onlyTag.Covers(padded) && !Occlusion.For(onlyTag,both,tag).BodyHit &&
-            Occlusion.For(onlyTag,both,tag).HideBadge,"old host intersection reproduced, padding or badge alone no longer hides body");
+        Check(onlyPad.Covers(padded) && !Occlusion.For(onlyPad,both).BodyHit,
+            "padding alone never hides the body");
         var menu=new ScreenBlock(true,new Rect(390,430,100,300));
-        var mask=Occlusion.For(menu,both,tag);
+        var mask=Occlusion.For(menu,both);
         Check(!mask.Full && mask.Cut==new Rect(390,430,10,110) &&
-            !Occlusion.For(menu,new Rect(160,400,100,140),Rect.Empty).BodyHit,
+            !Occlusion.For(menu,new Rect(160,400,100,140)).BodyHit,
             "only physically covered portion is excluded, second walker remains present");
-        Check(Occlusion.For(new(true,padded),both,tag).Full && Occlusion.For(new(true,null),both,tag).Full &&
-            !Occlusion.For(default,both,tag).BodyHit && !Occlusion.For(default,both,tag).HideBadge &&
-            !Occlusion.For(new(true,new Rect(400,420,10,15)),both,tag).BodyHit,
+        Check(Occlusion.For(new(true,padded),both).Full && Occlusion.For(new(true,null),both).Full &&
+            !Occlusion.For(default,both).BodyHit &&
+            !Occlusion.For(new(true,new Rect(400,420,10,15)),both).BodyHit,
             "full and unknown popup bounds clear on restore, merely touching an edge never hides");
         Check(!WindowsSource.PopupStyle(0x00C00000,0x08) && !WindowsSource.PopupStyle(0x00C00000,0x80) &&
             WindowsSource.PopupStyle(unchecked((int)0x90000000),0) &&
@@ -108,23 +103,22 @@ internal static partial class Checks
             "captioned normal and topmost windows are not Start-like popups, borderless fullscreen stays unobstructed");
         Check(!Grip.Hit(draw,new Point(draw.Box.Left,draw.Box.Top),2,false,pixel) &&
             !Grip.Hit(draw,new Point(draw.Ink.Left+1,draw.Ink.Top+1),2,false,pixel) &&
-            !Grip.Hit(draw,new Point(withBadge.Badge.Left+2,withBadge.Badge.Top+2),2,false,pixel) &&
             Grip.Hit(draw,new Point(draw.Center-10,draw.ContactY-5),2,true,pixel),
-            "hit test excludes alpha holes, host padding and badge and handles mirrored pixels");
+            "hit test excludes alpha holes, host padding and handles mirrored pixels");
         var source = new MotionSource { Value = new(ledge,0) };
         var scene = new Scene(source);
         scene.Update(0);
         source.Value = new(ledge with { Target=43 },0);
         scene.Update(.2);
         Check(scene.Area?.Target==43 && !scene.Block.Present &&
-            !Occlusion.For(scene.Block,above.Ink,Rect.Empty).BodyHit,
+            !Occlusion.For(scene.Block,above.Ink).BodyHit,
             "ordinary foreground window switch never invokes popup suppression");
         source.Value = new(ledge,0,new ScreenBlock(true,null));
         scene.Update(.4);
-        bool hidden=Occlusion.For(scene.Block,above.Ink,Rect.Empty).Full;
+        bool hidden=Occlusion.For(scene.Block,above.Ink).Full;
         source.Value = new(ledge,0);
         scene.Update(.6);
-        Check(hidden && !Occlusion.For(scene.Block,above.Ink,Rect.Empty).Full,
+        Check(hidden && !Occlusion.For(scene.Block,above.Ink).Full,
             "next successful scene sample recovers both bodies when unknown popup disappears");
         CheckFreeDrag(bounds,walking);
         Console.WriteLine($"PLACEMENT {passed-initial} checks");
