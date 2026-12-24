@@ -33,8 +33,9 @@ internal static partial class Checks
             p.Speed(a,85);p.Size(a,115);
             p.Speed(b,125);p.Size(b,60);
             p.Assign(a,Temper.Calm);p.Assign(b,Temper.Lively);p.Assign(a,b,Bond.Rival);
-            p.SetChoices(a,BadgeChoice.Park);
+            p.Save();
             var doc=JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            doc["Badges"]=new JsonObject { [a]=2 }; // This obsolete field must not affect activity.
             doc["Options"]=new JsonObject
             {
                 [a]=new JsonObject {["HighJump"]=false,["FramesPerSecond"]=16},
@@ -50,13 +51,15 @@ internal static partial class Checks
                 var panel=new SocialDialog(g);
                 try
                 {
-                    ComboBox[] choices=[panel.FirstWalk,panel.FirstJump,panel.SecondWalk,panel.SecondJump];
-                    string[] labels=["안 함","낮음","보통","높음","자동"];
-                    Check(choices.All(c=>c.SelectedIndex==4 && c.Items.Cast<string>().SequenceEqual(labels)) &&
-                        choices.Select(AutomationProperties.GetName).Distinct().Count()==4 &&
+                    ComboBox[] choices=[panel.FirstWalk,panel.FirstJump,panel.FirstClimb,panel.FirstLife,
+                        panel.SecondWalk,panel.SecondJump,panel.SecondClimb,panel.SecondLife];
+                    string[] labels=["0 끔","1","2","3","4","5 활발"];
+                    Check(choices.All(c=>c.SelectedIndex==3 && c.Items.Cast<string>().SequenceEqual(labels)) &&
+                        choices.Select(AutomationProperties.GetName).Distinct().Count()==8 &&
                         AutomationProperties.GetName(panel.FirstWalk).EndsWith(" 걷기") &&
-                        AutomationProperties.GetName(panel.SecondJump).EndsWith(" 점프·등반"),
-                        "actual four unshown selectors have five ordered labels and separate names");
+                        AutomationProperties.GetName(panel.SecondJump).EndsWith(" 점프") &&
+                        AutomationProperties.GetName(panel.FirstClimb).EndsWith(" 밧줄·사다리"),
+                        "all eight selectors have six ordered labels and separate names");
                     var root=(FrameworkElement)panel.Content;
                     foreach(int height in new[]{460,800})
                     {
@@ -72,7 +75,9 @@ internal static partial class Checks
                         Console.WriteLine($"PANEL height={height} width={first.Width:F0} scroll={panel.Choices.ScrollableHeight:F0} save={save.Bottom:F0}");
                     }
                     panel.FirstWalk.SelectedIndex=0;
-                    panel.FirstJump.SelectedIndex=3;
+                    panel.FirstJump.SelectedIndex=5;
+                    panel.FirstClimb.SelectedIndex=0;
+                    panel.SecondClimb.SelectedIndex=4;
                     panel.SecondWalk.SelectedIndex=1;
                     panel.SecondJump.SelectedIndex=2;
                     panel.SaveChoices();
@@ -84,16 +89,17 @@ internal static partial class Checks
                 reverse.Configure([specs[1],specs[0]],false,false);
                 var blue=reverse.Pets[1].Actor;
                 var violet=reverse.Pets[0].Actor;
-                Check(blue.Options==new WalkOptions(false,16,Intensity.Off,Intensity.High) &&
-                    violet.Options==new WalkOptions(true,5,Intensity.Low,Intensity.Normal) &&
+                Check(blue.Options==new WalkOptions(false,16,Intensity.Off,Intensity.High,Climbing:Intensity.Off) &&
+                    violet.Options==new WalkOptions(true,5,Intensity.Low,Intensity.Normal,Climbing:Intensity.Brisk) &&
                     blue.SpeedPercent==85 && blue.SizePercent==115 && violet.SpeedPercent==125 && violet.SizePercent==60 &&
                     reverse.Space.Relationship==Bond.Rival && blue.Trait==Temper.Calm && violet.Trait==Temper.Lively &&
-                    reverse.Settings.Choices(a)==BadgeChoice.Park,"reversed restart retains individual levels, FPS, high option, speed, size, badge, traits and relationship");
+                    !reverse.Pets.Any(p=>p.Homework.Scheduled),"reversed restart retains individual options and ignores old display settings");
                 var panel=new SocialDialog(reverse);
                 try
                 {
                     Check(panel.FirstWalk.SelectedIndex==1 && panel.FirstJump.SelectedIndex==2 &&
-                        panel.SecondWalk.SelectedIndex==0 && panel.SecondJump.SelectedIndex==3,
+                        panel.SecondWalk.SelectedIndex==0 && panel.SecondJump.SelectedIndex==5 &&
+                        panel.FirstClimb.SelectedIndex==4 && panel.SecondClimb.SelectedIndex==0,
                         "reopened hidden settings bind by identity after reordering");
                 }
                 finally { panel.Close(); }
@@ -105,7 +111,7 @@ internal static partial class Checks
                 try
                 {
                     Check(panel.Tiles.Columns==1 && panel.SecondTile.Visibility==Visibility.Collapsed &&
-                        panel.SecondWalk.Items.Count==0 && panel.FirstJump.Items.Count==5,
+                        panel.SecondWalk.Items.Count==0 && panel.FirstJump.Items.Count==6,
                         "single-pet panel hides and skips the unused tile");
                     panel.FirstWalk.SelectedIndex=2;
                     panel.FirstJump.SelectedIndex=0;
@@ -114,8 +120,8 @@ internal static partial class Checks
                 finally{panel.Close();}
             }
             var saved=new Preferences(file);
-            Check(saved.Options(a)==new WalkOptions(false,16,Intensity.Normal,Intensity.Off) &&
-                saved.Options(b)==new WalkOptions(true,5,Intensity.Low,Intensity.Normal),
+            Check(saved.Options(a)==new WalkOptions(false,16,Intensity.Normal,Intensity.Off,Climbing:Intensity.Off) &&
+                saved.Options(b)==new WalkOptions(true,5,Intensity.Low,Intensity.Normal,Climbing:Intensity.Brisk),
                 "single save and restart leave absent pet intact");
             var data=File.ReadAllText(file);
             Check(!specs.Any(spec=>data.Contains(spec.Name)) && !data.Contains("fixture-only"),
@@ -127,8 +133,8 @@ internal static partial class Checks
                 broken["Options"]![b]!["Jumping"]=JsonNode.Parse(bad);
                 File.WriteAllText(file,broken.ToJsonString());
                 var restored=new Preferences(file);
-                if(!restored.Saved || restored.Options(a)!=new WalkOptions(false,16,Intensity.Auto,Intensity.Off) ||
-                    restored.Options(b)!=new WalkOptions(true,5,Intensity.Low,Intensity.Auto) || restored.Size(a)!=115)
+                if(!restored.Saved || restored.Options(a)!=new WalkOptions(false,16,Intensity.Auto,Intensity.Off,Climbing:Intensity.Off) ||
+                    restored.Options(b)!=new WalkOptions(true,5,Intensity.Low,Intensity.Auto,Climbing:Intensity.Brisk) || restored.Size(a)!=115)
                     throw new Exception("damaged activity erased sibling options");
             }
             Check(true,"eight malformed field types default independently to auto");
@@ -179,7 +185,7 @@ internal static partial class Checks
             if(jump==Intensity.Off && w.Scans>1) throw new Exception("unnecessary decision scans while off");
             return new(a.Walked,skips,jumps,climbs,speed);
         }
-        Intensity[] levels=[Intensity.Off,Intensity.Low,Intensity.Normal,Intensity.High,Intensity.Auto];
+        Intensity[] levels=[Intensity.Off,Intensity.Low,Intensity.Normal,Intensity.Auto,Intensity.Brisk,Intensity.High];
         var rows=new Dictionary<(Intensity,Intensity),ActivityStats>();
         foreach(var walk in levels)
         foreach(var jump in levels)
@@ -195,7 +201,7 @@ internal static partial class Checks
             if(jump==Intensity.Off ? row.Jumps+row.Skips+row.Climbs!=0 : Math.Min(row.Skips,Math.Min(row.Jumps,row.Climbs))<1)
                 throw new Exception("missing action or unexpected motion");
         }
-        Check(rows.Count==25,"25 activity combinations in three layouts each, 600s per layout");
+        Check(rows.Count==36,"36 activity combinations in three layouts each, 600s per layout");
         foreach(var jump in levels)
         {
             double Share(Intensity walk)=>rows[(walk,jump)].Distance/450;

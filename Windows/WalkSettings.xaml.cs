@@ -16,11 +16,11 @@ public partial class WalkSettings : UserControl
     {
         InitializeComponent();
         Trait.ItemsSource = SocialText.Traits;
-        Walk.ItemsSource = Jump.ItemsSource = Life.ItemsSource = Activity.Labels;
+        Walk.ItemsSource = Jump.ItemsSource = Climb.ItemsSource = Life.ItemsSource = Activity.Labels;
         Rate.ItemsSource = new[] { "4 FPS", "6 FPS", "8 FPS", "10 FPS", "12 FPS" };
         Relation.ItemsSource = SocialText.Bonds;
         Distance.ItemsSource = SocialText.Ranges;
-        foreach (var list in new[] { Trait, Walk, Jump, Life, Rate, Relation, Distance })
+        foreach (var list in new[] { Trait, Walk, Jump, Climb, Life, Rate, Relation, Distance })
             list.SelectionChanged += ChoiceChanged;
         High.Click += (_, _) => Apply();
         MoveButton.Click += (_, _) => group?.Space.SetDirectDrag(MoveButton.IsChecked == true);
@@ -70,6 +70,7 @@ public partial class WalkSettings : UserControl
         if (selected != sessions.Current || Trait.SelectedIndex != (int)actor.Trait ||
             Walk.SelectedIndex != Activity.Index(actor.Options.Walking) ||
             Jump.SelectedIndex != Activity.Index(actor.Options.Jumping) ||
+            Climb.SelectedIndex != Activity.Index(actor.Options.RailLevel) ||
             Life.SelectedIndex != Activity.Index(actor.Options.Lifestyle) ||
             High.IsChecked != actor.Options.HighJump || PetSize.Value != actor.SizePercent ||
             Speed.Value != actor.SpeedPercent || Rate.SelectedIndex != (space.MotionFps - 4) / 2 ||
@@ -90,16 +91,18 @@ public partial class WalkSettings : UserControl
             Trait.SelectedIndex = (int)actor.Trait;
             Walk.SelectedIndex = Activity.Index(actor.Options.Walking);
             Jump.SelectedIndex = Activity.Index(actor.Options.Jumping);
+            Climb.SelectedIndex = Activity.Index(actor.Options.RailLevel);
             Life.SelectedIndex = Activity.Index(actor.Options.Lifestyle);
             High.IsChecked = actor.Options.HighJump;
             Speed.Value = actor.SpeedPercent;
             PetSize.Value = actor.SizePercent;
             MoveButton.IsChecked = group.Space.DirectDrag;
+            TrayAlerts.IsChecked = group.Settings.ShowTrayNotice;
             Rate.SelectedIndex = (group.Space.MotionFps - 4) / 2;
             Relation.SelectedIndex = (int)group.Space.Relationship;
             Distance.SelectedIndex = (int)group.Space.Range;
             foreach (var (control, name) in new (Control, string)[] {
-                (Trait, "성격"), (Walk, "걷기"), (Jump, "점프·등반"), (Life, "생활 행동"),
+                (Trait, "성격"), (Walk, "걷기"), (Jump, "점프"), (Climb, "밧줄·사다리"), (Life, "생활 행동"),
                 (Speed, "이동 속도"), (PetSize, "크기"), (High, "높은 창으로 점프") })
                 AutomationProperties.SetName(control, selected.Spec.Caption + " " + name);
             UpdatePercentages();
@@ -124,7 +127,8 @@ public partial class WalkSettings : UserControl
         var trait = (Temper)Trait.SelectedIndex;
         var options = selected.Actor.Options with {
             HighJump = High.IsChecked == true, Walking = Activity.At(Walk.SelectedIndex),
-            Jumping = Activity.At(Jump.SelectedIndex), Lifestyle = Activity.At(Life.SelectedIndex)
+            Jumping = Activity.At(Jump.SelectedIndex), Climbing = Activity.At(Climb.SelectedIndex),
+            Lifestyle = Activity.At(Life.SelectedIndex)
         };
         int speed = (int)Math.Round(Speed.Value / 5) * 5;
         int size = (int)Math.Round(PetSize.Value / WalkTrack.SizeStep) * WalkTrack.SizeStep;

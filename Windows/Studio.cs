@@ -6,13 +6,12 @@ using System.Windows.Controls;
 
 namespace Avatar;
 
-internal enum StudioPage { Walk, Motions, Tasks, Connect }
+internal enum StudioPage { Home, Motions, Walk, Connect }
 
 public partial class Gallery
 {
     private StudioPage page;
     private RadioButton[] tabs = [];
-    private HomeworkDialog.Card? task;
     private ConnectionPanel? picker;
     private bool automaticLookup, walkAfterLookup;
     internal StudioPage Page => page;
@@ -23,8 +22,18 @@ public partial class Gallery
         var info = typeof(Gallery).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         var preview = info?.InformationalVersion.Contains("-studio") == true ? " · UI 시험판" : "";
         BuildLabel.Text = $"{version?.ToString(3)}  ·  Windows{preview}";
-        tabs = [SocialButton, GalleryButton, HomeworkButton, ConnectButton];
-        SocialButton.IsChecked = true;
+        tabs = [HomeButton, GalleryButton, SocialButton, ConnectButton];
+        HomeButton.IsChecked = true;
+        SettingsPage.TrayAlerts.Click += (_, _) => ToggleTrayNotice();
+        SettingsPage.TrayButton.Click += HideViewerClick;
+        SettingsPage.CheckUpdate.Click += UpdateClick;
+        // The app-wide controls mirror the shortcuts in the sidebar.
+        SettingsPage.CheckUpdate.SetBinding(IsEnabledProperty,
+            new System.Windows.Data.Binding(nameof(IsEnabled)) { Source = UpdateButton });
+        SettingsPage.UpdateText.SetBinding(TextBlock.TextProperty,
+            new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = UpdateLabel });
+        SettingsPage.UpdateMark.SetBinding(VisibilityProperty,
+            new System.Windows.Data.Binding(nameof(Visibility)) { Source = UpdateDot });
         foreach (var tab in tabs)
             tab.Checked += (_, _) => Navigate((StudioPage)Array.IndexOf(tabs, tab));
         EnterPage();
@@ -42,11 +51,12 @@ public partial class Gallery
     private void EnterPage()
     {
         if (closed || suspended) return;
+        WalkWait.Visibility = Visibility.Collapsed;
         PageTitle.Text = (string)tabs[(int)page].Content;
-        Mode.Visibility = page == StudioPage.Connect ? Visibility.Collapsed : Visibility.Visible;
+        Mode.Visibility = page is StudioPage.Connect or StudioPage.Home ? Visibility.Collapsed : Visibility.Visible;
         SettingsPage.Visibility = page == StudioPage.Walk ? Visibility.Visible : Visibility.Collapsed;
         MotionPage.Visibility = page == StudioPage.Motions ? Visibility.Visible : Visibility.Collapsed;
-        TasksPage.Visibility = page == StudioPage.Tasks ? Visibility.Visible : Visibility.Collapsed;
+        HomePage.Visibility = page == StudioPage.Home ? Visibility.Visible : Visibility.Collapsed;
         ConnectHost.Visibility = page == StudioPage.Connect ? Visibility.Visible : Visibility.Collapsed;
         last = time.Elapsed.TotalSeconds;
         switch (page)
@@ -57,8 +67,8 @@ public partial class Gallery
             case StudioPage.Motions:
                 group.SetViewer(true);
                 break;
-            case StudioPage.Tasks:
-                ConnectTasks();
+            case StudioPage.Home:
+                HomePage.Bind(Active);
                 break;
             case StudioPage.Connect:
                 ConnectAccount();
@@ -73,7 +83,7 @@ public partial class Gallery
         timer.Stop();
         ClearImages();
         group.SetViewer(false);
-        DisconnectTasks();
+        HomePage.Unbind();
         if (picker != null)
         {
             if (picker.InvalidatePrevious) roster = null;
@@ -91,32 +101,20 @@ public partial class Gallery
         ShowViewer();
     }
 
-    private void ConnectTasks()
+    private void OpenDetails(PetSession pet)
     {
-        if (task != null) return;
-        task = new HomeworkDialog.Card(Active, group.Settings, inline: true);
-        TaskHost.Content = task;
-        PairTasks.Visibility = group.Pets.Count == 2 ? Visibility.Visible : Visibility.Collapsed;
-        Active.Homework.Changed += TaskUpdated;
-    }
-
-    private void TaskUpdated() => SaveWarning.Visibility = group.Settings.Saved ? Visibility.Collapsed : Visibility.Visible;
-
-    private void DisconnectTasks()
-    {
-        if (task == null) return;
-        Active.Homework.Changed -= TaskUpdated;
-        task.Disconnect();
-        TaskHost.Content = null;
-        task = null;
-    }
-
-    private void EditHomework(object sender, RoutedEventArgs e)
-    {
-        // The edit flag has a single owner, even in the two-character comparison.
-        DisconnectTasks();
-        try { HomeworkDialog.Edit(group, this); }
-        finally { if (!closed && !suspended && page == StudioPage.Tasks) ConnectTasks(); }
+        if (closed || exiting || !IsEnabled || !group.Pets.Contains(pet)) return;
+        // Detach the old page *before* moving focus. Switching B from a menu
+        // while previewing A must never activate B's full gallery or query A.
+        if (page != StudioPage.Home || Active != pet)
+        {
+            LeavePage();
+            group.Focus(pet);
+            page = StudioPage.Home;
+            HomeButton.IsChecked = true;
+            if (!suspended) EnterPage();
+        }
+        ShowViewer();
     }
 
     internal void OpenPicker(bool onlyWalk = false, bool automatic = false)
@@ -132,7 +130,7 @@ public partial class Gallery
         if (picker != null) return;
         group.Space.SetMove(false, 0);
         var selected = group.Pets.Select(p => p.Spec.Character).OfType<Selection>().ToArray();
-        picker = new ConnectionPanel(roster, selected: selected, saved: savedKey, automatic: automaticLookup);
+        picker = new ConnectionPanel(roster, selected: selected, saved: savedKey, automatic: automaticLookup, settings: group.Settings);
         automaticLookup = false;
         picker.Confirmed += AcceptSelection;
         ConnectHost.Content = picker;
@@ -144,9 +142,12 @@ public partial class Gallery
         var choices = picker.Choices;
         var next = picker.Roster;
         bool onlyWalk = walkAfterLookup;
-        Navigate(StudioPage.Walk);
+        // Bind only the newly confirmed character, never the previous account.
+        LeavePage();
         roster = next;
-        Configure(choices, onlyWalk, startWalk: true);
-        FocusPet(0);
+        page = StudioPage.Home;
+        HomeButton.IsChecked = true;
+        Configure(choices, onlyWalk, startWalk: true, selectFirst: true);
+        if (!suspended) EnterPage();
     }
 }

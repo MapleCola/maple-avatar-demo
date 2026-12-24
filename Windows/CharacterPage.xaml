@@ -1,0 +1,42 @@
+<UserControl x:Class="Avatar.CharacterPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Avatar">
+ <UserControl.Resources><ResourceDictionary Source="StudioStyles.xaml"/></UserControl.Resources>
+ <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="0,0,4,2">
+   <Grid Margin="0,0,0,20">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition Width="17"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Border x:Name="PortraitBox" CornerRadius="14" Height="132" VerticalAlignment="Top">
+     <Border.Resources>
+      <LinearGradientBrush x:Key="MintPortrait" StartPoint="0,0" EndPoint="1,1">
+       <GradientStop Color="#D0EFE6" Offset="0"/><GradientStop Color="#EDF9F6" Offset="1"/>
+      </LinearGradientBrush>
+      <LinearGradientBrush x:Key="VioletPortrait" StartPoint="0,0" EndPoint="1,1">
+       <GradientStop Color="#E3DEF2" Offset="0"/><GradientStop Color="#F4F1FA" Offset="1"/>
+      </LinearGradientBrush>
+     </Border.Resources>
+     <Grid ClipToBounds="True">
+      <local:SpriteView x:Name="Portrait" Margin="6"/>
+      <TextBlock x:Name="Missing" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Note}"/>
+     </Grid>
+    </Border>
+    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+     <TextBlock x:Name="NameText" FontSize="19" FontWeight="Bold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+     <TextBlock x:Name="CharacterInfo" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,4,0,0" FontSize="13"/>
+     <TextBlock x:Name="Temperament" FontSize="13" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+     <WrapPanel Margin="0,10,0,0">
+      <Button x:Name="CopyName" Content="닉네임 복사" Click="CopyClick" FontSize="13" Padding="11,4" Margin="0,0,7,4"/>
+      <Button x:Name="Scouter" Click="ScouterClick" FontSize="13" Padding="11,4" Margin="0,0,0,4"
+       ToolTip="브라우저에서 메이플스카우터 열기" AutomationProperties.Name="환산 사이트 열기">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock Text="환산주스탯"/>
+        <Path Data="M1 1L9 1 9 9 M9 1L0 10" Stroke="#006F62" StrokeThickness="1.5" Margin="8,3,0,0"/>
+       </StackPanel>
+      </Button>
+     </WrapPanel>
+     <TextBlock Name="Feedback" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+   </Grid>
+   <local:ScheduleView x:Name="Schedule"/>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

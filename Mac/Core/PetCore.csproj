@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup>
    <TargetFramework>net8.0</TargetFramework><DefineConstants>$(DefineConstants);PET_MAC</DefineConstants>
+   <DefineConstants Condition="'$(PetQA)' == 'true'">$(DefineConstants);PET_QA</DefineConstants>
    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

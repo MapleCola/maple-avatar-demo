@@ -25,7 +25,7 @@
        AutomationProperties.Name="NEXON Open API 키"/>
      </DockPanel>
      <StackPanel x:Name="RememberPanel" Margin="0,12,0,0">
-      <CheckBox x:Name="Remember" Content="키 저장 및 자동 연결" IsChecked="False"/>
+      <CheckBox x:Name="Remember" Content="키 저장 및 자동 연결"/>
      </StackPanel>
     </StackPanel>
     <TextBlock x:Name="Status" Foreground="#983314" TextWrapping="Wrap" Margin="0,10,0,0"
@@ -98,7 +98,7 @@
          <TextBlock Text="{Binding LevelLabel}" Foreground="{StaticResource Green}" FontWeight="Bold"/>
          <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
          <TextBlock Grid.Column="2" Text="{Binding World}" TextTrimming="CharacterEllipsis" ToolTip="{Binding World}"/>
-         <TextBlock Grid.Column="3" Text="{Binding Job}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Job}"/>
+         <TextBlock Grid.Column="3" Text="{Binding JobLabel}" TextTrimming="CharacterEllipsis" ToolTip="{Binding JobLabel}"/>
         </Grid>
        </DataTemplate>
       </ListBox.ItemTemplate>

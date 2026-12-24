@@ -13,6 +13,10 @@ if [ ! -f "$res/Runtime/host/fxr/8.0.34/libhostfxr.dylib" ]; then
     cp "$DOTNET_ROOT"/{LICENSE,ThirdPartyNotices}.txt "$res/Runtime/"
 fi
 cp "$BUILD/bin"/PetCore.{dll,deps.json,runtimeconfig.json} "$res/Core/"
+# Do not carry illustrations from an earlier development build into an update.
+if [ -e "$res/ChecklistIcons" ]; then
+    mv "$res/ChecklistIcons" "$(mktemp -d "$BUILD/old-checklist.XXXXXX")/"
+fi
 cp Info.plist "$app/Contents/"
 if [ -f Pet.icns ];then cp Pet.icns "$res/";fi
 mkdir -p "$app/Contents/Helpers"

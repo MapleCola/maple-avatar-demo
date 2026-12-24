@@ -4,8 +4,11 @@ using System.Windows;
 
 namespace Avatar;
 
-internal enum RailPhase { Catch, Rope, Ladder, Edge, Hold, Crest, Down, Back, Arrive }
-internal readonly record struct RailPose(double X, double Y, RailPhase Phase, int Frame);
+internal enum RailPhase { Catch, Rope, Ladder, Edge, Hold, Crest, Arrive, Release }
+internal readonly record struct RailPose(double X, double Y, RailPhase Phase, int Frame)
+{
+    public bool Finished => Phase is RailPhase.Arrive or RailPhase.Release;
+}
 internal readonly record struct FrameRoute(DesktopArea Area, double X, double Start, double Top,
     double Scale, double Join, bool Rope, Ground? Exit, double LandX)
 {
@@ -16,11 +19,17 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
     public double Grab => Math.Min(42*Scale, Rise*.22);
     public double Speed => 106*Scale;
     public double Summit => .26 + (Rise-Grab)/Speed;
-    public double Duration => Summit + (Exit.HasValue ? .46 : .53 + Rise/(1.14*Speed));
+    private const double HoldSeconds = .53;
+    public double Duration => Summit + (Exit.HasValue ? .46 : HoldSeconds);
     public RailPose At(double t)
     {
         t=Math.Clamp(t,0,Duration);
-        if (t>=Duration) return Exit is {} g ? new(LandX,g.Y,RailPhase.Arrive,0) : new(X,Start,RailPhase.Back,0);
+        if (t>=Duration)
+        {
+            if (Exit is {} g) return new(LandX,g.Y,RailPhase.Arrive,0);
+            // Both grips release at the summit. Transit owns the fall from this contact.
+            return new(X,Top,RailPhase.Release,0);
+        }
         if (t<.26) return new(X, Start-Grab*(1-Math.Pow(1-t/.26,2)),RailPhase.Catch,0);
         double rest=t-Summit;
         if (rest>=0 && Exit is {} e)
@@ -28,9 +37,9 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
             double u=Math.Min(1,rest/.46), s=u*u*(3-2*u);
             return new(X+(LandX-X)*s,Top+(e.Y-Top)*s-4*u*(1-u)*10*Scale,RailPhase.Crest,0);
         }
-        if (rest>=0 && rest<.53) return new(X,Top,RailPhase.Hold,0);
-        double y=rest>=0 ? Top+(rest-.53)*Speed*1.14 : Start-Grab-(t-.26)*Speed;
-        var phase=rest>=0 ? RailPhase.Down : y<=Join ? RailPhase.Edge : Rope ? RailPhase.Rope : RailPhase.Ladder;
+        if (rest>=0) return new(X,Top,RailPhase.Hold,0);
+        double y=Start-Grab-(t-.26)*Speed;
+        var phase=y<=Join ? RailPhase.Edge : Rope ? RailPhase.Rope : RailPhase.Ladder;
         return new(X,y,phase,((int)((Start-y)/(16*Scale)))&1);
     }
 
@@ -65,21 +74,23 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
 
     // Try side travel for windows whose real top is unreachable or too close to the screen.
     public static IEnumerable<FrameRoute> Routes(Scene scene, DesktopArea home, Rect bounds,
-        int lane,int size,Ground from,bool rope,nint repeat=0)
+        int lane,int size,Ground from,bool rope,nint repeat=0,bool sideOnly=false)
     {
         if(from.Id!=0) yield break;
         var body=WalkTrack.Place(home.Floor,bounds,lane,out _,false,size);
         var covers=new List<Rect>();
         foreach(var a in scene.Supports(home.Floor))
         {
-            if(a.Target==0 || a.Work!=home.Work || a.Dpi!=home.Dpi)continue;
+            if(a.Work!=home.Work || a.Dpi!=home.Dpi)continue;
+            if(a.CoverOnly) { covers.Add(a.Frame); continue; }
+            if(a.Target==0) continue;
             var fit=WalkTrack.Place(a,bounds,lane,out bool ok,true,size);
             double s=body.TravelScale;
             double head=a.Frame.Top-a.Work.Top-body.AnchorY;
-            // A safe high window may also have an accessible side. When evaluating that candidate,
-            // allow its visible sides to compete with the jump.
-            bool repeatHigh=a.Target==repeat && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
-            if (repeatHigh || head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height))
+            // An independent climb survey does not require a jump plan or the high-jump switch.
+            bool tall=head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height);
+            bool reachableSide=(sideOnly || a.Target==repeat) && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
+            if (tall || reachableSide)
             {
                 var c=Corridor.For(a,fit,true);
                 var parts=ok ? WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,covers):null;
@@ -91,7 +102,7 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
                         route=Make(a,from,body,covers,side,rope,p);
                         if(route.HasValue)break;
                     }
-                    if (!repeatHigh) route??=Make(a,from,body,covers,side,rope,null);
+                    if (tall) route??=Make(a,from,body,covers,side,rope,null);
                     if(route is {} r)yield return r;
                 }
             }

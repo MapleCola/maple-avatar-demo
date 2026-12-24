@@ -84,6 +84,7 @@ internal static partial class Checks
         CheckLayout12(true,true,false);
         CheckHighEdge();
         CheckGuideBridge();
+        CheckRopeDrop();
         CheckRailMath();
         CheckRailRecovery();
         CheckSingleWidth();
@@ -144,6 +145,7 @@ internal static partial class Checks
         b.Drop(new Point(1950,1392));
         Check(a.Actor.X==1592 && b.Actor.X==1950,"actors start at the requested foot coordinates");
         int[] up=[0,0],rope=[0,0],ladder=[0,0],visits=[0,0],walk=[0,0],back=[0,0],chat=[0,0];
+        bool[] released=[false,false];
         HashSet<double>[] borders=[[],[]];
         int parallel=0,conflict=0,overlap=0,groundCross=0,warp=0;
         var stand=Sample.Make(a.Library.Groups[0][0]);
@@ -183,7 +185,17 @@ internal static partial class Checks
                 if(layout.Image!=picture || Math.Abs(layout.ContactY-r.Foot.Y)>.51 ||
                     (GuideLayout.Plan(c,layout.Box,r.Path.Scale)==null)!=crest) throw new Exception("lost guide, pose or contact");
             }
-            else if(prev.Climbing!=null && r.Foot.Mode==TravelMode.Land) back[i]++;
+            else if(prev.Climbing is { Route.Exit:null, Pose.Phase:RailPhase.Hold })
+            {
+                if(r.Foot.Mode!=TravelMode.Falling || r.Foot.X!=prev.Foot.X || r.Foot.Y!=prev.Foot.Y)
+                    throw new Exception("summit did not transfer to free fall");
+                released[i]=true;
+            }
+            if(released[i] && r.Foot.Mode==TravelMode.Land)
+            {
+                if(r.Foot.Ground.Id==0) back[i]++;
+                released[i]=false;
+            }
             if(r.Foot.Mode==TravelMode.Land && prev.Foot.Mode==TravelMode.Jump)
             {
                 if(r.Foot.Ground.Id==3) visits[i]++;
@@ -253,7 +265,8 @@ internal static partial class Checks
                 if(p.Y<floor.Work.Top+body.AnchorY || p.Y>floor.Work.Bottom+.001 ||
                     !ground.Supports(p.X) || Math.Abs(prev.X-p.X)>24*dpi || Math.Abs(prev.Y-p.Y)>24*dpi)
                     throw new Exception($"discontinuous rail {dpi} {size} {i}");
-                if(p.Phase is RailPhase.Ladder or RailPhase.Rope or RailPhase.Edge or RailPhase.Down)
+                if(!r.Exit.HasValue && p.Y>prev.Y+.001) throw new Exception("climbed down instead of releasing");
+                if(p.Phase is RailPhase.Ladder or RailPhase.Rope or RailPhase.Edge)
                 {
                     int expected=(int)Math.Floor(Math.Abs(ground.Y-p.Y)/16/body.TravelScale)%2;
                     if(p.Frame!=expected || p.X!=r.X) throw new Exception("distance pose");
@@ -261,7 +274,9 @@ internal static partial class Checks
                 prev=p;
                 samples++;
             }
-            if(prev.Y!=(end?.Y??ground.Y) || prev.X!=r.LandX) throw new Exception("terminal placement");
+            var phase=end.HasValue ? RailPhase.Arrive : RailPhase.Release;
+            if(prev.Phase!=phase || prev.Y!=(end?.Y??r.Top) || prev.X!=r.LandX)
+                throw new Exception("terminal placement");
             combos++;
         }
         Check(combos==25 && samples==12025,"negative monitor origin, 25 DPI/size combinations and 12025 rail positions");
@@ -329,7 +344,7 @@ internal static partial class Checks
             cases++;
         }
         Check(cases==1083 && phases.Contains(RailPhase.Edge) && phases.Contains(RailPhase.Crest) &&
-            phases.Contains(RailPhase.Down) && phases.Contains(RailPhase.Hold),
+            phases.Contains(RailPhase.Ladder) && phases.Contains(RailPhase.Rope) && phases.Contains(RailPhase.Hold),
             "1083 climb interruptions fall from the last pose, release reservations and resume");
         Console.WriteLine($"RAIL recoveries={cases} phases={string.Join(",",phases.Order())}");
 
@@ -378,7 +393,7 @@ internal static partial class Checks
                 if(!CloseTo(origin.Y+host.Top+200*body.Scale,sprite.ContactY) ||
                     !CloseTo(origin.X+host.Left+150*body.Scale,sprite.Center) || host.Width!=sprite.Box.Width)
                     throw new Exception("guide displaces grip");
-                if(p.Phase==RailPhase.Back)
+                if(p.Phase==RailPhase.Release)
                 {
                     if(line!=null || host!=sprite.Box) throw new Exception("guide outlived rail");
                 }
@@ -399,7 +414,7 @@ internal static partial class Checks
                 frames++;
             }
         }
-        Check(frames==2406 && bridged>400,"239px and 476px gaps stay connected from taskbar to actual window in both directions");
+        Check(frames==2406 && bridged>400,"239px and 476px gaps stay connected during ascent and clear on release");
         var sample=w.Edge(12,1300,80,740,200);
         var longRail=FrameRoute.Make(sample,ground,body,Array.Empty<Rect>(),-1,true,null)!.Value;
         var box=new Rect(1157,1220,292,172);

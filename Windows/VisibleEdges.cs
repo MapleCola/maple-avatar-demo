@@ -37,7 +37,9 @@ internal static class VisibleEdges
         var nearer = new List<Rect>();
         foreach (var area in scene.Supports(floor))
         {
-            if (area.Target == 0 || area.Work != floor.Work || area.Dpi != floor.Dpi) continue;
+            if (area.Work != floor.Work || area.Dpi != floor.Dpi) continue;
+            if (area.CoverOnly) { nearer.Add(area.Frame); continue; }
+            if (area.Target==0) continue;
             foreach (var edge in Parts(scene,area,bounds,lane,solo,size,nearer,manual)) yield return edge;
             nearer.Add(area.Frame);
         }
@@ -57,7 +59,7 @@ internal static class VisibleEdges
                     if (edge.Part.Supports(x)) return edge.Part;
                 return null;
             }
-            if (area.Target != 0 && area.Work == target.Work && area.Dpi == target.Dpi)
+            if ((area.Target != 0 || area.CoverOnly) && area.Work == target.Work && area.Dpi == target.Dpi)
                 nearer.Add(area.Frame);
         }
         return null;

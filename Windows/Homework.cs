@@ -1,133 +1,91 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 
 namespace Avatar;
 
-internal readonly record struct ProgressLine(ProgressKind Kind, string Badge, string Detail)
-{
-    public static readonly ProgressLine Empty = new(ProgressKind.Unknown, "확인 전", "확인 전");
-}
-
-internal sealed class ProgressHistory(bool weekly)
-{
-    private ProgressItem item;
-    private DateOnly day;
-    private DateTimeOffset? received;
-    private bool failed, missing;
-    private string? note;
-
-    public void Clear()
-    {
-        item = default;
-        received = null;
-        failed = missing = false;
-        note = null;
-    }
-
-    public void Fail() => failed = true;
-
-    public void Accept(ProgressItem value, DateOnly recordDay, DateTimeOffset time)
-    {
-        failed = false;
-        note = value.Note;
-        missing = value.Number == null;
-        if (missing) return;
-        item = value;
-        day = recordDay;
-        received = time;
-    }
-
-    public ProgressLine Describe(DateOnly today)
-    {
-        string extra = note == null ? "" : " · " + note;
-        if (received == null || item.Number is not { } tally)
-            return new(ProgressKind.Unknown, "확인 전", "확인 전" + extra);
-        bool expired = day > today || (weekly ? KoreanCalendar.Thursday(day) != KoreanCalendar.Thursday(today) : day != today);
-        string scope = weekly ? "" : item.Scope switch
-        {
-            ProgressScope.World => "월드 ",
-            ProgressScope.Character => "개인 ",
-            _ => "범위 미확인 "
-        };
-        string stamp = $"{day:yyyy-MM-dd} 기준 · {KoreanCalendar.Local(received.Value):MM-dd HH:mm} 조회";
-        string detail = $"{scope}{tally} · {stamp}";
-        if (expired || missing)
-            return new(ProgressKind.Unknown, "확인 전", $"확인 전 · 이전 기록 {detail}" + extra);
-        if (!weekly && item.Scope == ProgressScope.Unconfirmed)
-            return new(ProgressKind.Ambiguous, "확인 전", $"확인 전 · {(failed ? "이전 기록 " : "")}{detail}" + extra);
-        if (failed || day < today)
-            return new(ProgressKind.Old, "오래됨", "오래된 값 · " + detail + extra);
-        return new(ProgressKind.Fresh, scope + tally, detail + extra);
-    }
-}
-
-// All mutable state belongs to a single character on its WPF dispatcher. No raw response cache.
+// One object per character. The app and the context menu share the last snapshot,
+// a single request and one wake-up timer on the same UI dispatcher.
 internal sealed class Homework : IDisposable
 {
     private readonly IScheduleSource source;
-    private readonly Preferences preferences;
-    private readonly string id;
     private readonly TimeProvider clock;
-    private readonly ProgressHistory boss = new(true), park = new(false);
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
     private CancellationTokenSource? owner;
     private DateTimeOffset due, earliest, blockedUntil;
-    private DateOnly period;
-    private bool walking, editing, disposed, active;
-    public BadgeChoice Choices { get; private set; }
-    public bool Enabled => (Choices & BadgeChoice.On) != 0 && (Choices & BadgeChoice.Both) != 0;
-    public bool Loading => owner != null;
-    public bool Sample { get; }
-    public ProgressLine Boss { get; private set; } = ProgressLine.Empty;
-    public ProgressLine Park { get; private set; } = ProgressLine.Empty;
-    public string Status { get; private set; } = "표시 꺼짐";
-    public bool Scheduled => timer.IsEnabled;
-    public bool Released => disposed && owner == null && !timer.IsEnabled && Changed == null;
-    public event Action? Changed;
+    private DateTimeOffset? received;
+    private DateOnly period, reported, celebrated, weeklyCelebration;
+    private bool editing, menu, disposed, failed, canRefresh;
+    private ProgressLine[]? last, observed;
+    private bool Active => !disposed && (editing || menu);
 
-    public Homework(IScheduleSource source, Preferences preferences, string id, bool sample, TimeProvider? time = null)
+    public bool Loading => owner != null;
+    public bool CanRefresh => Active && !Loading && clock.GetUtcNow() >= earliest;
+    public bool Sample { get; }
+    public bool HasRemaining { get; private set; }
+    public bool AllDone { get; private set; }
+    public bool CelebrationValid { get; private set; }
+
+    // Reconfirming an account establishes a new observation baseline. Keep
+    // cached rows, in-flight requests, rate limits and de-duplication history.
+    internal void Reconnected()
+    {
+        observed = null;
+        CelebrationValid = false;
+    }
+    public IReadOnlyList<ProgressLine> Rows { get; private set; } = SchedulerParser.Empty("아직 조회하지 않았습니다.", "조회 전");
+    public string Status { get; private set; } = "조회 전";
+    public bool Scheduled => timer.IsEnabled;
+    public bool Released => disposed && !Loading && !Scheduled && Changed == null && Completed == null;
+    public event Action? Changed;
+    public event Action? Completed;
+
+    public Homework(IScheduleSource source, bool sample, TimeProvider? time = null)
     {
         this.source = source;
-        this.preferences = preferences;
-        this.id = id;
         Sample = sample;
         clock = time ?? TimeProvider.System;
-        Choices = preferences.Choices(id);
         timer.Tick += OnTick;
     }
 
-    public void Configure(BadgeChoice options)
-    {
-        if (disposed || Choices == options) return;
-        preferences.SetChoices(id, options);
-        Choices = options;
-        Reconcile();
-    }
+    public void Edit(bool visible) => Watch(ref editing, visible);
+    public void Menu(bool visible) => Watch(ref menu, visible);
 
-    public void Walk(bool value) { walking = value; Reconcile(); }
-    public void Edit(bool value) { editing = value; Reconcile(); }
-
-    private void Reconcile()
+    private void Watch(ref bool watcher, bool visible)
     {
-        if (disposed) return;
-        if (!(Enabled && (walking || editing)))
+        if (disposed || watcher == visible) return;
+        watcher = visible;
+        if (!Active)
         {
-            active = false;
-            Stop();
-            Status = (Choices & BadgeChoice.On) == 0 ? "표시 꺼짐" : !Enabled ? "표시할 항목을 선택하세요." : "산책 대기 중";
-            Changed?.Invoke();
+            timer.Stop();
+            Cancel();
+            Status = IdleStatus(clock.GetUtcNow());
+            if (received == null && !failed) Rows = SchedulerParser.Empty("아직 조회하지 않았습니다.", "조회 전");
+            Notify();
             return;
         }
-        if (!active)
-        {
-            active = true;
-            period = KoreanCalendar.Day(clock.GetUtcNow());
-            due = earliest;
-            Status = "다음 조회 대기 중";
-        }
+        // Switching between surfaces with a fresh snapshot does not restart the TTL.
         Pulse();
+    }
+
+    private string LastRead => received == null ? "조회 전"
+        : $"최근 조회 {KoreanCalendar.Local(received.Value):MM.dd HH:mm} KST";
+    private string WithTime(string label) => received == null ? label : $"{label} · {LastRead}";
+    private string IdleStatus(DateTimeOffset now)
+    {
+        if (failed) return WithTime(now < blockedUntil ? "호출 한도 도달" : "갱신 실패");
+        if (received == null) return now < earliest ? $"재조회 대기 · {KoreanCalendar.Local(earliest):HH:mm:ss} KST" : "조회 전";
+        if (last == null) return WithTime("기록 없음");
+        return reported == KoreanCalendar.Day(now) && now - received < TimeSpan.FromMinutes(10)
+            ? LastRead : WithTime("이전 기록");
+    }
+
+    private void Notify()
+    {
+        canRefresh = CanRefresh;
         Changed?.Invoke();
     }
 
@@ -135,71 +93,89 @@ internal sealed class Homework : IDisposable
 
     public bool Pulse(bool manual = false)
     {
-        if (disposed || !active) return false;
+        if (!Active) return false;
         var now = clock.GetUtcNow();
         var today = KoreanCalendar.Day(now);
-        if (period != today)
+        bool reset = period != today;
+        if (reset)
         {
+            // A prior-day reply, including one sent shortly before KST midnight,
+            // cannot count against a new period. API throttles survive a reset.
             period = today;
-            // A pre-midnight request must not be mistaken for a post-reset sample.
             Cancel();
+            observed = null;
             due = earliest = blockedUntil > now ? blockedUntil : now;
-            Notify(now);
+            Describe(today);
+            if (now < blockedUntil) Status = IdleStatus(now);
         }
-        if (owner != null || now < earliest || (!manual && now < due))
+        if (Loading || now < earliest || (!manual && now < due))
         {
             Arm(now);
+            if (reset || canRefresh != CanRefresh) Notify();
             return false;
         }
-        earliest = now.AddSeconds(30);
-        owner = new CancellationTokenSource();
-        Status = "갱신 중…";
-        var request = owner;
+        if (received == null) Rows = SchedulerParser.Empty("숙제를 조회하고 있습니다.", "조회 중");
+        else if (now - received >= TimeSpan.FromMinutes(10))
+            Describe(today, stale: true);
+        var request = owner = new CancellationTokenSource();
+        Status = WithTime("갱신 중");
         Arm(now);
-        Changed?.Invoke();
         _ = Fetch(request, today);
+        Notify();
         return true;
     }
 
     private void Arm(DateTimeOffset now)
     {
-        if (!active || disposed) return;
-        // Wake on a reset even if the regular ten-minute refresh is not due.
-        var delay = KoreanCalendar.MidnightAfter(now) - now;
-        if (owner == null && due > now && due - now < delay) delay = due - now;
-        timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(delay.TotalMilliseconds, 100, 60000));
+        if (!Active) return;
+        var deadline = KoreanCalendar.MidnightAfter(now);
+        if (!Loading)
+        {
+            var next = earliest > now ? earliest : due;
+            if (next > now && next < deadline) deadline = next;
+        }
+        timer.Stop();
+        timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp((deadline - now).TotalMilliseconds, 100, 60000));
         timer.Start();
     }
 
     private async Task Fetch(CancellationTokenSource request, DateOnly requestedDay)
     {
         var ct = request.Token;
+        bool celebrate = false;
         try
         {
             await Task.Yield();
             ct.ThrowIfCancellationRequested();
+            var sentAt = clock.GetUtcNow();
+            if (KoreanCalendar.Day(sentAt) != requestedDay) return;
+            if (!Sample) earliest = sentAt.AddSeconds(30);
             var result = await source.Read(ct);
-            if (owner != request || ct.IsCancellationRequested) return;
+            if (request != owner || ct.IsCancellationRequested) return;
             var now = clock.GetUtcNow();
             if (KoreanCalendar.Day(now) != requestedDay) return;
             var day = result.ReportDay ?? requestedDay;
             if (day > requestedDay) throw new FormatException();
-            boss.Accept(result.Boss, day, now);
-            park.Accept(result.Park, day, now);
+            last = result.Lines;
+            received = now;
+            reported = day;
+            failed = false;
             due = now.AddMinutes(10);
-            Status = result.Boss.Number == null && result.Park.Number == null
-                ? "확인 가능한 기록 없음 · 미접속일 수 있습니다."
-                : day != requestedDay ? "지난 날짜의 기록입니다." : $"최근 조회 {KoreanCalendar.Local(now):HH:mm} KST";
+            Describe(requestedDay);
+            Status = IdleStatus(now);
+            celebrate = Observe();
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (owner != request || ct.IsCancellationRequested) return;
-            boss.Fail();
-            park.Fail();
+            if (request != owner || ct.IsCancellationRequested) return;
+            var now = clock.GetUtcNow();
+            failed = true;
+            observed = null;
             bool limited = error is LoadError { Kind: Problem.Limit };
-            due = clock.GetUtcNow().AddMinutes(limited ? 10 : 2);
+            due = now.AddMinutes(limited ? 10 : 2);
             if (limited) blockedUntil = earliest = due;
-            Status = limited ? "호출 한도 도달 · 10분 뒤 재시도" : "갱신 실패 · 2분 뒤 재시도";
+            Describe(KoreanCalendar.Day(now));
+            Status = IdleStatus(now);
         }
         finally
         {
@@ -212,18 +188,74 @@ internal sealed class Homework : IDisposable
                 else
                 {
                     Arm(now);
-                    Notify(now);
+                    Notify();
+                    if (celebrate && Active && AllDone) Completed?.Invoke();
                 }
             }
         }
     }
 
-    private void Notify(DateTimeOffset now)
+    private void Describe(DateOnly today, bool stale = false)
     {
-        var day = KoreanCalendar.Day(now);
-        Boss = boss.Describe(day);
-        Park = park.Describe(day);
-        Changed?.Invoke();
+        HasRemaining = AllDone = false;
+        if (last == null)
+        {
+            CelebrationValid = false;
+            Rows = failed ? SchedulerParser.Empty("조회하지 못했습니다.", "조회 실패")
+                : SchedulerParser.Empty("확인 가능한 기록이 없습니다.");
+            return;
+        }
+        if (reported == today && !failed && !stale)
+        {
+            Rows = last;
+            HasRemaining = last.Any(x => x.Kind == ProgressKind.Pending);
+            AllDone = last.Any(x => x.Kind == ProgressKind.Done) &&
+                last.All(x => x.Kind is ProgressKind.None or ProgressKind.Done);
+            return;
+        }
+        CelebrationValid = false;
+        // Yesterday's value can be shown *as history* for a still-current week
+        // only. Daily values and the previous week's counts never carry forward.
+        Rows = last.Select((row, i) =>
+        {
+            bool retain = reported <= today && (reported == today || SchedulerParser.Weekly(i) &&
+                reported >= KoreanCalendar.Thursday(today));
+            if (!retain || row.Kind == ProgressKind.Unknown)
+                return new ProgressLine(row.Title, ProgressKind.Unknown, "기록 없음",
+                    retain ? "조회하지 못했습니다." : "새 기간의 기록이 없습니다.");
+            return new ProgressLine(row.Title, ProgressKind.Old, "이전 · " + row.Summary,
+                $"이전 기록 · {reported:yyyy-MM-dd}\n{row.Detail}");
+        }).ToArray();
+    }
+
+    // Only a directly observed, complete transition for the *same registered set*
+    // can celebrate. A changed roster, stale/unknown data or an intervening error
+    // breaks the chain. Reopening a view never synthesizes a transition.
+    private bool Observe()
+    {
+        var prior = observed;
+        observed = (AllDone || HasRemaining) && last!.All(r => r.Kind != ProgressKind.Unknown) ? last : null;
+        if (!AllDone || prior == null || prior.Length != Rows.Count ||
+            !prior.Select(r => r.Key).SequenceEqual(Rows.Select(r => r.Key)))
+            return CelebrationValid = false;
+        if (!prior.Any(r => r.Kind == ProgressKind.Pending)) return false;
+        if (celebrated == period) return false;
+        if (Rows[1].Kind == ProgressKind.None && Rows[2].Kind == ProgressKind.None)
+        {
+            var week = KoreanCalendar.Thursday(period);
+            if (weeklyCelebration == week) return false;
+            weeklyCelebration = week;
+        }
+        celebrated = period;
+        CelebrationValid = true;
+        return true;
+    }
+
+    internal bool DemoComplete()
+    {
+        if (!Sample || !Active || Loading || source is not SchedulerSource samples) return false;
+        samples.CompleteSample = true;
+        return Pulse(true);
     }
 
     private void Cancel()
@@ -233,23 +265,17 @@ internal sealed class Homework : IDisposable
         prior?.Cancel();
     }
 
-    private void Stop()
-    {
-        timer.Stop();
-        if (Sample) earliest = default;
-        Cancel();
-        boss.Clear();
-        park.Clear();
-        Boss = Park = ProgressLine.Empty;
-    }
-
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
-        Changed = null;
+        Changed = Completed = null;
         timer.Tick -= OnTick;
-        Stop();
+        timer.Stop();
+        Cancel();
+        last = observed = null;
+        HasRemaining = AllDone = CelebrationValid = false;
+        Rows = SchedulerParser.Empty("연결이 종료됐습니다.");
         Status = "";
         source.Dispose();
     }

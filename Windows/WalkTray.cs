@@ -14,10 +14,10 @@ internal sealed class WalkTray : IDisposable
     public WalkTray(PetGroup group, TrayCommands commands)
     {
         custom = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        menu.Items.Add("내 캐릭터 · 숙제", null, (_, _) => commands.Open(StudioPage.Home));
         menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Open(StudioPage.Motions));
-        menu.Items.Add("숙제 표시 및 새로 고침", null, (_, _) => commands.Open(StudioPage.Tasks));
         var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => commands.Open(StudioPage.Walk));
-        var move = new Forms.ToolStripMenuItem("캐릭터 바로 드래그");
+        var move = new Forms.ToolStripMenuItem("클릭과 드래그");
         move.Click += (_, _) => group.Space.SetDirectDrag(!group.Space.DirectDrag);
         menu.Items.Add(move);
         var alerts = new Forms.ToolStripMenuItem("트레이 이동 알림");

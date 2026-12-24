@@ -1,0 +1,174 @@
+<UserControl x:Class="Avatar.ScheduleView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Avatar" UseLayoutRounding="True">
+ <UserControl.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="StudioStyles.xaml"/></ResourceDictionary.MergedDictionaries>
+   <DataTemplate x:Key="Completion">
+    <Border x:Name="Tint" CornerRadius="6" Background="#EEF2F3" Padding="3,4" VerticalAlignment="Center">
+     <TextBlock Text="{Binding Label}" x:Name="State" Foreground="{StaticResource Muted}" FontWeight="SemiBold"
+      FontSize="12" TextAlignment="Center"/>
+    </Border>
+    <DataTemplate.Triggers>
+     <DataTrigger Binding="{Binding Tone}" Value="done">
+      <Setter TargetName="Tint" Property="Background" Value="#DFF3ED"/>
+      <Setter TargetName="State" Property="Foreground" Value="#006054"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Tone}" Value="pending">
+      <Setter TargetName="Tint" Property="Background" Value="#FFEFDB"/>
+      <Setter TargetName="State" Property="Foreground" Value="#824509"/>
+     </DataTrigger>
+    </DataTemplate.Triggers>
+   </DataTemplate>
+   <DataTemplate x:Key="CompactEntry">
+    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="0,5">
+     <Grid>
+      <Grid.ColumnDefinitions>
+       <ColumnDefinition Width="95"/><ColumnDefinition/><ColumnDefinition Width="72"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="0" Text="{Binding Title}" VerticalAlignment="Center" Foreground="{StaticResource Ink}" FontWeight="SemiBold" FontSize="13"/>
+      <TextBlock Grid.Column="1" Text="{Binding Summary}" ToolTip="{Binding Summary}" FontSize="12" VerticalAlignment="Center"
+       TextAlignment="Right" Margin="0,0,9,0" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+      <ContentPresenter Grid.Column="2" Content="{Binding}" ContentTemplate="{StaticResource Completion}"/>
+     </Grid>
+    </Border>
+   </DataTemplate>
+   <DataTemplate x:Key="ChecklistEntry">
+    <Grid MinHeight="40" Background="Transparent" ToolTip="{Binding Row.Accessible}">
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="68"/>
+     </Grid.ColumnDefinitions>
+     <Grid x:Name="Art" Width="{Binding Row.IconSize}"
+      Margin="0,4,8,4" IsHitTestVisible="False" SnapsToDevicePixels="True">
+      <Image Source="{Binding Image}" Width="{Binding Row.IconSize}" Height="{Binding Row.IconSize}"
+       HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+     </Grid>
+     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,6,8,6">
+      <TextBlock Text="{Binding Row.Name}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+       TextWrapping="Wrap" AutomationProperties.Name="{Binding Row.Accessible}"/>
+      <TextBlock x:Name="Extra" Text="{Binding Row.Detail}" Style="{StaticResource Note}" Margin="0,2,0,0"/>
+     </StackPanel>
+     <Border x:Name="Difficulty" Grid.Column="2" VerticalAlignment="Center" CornerRadius="5" Background="#EEF2F3" Padding="7,3">
+      <TextBlock x:Name="DifficultyText" Text="{Binding Row.Difficulty}" MinWidth="48" MaxWidth="94" TextAlignment="Center" TextWrapping="Wrap" FontSize="12"
+       Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+     </Border>
+     <StackPanel x:Name="Measure" Grid.Column="3" VerticalAlignment="Center">
+      <TextBlock Text="{Binding Row.Value}" MaxWidth="130" TextWrapping="Wrap" FontSize="13" TextAlignment="Right" FontWeight="SemiBold"
+       Foreground="{StaticResource Ink}" Typography.NumeralAlignment="Tabular"/>
+     </StackPanel>
+     <TextBlock x:Name="Result" Grid.Column="4" Text="{Binding Row.Status}" FontSize="12"
+      TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{StaticResource Muted}"
+      ToolTip="게임 기록 · 읽기 전용"/>
+    </Grid>
+    <DataTemplate.Triggers>
+     <DataTrigger Binding="{Binding Image}" Value="{x:Null}">
+      <Setter TargetName="Art" Property="Visibility" Value="Collapsed"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Detail}" Value="">
+      <Setter TargetName="Extra" Property="Visibility" Value="Collapsed"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="">
+      <Setter TargetName="Difficulty" Property="Visibility" Value="Collapsed"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="이지">
+      <Setter TargetName="Difficulty" Property="Background" Value="#DEF3EF"/>
+      <Setter TargetName="DifficultyText" Property="Foreground" Value="#00645A"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="노멀">
+      <Setter TargetName="Difficulty" Property="Background" Value="#E1F1FF"/>
+      <Setter TargetName="DifficultyText" Property="Foreground" Value="#19588C"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="하드">
+      <Setter TargetName="Difficulty" Property="Background" Value="#FFEDDA"/>
+      <Setter TargetName="DifficultyText" Property="Foreground" Value="#874305"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="카오스">
+      <Setter TargetName="Difficulty" Property="Background" Value="#F4E8FE"/>
+      <Setter TargetName="DifficultyText" Property="Foreground" Value="#6D3892"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Difficulty}" Value="익스트림">
+      <Setter TargetName="Difficulty" Property="Background" Value="#FFE6EF"/>
+      <Setter TargetName="DifficultyText" Property="Foreground" Value="#9F204A"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Value}" Value="">
+      <Setter TargetName="Measure" Property="Visibility" Value="Collapsed"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Tone}" Value="done">
+      <Setter TargetName="Result" Property="Foreground" Value="#006054"/>
+     </DataTrigger>
+     <DataTrigger Binding="{Binding Row.Tone}" Value="pending">
+      <Setter TargetName="Result" Property="Foreground" Value="#824509"/>
+     </DataTrigger>
+    </DataTemplate.Triggers>
+   </DataTemplate>
+   <DataTemplate x:Key="ChecklistDetails">
+    <StackPanel>
+     <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource ChecklistEntry}" Focusable="False"/>
+     <TextBlock x:Name="Hint" Text="{Binding Note}" Style="{StaticResource Note}" Margin="0,5,0,0" LineHeight="19"/>
+    </StackPanel>
+    <DataTemplate.Triggers>
+     <DataTrigger Binding="{Binding Note}" Value="">
+      <Setter TargetName="Hint" Property="Visibility" Value="Collapsed"/>
+     </DataTrigger>
+    </DataTemplate.Triggers>
+   </DataTemplate>
+   <DataTemplate x:Key="FullEntry">
+    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+     <StackPanel>
+      <ToggleButton x:Name="Toggle" MinHeight="44" Cursor="Hand" Foreground="{StaticResource Ink}">
+       <AutomationProperties.Name>
+        <MultiBinding StringFormat="{}{0} · {1} · {2}">
+         <Binding Path="Title"/><Binding Path="Label"/><Binding Path="Summary"/>
+        </MultiBinding>
+       </AutomationProperties.Name>
+       <ToggleButton.Template>
+        <ControlTemplate TargetType="ToggleButton">
+         <Border x:Name="Panel" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="7,6">
+          <Grid>
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="104"/><ColumnDefinition/>
+            <ColumnDefinition Width="77"/><ColumnDefinition Width="23"/>
+           </Grid.ColumnDefinitions>
+           <TextBlock Grid.Column="0" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+           <TextBlock Grid.Column="1" Text="{Binding Summary}" TextAlignment="Right" FontSize="13" VerticalAlignment="Center"
+            Margin="0,0,12,0" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+           <ContentPresenter Grid.Column="2" Content="{Binding}" ContentTemplate="{StaticResource Completion}"/>
+           <Path x:Name="Chevron" Grid.Column="3" Data="M0 0 L4.5 4.5 9 0" HorizontalAlignment="Right"
+            VerticalAlignment="Center" Stroke="#53656C" StrokeThickness="1.5" RenderTransformOrigin=".5,.5"/>
+          </Grid>
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+           <Setter TargetName="Panel" Property="Background" Value="#EDF7F4"/>
+           <Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180"/></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Panel" Property="Background" Value="#E5F2F0"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Panel" Property="BorderBrush" Value="{StaticResource Green}"/></Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </ToggleButton.Template>
+      </ToggleButton>
+      <local:ScheduleDetails x:Name="Detail" ContentTemplate="{StaticResource ChecklistDetails}"
+       Margin="11,3,11,9" Visibility="Collapsed"/>
+     </StackPanel>
+    </Border>
+    <DataTemplate.Triggers>
+     <Trigger SourceName="Toggle" Property="IsChecked" Value="True">
+      <Setter TargetName="Detail" Property="Visibility" Value="Visible"/>
+     </Trigger>
+    </DataTemplate.Triggers>
+   </DataTemplate>
+  </ResourceDictionary>
+ </UserControl.Resources>
+ <StackPanel>
+  <DockPanel Margin="0,0,0,8">
+   <Button DockPanel.Dock="Right" x:Name="RefreshButton" Content="새로고침" Click="RefreshClick" FontSize="12"
+    Padding="10,3" Margin="9,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+   <TextBlock x:Name="Heading" Text="숙제" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2" Margin="0,0,10,0"/>
+   <TextBlock x:Name="Count" Style="{StaticResource Note}" FontWeight="SemiBold" Foreground="{StaticResource Green}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+   <TextBlock x:Name="Status" Style="{StaticResource Note}" TextAlignment="Right" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+  </DockPanel>
+  <StackPanel x:Name="Rows"/>
+  <TextBlock x:Name="Credit" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+ </StackPanel>
+</UserControl>

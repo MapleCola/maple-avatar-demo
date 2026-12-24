@@ -8,13 +8,16 @@ namespace Avatar;
 
 // Global coordinates are physical pixels, including negative monitor origins.
 // The only inputs are window geometry, eligibility flags and session idle age.
-internal readonly record struct DesktopArea(Rect Work, double Dpi, nint Target = 0, Rect Frame = default, Rect Monitor = default)
+internal readonly record struct DesktopArea(Rect Work, double Dpi, nint Target = 0, Rect Frame = default,
+    Rect Monitor = default, uint DisplayId = 0)
 {
     // WPF Rect comparisons via the default record comparer box values at draw rate.
     public bool Equals(DesktopArea other) => Target==other.Target && Dpi==other.Dpi &&
-        Work==other.Work && Frame==other.Frame && Monitor==other.Monitor;
-    public override int GetHashCode()=>HashCode.Combine(Work,Dpi,Target,Frame,Monitor);
-    public DesktopArea Floor => new(Work, Dpi, Monitor: Monitor);
+        Work==other.Work && Frame==other.Frame && Monitor==other.Monitor && DisplayId==other.DisplayId;
+    public override int GetHashCode()=>HashCode.Combine(Work,Dpi,Target,Frame,Monitor,DisplayId);
+    public DesktopArea Floor => new(Work, Dpi, Monitor: Monitor, DisplayId: DisplayId);
+    // A non-empty rectangle without a boarding handle only hides rear surfaces.
+    public bool CoverOnly => Target==0 && Frame.Width>0 && Frame.Height>0;
     // Tiny auto-hide reveal strips and side/top taskbars are not bottom seating space.
     public double BottomSpace => Monitor.Contains(Work) && Monitor.Bottom - Work.Bottom >= Math.Ceiling(4 * Dpi)
         ? Monitor.Bottom - Work.Bottom : 0;
@@ -83,6 +86,7 @@ internal interface IEnvironmentSource
 {
     Reading Read();
     bool IsMoving(nint handle) => false;
+    DesktopArea? Display(uint id) => null;
 }
 
 internal interface IGallerySource
@@ -97,6 +101,21 @@ internal sealed class Scene(IEnvironmentSource source)
     public bool CanExplore => source is IDropSource;
     public DesktopArea At(Point cursor, DesktopArea fallback) =>
         (source as IDropSource)?.At(cursor)?.Floor ?? fallback.Floor;
+    public DesktopArea SupportFloor(Point foot, DesktopArea attached)
+    {
+        // A foot can be exactly on the seam between vertically stacked screens.
+        // Follow the original display through rearrangements while it still exists.
+        if (attached.DisplayId != 0 && source.Display(attached.DisplayId) is { } live)
+            return live.Floor;
+        // Geometry-only sources need an interior probe. Never move the visible
+        // foot or offset the raw pointer used to drag to a different screen.
+        var work = attached.Work;
+        if (work.Width >= 2 && work.Height >= 2 && work.Contains(foot))
+            foot = new(Math.Clamp(foot.X,work.Left+1,work.Right-1),
+                       Math.Clamp(foot.Y,work.Top+1,work.Bottom-1));
+        // If the display disappeared, use a current reading, not the stale pin.
+        return At(foot, Front ?? Area ?? attached);
+    }
     private List<DesktopArea>? snapshot;
     private readonly List<DesktopArea> candidates=new(8);
     private double sampled=-1, expires;
@@ -238,6 +257,16 @@ internal sealed class Scene(IEnvironmentSource source)
 internal static class WindowBand
 {
     internal const int MaxHandles=256, MaxSurfaces=64;
+    // A spanning window may hide an edge on its neighbour's monitor, but only
+    // the monitor owning that window can board it. All rectangles are global.
+    public static DesktopArea? Project(DesktopArea window,DesktopArea floor)
+    {
+        var f=window.Frame;
+        var w=floor.Work;
+        if (f.Width<=0 || f.Height<=0 || f.Left>=w.Right || f.Right<=w.Left ||
+            f.Top>=w.Bottom || f.Bottom<=w.Top) return null;
+        return window.Work==w && window.Dpi==floor.Dpi ? window : floor.Floor with { Frame=f };
+    }
     public static IEnumerable<DesktopArea> Read(nint first,Func<nint,nint> next,
         Func<nint,DesktopArea?> inspect,Func<nint,bool> maximized,DesktopArea floor,DesktopArea? target)
     {
@@ -246,13 +275,15 @@ internal static class WindowBand
         int limit=MaxHandles-(target.HasValue?1:0);
         for(int i=0;i<limit && h!=0;i++,h=next(h))
         {
-            if(inspect(h) is not { } area || area.Work!=floor.Work) continue;
-            if(area.Target==0)
+            if(inspect(h) is not { } area) continue;
+            if(area.Target==0 && !area.CoverOnly)
             {
-                if(maximized(h)) yield break;
+                if(area.Work==floor.Work && maximized(h)) yield break;
                 continue;
             }
-            yield return area;
+            if(Project(area,floor) is not { } visible) continue;
+            if(visible.CoverOnly && visible.Frame.Contains(floor.Work)) yield break;
+            yield return visible;
             if(++seen>=MaxSurfaces) yield break;
         }
         if(h==0 && target is { } t && inspect(t.Target)==t) yield return t;
@@ -342,6 +373,8 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd, uint command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern int GetWindowLongW(nint hwnd, int index);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out Box frame);
+    [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(nint hwnd, out uint colorKey, out byte alpha, out uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsZoomed(nint hwnd);
@@ -437,12 +470,20 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
 
     private readonly ForegroundSearch fallback=new();
     private readonly Func<nint,nint,DesktopArea?> inspect;
-    public WindowsSource() => inspect=Inspect;
+    public WindowsSource() => inspect=FrontCandidate;
+    // Floating tools should mask the edges they obscure, not become the pet's
+    // active window. A complete cover also ends the fallback foreground search.
+    private DesktopArea? FrontCandidate(nint h,nint shell)
+    {
+        var area=Inspect(h,shell);
+        if(area is not {CoverOnly:true} cover) return area;
+        return cover.Frame.Contains(cover.Work) ? cover.Floor : null;
+    }
     private DesktopArea? Locate(nint foreground, bool blocked,bool idle)
     {
         if (foreground == 0) { fallback.Reset(); return null; }
         nint shell = GetShellWindow();
-        if (!blocked && Inspect(foreground, shell) is { } front)
+        if (!blocked && FrontCandidate(foreground, shell) is { } front)
         {
             fallback.Reset();
             return front;
@@ -465,12 +506,27 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         if (!IsWindowVisible(h) || IsIconic(h) || h == shell ||
             GetWindowThreadProcessId(h, out var pid) == 0 || !PermittedOwner(h,pid == Environment.ProcessId)) return null;
         int style = GetWindowLongW(h, -16), ex = GetWindowLongW(h, -20);
-        if (!Eligible(style, ex, false, GetWindow(h, 4) != 0, false, true, false, false, false)) return null;
         if (DwmGetWindowAttribute(h, 14, out int cloaked, 4) != 0 || cloaked != 0) return null;
+        // Reject transparent layered helpers before any maximized-window check.
+        // Per-pixel or colour-key alpha cannot establish a boardable full edge.
+        bool support=Eligible(style,ex,false,GetWindow(h,4)!=0,false,true,false,false,false);
+        const int layered=0x00080000,transparent=0x20;
+        if ((ex & layered)!=0)
+        {
+            bool known=GetLayeredWindowAttributes(h,out _,out byte alpha,out uint flags);
+            if (known && (flags & 2)!=0 && alpha<11) return null;
+            if (!known || (flags & 1)!=0 || (ex & transparent)!=0) support=false;
+        }
         if (IsZoomed(h)) return Measure(h);
-        if (DwmGetWindowAttribute(h, 9, out Box frame, Marshal.SizeOf<Box>()) != 0 ||
-            frame.Right <= frame.Left || frame.Bottom <= frame.Top) return Measure(h);
-        return Measure(h, frame.Rect);
+        if (DwmGetWindowAttribute(h,9,out Box frame,Marshal.SizeOf<Box>())!=0 ||
+            frame.Right<=frame.Left || frame.Bottom<=frame.Top)
+        {
+            if (!GetWindowRect(h,out frame) || frame.Right<=frame.Left || frame.Bottom<=frame.Top)
+                return support ? Measure(h) : null;
+            support=false;
+        }
+        if (Measure(h,frame.Rect) is not { } area) return null;
+        return support && !area.Frame.Contains(area.Work) ? area : area with { Target=0 };
     }
 
     public Reading Read()

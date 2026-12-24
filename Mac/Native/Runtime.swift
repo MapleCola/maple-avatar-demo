@@ -74,8 +74,14 @@ final class Runtime {
         return try? JSONDecoder().decode(UpdateProgress.self,from:Data(json.prefix(size)))
     }
     func snapshot()->Snapshot?{
-        let size=Int(call(5,nil,0,&json,65536))
-        guard size>0 else{return nil}
+        var cap=Int32(json.count)
+        var size=Int(call(5,nil,0,&json,cap))
+        if size>json.count && size<=1_048_576 {
+            json=[UInt8](repeating:0,count:size)
+            cap=Int32(size)
+            size=Int(call(5,nil,0,&json,cap))
+        }
+        guard size>0 && size<=json.count else{return nil}
         return try? JSONDecoder().decode(Snapshot.self,from:Data(json.prefix(size)))
     }
     func texture(_ key:Double,_ lane:Int)->Texture? {
@@ -99,6 +105,20 @@ final class Texture: NSObject {
     }
     func opaque(x:Int,y:Int)->Bool { x>=0 && x<300 && y>=0 && y<300 && data[(300*y+x)*4+3]>20 }
 }
+struct ChecklistRow:Decodable,Equatable {
+    let icon,name,difficulty,tone,status,value,detail:String
+    let fraction:Double?
+    let iconSize:Int?
+    var accessible:String {
+        var seen=Set<String>()
+        return [name,difficulty,value,detail,status].filter{!$0.isEmpty && seen.insert($0).inserted}.joined(separator:", ")
+    }
+}
+struct ProgressLine:Decodable,Equatable {
+    let title,label,summary,detail,tone:String
+    var items:[ChecklistRow]?=nil
+    var note:String?=nil
+}
 struct Pet:Decodable,Equatable {
     let name:String
     let lane,loaded,failed:Int
@@ -106,14 +126,21 @@ struct Pet:Decodable,Equatable {
     let problem:String
     var trait,speed,size,fps:Int
     var high:Bool
-    var walk,jump,life,badges:Int
-    let status,boss,park:String
+    var walk,jump,climb,life:Int
+    let ticket:Int
+    let world,job:String
+    let level:Int?
+    let menu:Bool
+    let status:String
+    let refreshing,refreshable,complete:Bool
+    let rows:[ProgressLine]
 }
 struct Snapshot:Decodable,Equatable {
     let availableUpdate:String?
+    let portrait:[Int]
     let people:[Pet]
     var range,bond:Int
-    let drag,trayNotice,saved,busy:Bool
+    let drag,trayNotice,rememberNewKey,saved,busy:Bool
     let message:String
     let names,motions:[String],counts:[Int]
 }

@@ -13,10 +13,14 @@ namespace Avatar;
 // The current player uses only the shared MotionFps.
 [method: System.Text.Json.Serialization.JsonConstructor]
 internal readonly record struct WalkOptions(bool HighJump, int FramesPerSecond = Stride.DefaultFps,
-    Intensity Walking = Intensity.Auto, Intensity Jumping = Intensity.Auto, Intensity Lifestyle = Intensity.Auto)
+    Intensity Walking = Intensity.Auto, Intensity Jumping = Intensity.Auto, Intensity Lifestyle = Intensity.Auto,
+    Intensity? Climbing = null)
 {
+    // Profiles written before the split used Jumping for both activities.
+    [JsonIgnore] public Intensity RailLevel => Climbing ?? Jumping;
     public static WalkOptions Default => new(true);
-    public WalkOptions Validated() => this with { Walking=Activity.Valid(Walking), Jumping=Activity.Valid(Jumping), Lifestyle=Activity.Valid(Lifestyle) };
+    public WalkOptions Validated() => this with { Walking=Activity.Valid(Walking), Jumping=Activity.Valid(Jumping), Lifestyle=Activity.Valid(Lifestyle),
+        Climbing=Climbing is {} c ? Activity.Valid(c) : null };
 }
 
 internal enum Temper { Lively, Calm, Steady }
@@ -39,18 +43,20 @@ internal sealed class Preferences
         public int MotionFps { get; set; }=MotionTempo.Default;
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SkipTrayNotice { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool RememberNewKey { get; set; }
         public string Salt { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         public Dictionary<string, Temper> Traits { get; set; } = new();
         public Dictionary<string, WalkOptions> Options { get; set; } = new();
         public Dictionary<string, int> Sizes { get; set; } = new();
         public Dictionary<string, int> Speeds { get; set; } = new();
-        public Dictionary<string, BadgeChoice> Badges { get; set; } = new();
         public Dictionary<string, Bond> Pairs { get; set; } = new();
         public Dictionary<string, NoticeRange> Ranges { get; set; } = new();
     }
 
     private readonly string? file;
-    private readonly Data data = new();
+    // Only a fresh profile opts in by default. Old profiles lack the property.
+    private readonly Data data = new() { RememberNewKey = true };
     private bool dirty, readError;
     public bool Saved => !readError && !dirty;
     public static Preferences Local() => new(Path.Combine(
@@ -66,11 +72,10 @@ internal sealed class Preferences
             if (new FileInfo(path).Length > 2_000_000) throw new InvalidDataException();
             var loaded = JsonSerializer.Deserialize<Data>(File.ReadAllBytes(path));
             if (loaded?.Salt is not { Length: 32 } || !loaded.Salt.All(char.IsAsciiHexDigit) ||
-                loaded.Traits == null || loaded.Pairs == null || loaded.Badges == null || loaded.Speeds == null ||
+                loaded.Traits == null || loaded.Pairs == null || loaded.Speeds == null ||
                 loaded.Options == null || !loaded.Options.All(p => Valid(p.Key) && Stride.ValidFps(p.Value.FramesPerSecond)) ||
                 loaded.Sizes == null || !loaded.Sizes.All(p => Valid(p.Key) && WalkTrack.ValidSize(p.Value)) ||
                 !loaded.Speeds.All(p => Valid(p.Key) && MotionV4.ValidSpeed(p.Value)) ||
-                !loaded.Badges.All(p => Valid(p.Key) && ((int)p.Value is >= 0 and <= 7)) ||
                 !loaded.Traits.All(p => Valid(p.Key) && Enum.IsDefined(p.Value)) ||
                 loaded.Ranges == null || !loaded.Ranges.All(p => Valid(p.Key) && Enum.IsDefined(p.Value)) ||
                 !loaded.Pairs.All(p => Valid(p.Key) && Enum.IsDefined(p.Value))) throw new InvalidDataException();
@@ -126,6 +131,16 @@ internal sealed class Preferences
         dirty = true;
     }
 
+    public bool RememberNewKey => !readError && data.RememberNewKey;
+
+    public void SetRememberNewKey(bool enabled)
+    {
+        if (readError || enabled == RememberNewKey && Saved) return;
+        data.RememberNewKey = enabled;
+        dirty = true;
+        Save();
+    }
+
     public bool ShowTrayNotice => !data.SkipTrayNotice;
 
     public void SetTrayNotice(bool enabled)
@@ -170,16 +185,6 @@ internal sealed class Preferences
         if (!Valid(id) || !MotionV4.ValidSpeed(percent)) throw new ArgumentOutOfRangeException(nameof(percent));
         data.Speeds[id] = percent;
         dirty = true;
-    }
-
-    public BadgeChoice Choices(string id) => data.Badges.GetValueOrDefault(id, BadgeChoice.Both);
-
-    public void SetChoices(string id, BadgeChoice options)
-    {
-        if (!Valid(id) || ((int)options is < 0 or > 7)) throw new ArgumentException();
-        data.Badges[id] = options;
-        dirty = true;
-        Save();
     }
 
     public void Save()

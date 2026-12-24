@@ -18,7 +18,7 @@ internal static partial class Checks
         // Ten simulated minutes per seed. Use the same seeds across levels.
         foreach(var walk in Enum.GetValues<Intensity>()) {
             int previous=0;
-            foreach(var level in new[]{Intensity.Off,Intensity.Low,Intensity.Normal,Intensity.High,Intensity.Auto}) {
+            foreach(var level in Enumerable.Range(0,6).Select(Activity.At)) {
                 int choices=0,seats=0,motions=0;
                 double distance=0;
                 for(int seed=84;seed<88;seed++) {
@@ -38,10 +38,10 @@ internal static partial class Checks
                 // After an early first action, a new decision must wait for the minimum
                 // interval. Reaching a destination must never open another path.
                 int ceiling=level switch { Intensity.Low=>4*(1+591/21), Intensity.Normal=>4*(1+596/9),
-                    Intensity.High=>4*(1+(int)(598.7/2.8)), Intensity.Off=>0, _=>int.MaxValue };
+                    Intensity.Brisk=>4*(1+(int)(598.3/4)), Intensity.High=>4*(1+(int)(598.7/2.8)), Intensity.Off=>0, _=>int.MaxValue };
                 Console.WriteLine($"FREQ walk={walk} life={level} choices={choices} seats={seats} motions={motions} distance={distance:F1}");
                 Check(choices<=ceiling && (walk==Intensity.Off?distance==0:distance>1000) &&
-                      (level==Intensity.Off ? choices==0 && motions==0 : seats>0 && (level==Intensity.Auto || choices>previous)),
+                      (level==Intensity.Off ? choices==0 && motions==0 : seats>0 && choices>previous),
                       $"independent life {level} at walking {walk}");
                 previous=choices;
             }

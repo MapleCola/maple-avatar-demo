@@ -1,18 +1,18 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
 
 namespace Avatar;
 
 internal static partial class Checks
 {
-    private const BadgeChoice ShowBoth = BadgeChoice.On | BadgeChoice.Both;
     private sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now = new(2026, 1, 7, 12, 0, 0, TimeSpan.FromHours(9));
@@ -34,392 +34,581 @@ internal static partial class Checks
         public void Dispose() => Disposed = true;
     }
 
-    private static ScheduleData ProgressSample(int count = 7, ProgressScope scope = ProgressScope.Character)
-        => new(new(new(count, 12), ProgressScope.Character), new(new(0, 7), scope));
+    private static ScheduleData ProgressSample(int count = 7) =>
+        SchedulerParser.Parse(Encoding.UTF8.GetBytes($$"""
+            {"weekly_boss_clear_count":{{count}},"weekly_boss_clear_limit_count":12,
+             "boss_contents":[{"content_name":"루시드","cycle":"bossWeekly","registration_flag":"true","complete_flag":"false"}],
+             "daily_contents":[],"weekly_contents":[]}
+            """));
 
-    private static Homework Tracker(ScheduleStub source, Clock clock)
+    private static async Task ScheduleUntil(Func<bool> ready)
     {
-        var prefs = new Preferences();
-        var state = new Homework(source, prefs, prefs.Identity(Demo("test")), false, clock);
-        state.Configure(ShowBoth);
-        state.Walk(true);
-        return state;
+        var elapsed = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("schedule task");
+            await Task.Yield();
+        }
+    }
+
+    private sealed class ScheduleHttp(string response) : HttpMessageHandler
+    {
+        public bool Exact;
+        public int Count;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Count++;
+            Exact = request.Method == HttpMethod.Get &&
+                request.RequestUri!.AbsoluteUri == "https://open.api.nexon.com/maplestory/v1/scheduler/character-state?ocid=sample-42" &&
+                request.Headers.GetValues("x-nxopen-api-key").Single() == "fake-only";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) });
+        }
     }
 
     private static async Task CheckHomework()
     {
         int start = passed;
         await CheckSchedulerFormat();
-        await CheckDates();
-        await CheckPipeline();
-        await CheckSettings();
-        await CheckRequestsInFlight();
-        await CheckBadges();
+        CheckSchedulerItems();
+        await CheckScheduleDates();
+        await CheckSchedulePipeline();
+        await CheckScheduleEvents();
+        await CheckScheduleSources();
+#if !PET_MAC
         await CheckMovingRoutes();
+#endif
         Console.WriteLine($"TASKS {passed - start} checks");
     }
 
     private static async Task CheckSchedulerFormat()
     {
-        const string encoded = """
-        {"weekly_boss_clear_count":7,"weekly_boss_clear_limit_count":12,
-         "boss_contents":[{"registration_flag":"true","complete_flag":"false"},
-                          {"registration_flag":"false","complete_flag":"true"}],
-         "daily_contents":[{"type":"contents","content_name":"몬스터파크 익스트림","now_count":10,"max_count":20},
-                           {"type":"quest","content_name":"몬스터파크","now_count":4,"max_count":7},
-                           {"type":"contents","content_name":"몬스터파크","now_count":0,"max_count":14}]}
-        """;
-        int reads = 0;
-        bool exact = false;
-        using var nexon = new Nexon(new Stub(request =>
+        const string example = """
+            {"character_name":"민트","world_name":"구름","date":"2026-01-07",
+             "weekly_boss_clear_count":12,"weekly_boss_clear_limit_count":12,
+             "boss_contents":[
+                {"content_name":"스우","cycle":"bossWeekly","difficulty":"노멀","registration_flag":"true","complete_flag":"false"},
+                {"content_name":"루시드","cycle":"bossWeekly","difficulty":"하드","registration_flag":"true","complete_flag":"true"},
+                {"content_name":"자쿰","cycle":"bossDaily","registration_flag":"true","complete_flag":"true"},
+                {"content_name":"검은 마법사","cycle":"bossMonthly","registration_flag":"true","complete_flag":"false"},
+                {"content_name":"미등록","cycle":"bossWeekly","registration_flag":"false","complete_flag":"true"}],
+             "daily_contents":[
+                {"type":"quest","content_name":"여로","registration_flag":"true","quest_state":"1","now_count":99,"max_count":99},
+                {"type":"quest","content_name":"츄츄","registration_flag":"true","quest_state":"2","now_count":0,"max_count":100},
+                {"type":"quest","content_name":"미등록","registration_flag":"false","quest_state":"1"},
+                {"type":"contents","content_name":"몬스터파크 익스트림","registration_flag":"true","now_count":10,"max_count":20},
+                {"type":"contents","content_name":"몬스터파크 (월드)","registration_flag":"true","now_count":0,"max_count":14}],
+             "weekly_contents":[
+                {"type":"contents","content_name":"샤레니안의 지하 수로","registration_flag":"true","now_count":0,"max_count":0},
+                {"type":"contents","content_name":"에픽 던전 : 하이마운틴","registration_flag":"true","now_count":5,"max_count":0,"clear_character_name":"보라"}]}
+            """;
+        var http = new ScheduleHttp(example);
+        using var nexon = new Nexon(http);
+        var who = new Selection("민트", "fake-only", "구름", "sample-42");
+        var data = await nexon.ReadScheduler(who, default);
+        Check(http.Exact && http.Count == 1 && data.Lines is { Length: 5 },
+            "one GET supplies all five tasks, no date or credential in the URL");
+        var r = data.Lines!;
+        Check(r[0].Summary == "등록 1/2" && r[0].Kind == ProgressKind.Pending &&
+            r[0].Detail.Contains("스우 (노멀)") && r[0].Detail.Contains("루시드 (하드)") &&
+            r[0].Detail.Contains("12/12") && !r[0].Detail.Contains("미등록") && !r[0].Detail.Contains("자쿰"),
+            "only registered weekly bosses count even when weekly limit is full");
+        Check(r[1].Summary == "등록 1/2" && r[1].Detail.Contains("남음  여로") && !r[1].Detail.Contains("미등록"),
+            "registered quest_state wins over contradictory progress tallies");
+        Check(r[2].Summary == "월드 0/14" && r[2].Kind == ProgressKind.Pending, "world-labelled park zero survives and extreme park is excluded");
+        Check(r[3].Summary == "0점" && r[3].Kind == ProgressKind.Unknown, "zero culvert score does not imply non-participation");
+        Check(r[4].Kind == ProgressKind.Done && r[4].Summary.Contains("보라") && r[4].Detail.Contains("보라") && !r[4].Detail.Contains("민트"),
+            "explicit epic clearer is distinct from the requested character");
+        Check(r[0].Items is [{ Name: "스우", Difficulty: "노멀", Tone: "pending", Value: "", Current: null, Maximum: null },
+                { Name: "루시드", Difficulty: "하드", Tone: "done", Value: "" }] && r[0].Note.Contains("12/12"),
+            "weekly boss names, difficulties and statuses are independent of the weekly cap");
+        Check(r[1].Items is [{ Name: "여로", Difficulty: "", Tone: "pending", Value: "" },
+                { Name: "츄츄", Tone: "done", Value: "", Current: null, Maximum: null }],
+            "only registered quests have detail rows and their state overrides unrelated counters");
+        Check(r[2].Items is [{ Name: "월드", Tone: "pending", Value: "0/14회", Current: 0, Maximum: 14 }] &&
+            r[3].Items is [{ Name: "수로", Tone: "unknown", Value: "0점", Current: 0, Maximum: null }] &&
+            r[4].Items is [{ Name: "하이마운틴", Tone: "done", Value: "5/5단계", Current: 5, Maximum: 5 }] &&
+            r[4].Items[0].Detail.Contains("보라"), "park, culvert and epic details keep scope, units and observed clearer");
+        bool invalidBlocked = false;
+        try { await nexon.ReadScheduler(new Selection("민트", "fake-only", "구름", "x&key=bad"), default); }
+        catch (LoadError) { invalidBlocked = true; }
+        Check(invalidBlocked && http.Count == 1, "wrong identifier blocked before transport");
+        foreach (var mismatch in new[] { new Selection("민트", "fake-only", "별", "sample-42"),
+                     new Selection("보라", "fake-only", "구름", "sample-42") })
         {
-            reads++;
-            exact = request.Method.Method == "GET" &&
-                request.RequestUri!.AbsoluteUri == "https://open.api.nexon.com/maplestory/v1/scheduler/character-state?ocid=sample-42" &&
-                request.Headers.GetValues("x-nxopen-api-key").Single() == "fake-only";
-            return Json(encoded);
-        }));
-        var data = await nexon.ReadScheduler(new Selection("test", "fake-only", "sample", "sample-42"), default);
-        Check(exact && reads == 1, "scheduler GET has only OCID and auth header, no date");
-        Check(data.Boss.Number == new Tally(7,12) && data.Boss.Note!.Contains("미완료와 완료"),
-            "top-level weekly values independent from separate registration and completion flags");
-        Check(data.Park.Number == new Tally(0,14) && data.Park.Scope == ProgressScope.Unconfirmed,
-            "only normal contents row retained, not extreme or quest, no 14 inference");
-        var missing = SchedulerParser.Parse(Encoding.UTF8.GetBytes("""
-            {"boss_contents":[{"registration_flag":"true","complete_flag":"true"}],
-             "daily_contents":[{"type":"contents","content_name":"익스트림 몬스터파크","now_count":1,"max_count":1}]}
-            """));
-        Check(missing.Boss.Number == null && missing.Park.Number == null, "no fallback to flags or extreme records");
-        ScheduleData Parse(string text) => SchedulerParser.Parse(Encoding.UTF8.GetBytes(text));
-        var zero = Parse("""{"weekly_boss_clear_count":"0","weekly_boss_clear_limit_count":17,"date":"2026-01-07"}""");
-        Check(zero.Boss.Number == new Tally(0,17) && zero.ReportDay == new DateOnly(2026,1,7), "zero is valid, weekly limit is data-driven");
-        Check(new[] {"-1","18","null","true","1.25","\"bad\""}.All(v =>
-            Parse("{\"weekly_boss_clear_count\":"+v+",\"weekly_boss_clear_limit_count\":17}").Boss.Number == null),
-            "invalid and impossible weekly numbers never become a zero");
-        Check(Parse("""{"weekly_boss_clear_count":0,"weekly_boss_clear_limit_count":0}""").Boss.Number == null &&
-            Parse("""{"daily_contents":[{"type":"contents","content_name":"몬스터파크","now_count":0,"max_count":-3}]}""").Park.Number == null,
-            "reject missing or nonpositive limits for both indicators");
-        var both = Parse("""{"daily_contents":[{"type":"contents","content_name":"몬스터파크","now_count":2,"max_count":7},{"type":"contents","content_name":"몬스터파크","now_count":4,"max_count":14}]}""");
-        Check(both.Park.Number == null && both.Park.Note!.Contains("2/7, 4/14"), "ambiguous rows are never added");
-        var raw = Parse("""{"daily_contents":[{"type":"contents","content_name":"몬스터파크","now_count":3,"max_count":7}]}""");
-        Check(raw.Park.Scope == ProgressScope.Unconfirmed && raw.Park.Number == new Tally(3,7), "7 does not establish character scope");
-        var world = Parse("""{"daily_contents":[{"type":"contents","content_name":"몬스터파크 (월드)","now_count":2,"max_count":8}]}""");
-        Check(world.Park.Scope == ProgressScope.World && world.Park.Number == new Tally(2,8), "literal synthetic world label displayed independently of number");
-        await Reject(() => nexon.ReadScheduler(new Selection("a", "fake-only", "w", "a&key=bad"), default), "invalid OCID blocked before transport");
-        Check(reads == 1, "invalid identifier does not reach the scheduler");
+            bool blocked = false;
+            try { await nexon.ReadScheduler(mismatch, default); } catch (JsonException) { blocked = true; }
+            Check(blocked, "wrong character or world does not enter the scheduler");
+        }
+        ScheduleData Parse(string s) => SchedulerParser.Parse(Encoding.UTF8.GetBytes(s));
+        ProgressLine Row(int i, string from, string to) => Parse(example.Replace(from, to)).Lines![i];
+        var completedContents = example
+            .Replace("\"now_count\":0,\"max_count\":14", "\"now_count\":14,\"max_count\":14")
+            .Replace("\"now_count\":0,\"max_count\":0", "\"now_count\":3527,\"max_count\":0");
+        const string registration = "\"registration_flag\":\"true\",";
+        Check(Parse(completedContents).Lines!.Skip(2).All(x => x.Kind == ProgressKind.Done),
+            "positive control for registered park, culvert and dungeon");
+        foreach (string replacement in new[] { "", "\"registration_flag\":null,", "\"registration_flag\":\"?\",", "\"registration_flag\":0," })
+        {
+            var uncertain = Parse(completedContents.Replace(registration, replacement)).Lines!;
+            Check(uncertain.Skip(2).All(x => x.Kind == ProgressKind.Unknown && x.Key.Length == 0),
+                "missing or invalid registration blocks completion even at full counts");
+            Check(uncertain.All(x => x.Items.All(i => i.Tone == "unknown") && x.Note.Length > 0),
+                "no detail row can claim completion with uncertain registration");
+        }
+        Check(Parse(completedContents.Replace(registration, "\"registration_flag\":false,")).Lines!
+            .Skip(2).All(x => x.Kind == ProgressKind.None), "unregistered content is excluded even at full counts");
+        Check(Parse(completedContents.Replace("\"몬스터파크 익스트림\"," + registration,
+            "\"몬스터파크 (캐릭터)\",")).Lines![2].Kind == ProgressKind.Unknown,
+            "a registered world tally cannot certify a second tally with missing registration");
+        Check(Parse("{}").Lines!.All(line => line.Kind == ProgressKind.Unknown) &&
+              Parse("""{"boss_contents":[],"daily_contents":[],"weekly_contents":[]}""").Lines!.All(line => line.Kind == ProgressKind.None) &&
+              Parse("null").Lines == null && Parse("").Lines == null, "missing arrays, empty registrations and empty bodies remain distinct");
+        Check(Row(0, "bossWeekly", "not-a-cycle").Kind == ProgressKind.Unknown &&
+              Row(0, "complete_flag", "x").Kind == ProgressKind.Unknown && Row(1, "quest_state", "x").Kind == ProgressKind.Unknown &&
+              Row(1, "quest_state\":\"1", "quest_state\":\"0").Kind == ProgressKind.Unknown,
+            "missing flags, unrecognized cycle and unspecified quest state block completion");
+        Check(Row(0, "\"weekly_boss_clear_count\":12", "\"weekly_boss_clear_count\":0").Detail.Contains("0/12") &&
+              new[] { "-1", "13", "0.5", "null", "true", "\"bad\"" }.All(v =>
+                Row(0, "\"weekly_boss_clear_count\":12", "\"weekly_boss_clear_count\":" + v).Detail.Contains("횟수 미확인")),
+            "weekly count is independent and invalid counts are never coerced to zero");
+        var park = Row(2, "몬스터파크 (월드)", "몬스터파크");
+        Check(park.Summary.Contains("0/14") && park.Kind == ProgressKind.Unknown && park.Detail.Contains("범위"),
+            "neither the world name nor a limit of 14 determines park scope");
+        Check(Row(2, "몬스터파크 (월드)", "몬스터파크 (캐릭터)").Summary == "개인 0/14" &&
+              Row(2, "몬스터파크 (월드)", "익스트림 몬스터파크").Kind == ProgressKind.Unknown &&
+              Row(2, "max_count\":14", "max_count\":0").Kind == ProgressKind.Unknown,
+            "personal park scope, extreme-only records and invalid limits distinguished");
+        var mixed = Row(2, "몬스터파크 익스트림", "몬스터파크(캐릭터)");
+        Check(mixed.Kind == ProgressKind.Pending && mixed.Summary.Contains("개인 10/20") && mixed.Summary.Contains("월드 0/14") &&
+              !mixed.Detail.Contains("10/34"), "two explicit park scopes shown separately and never added");
+        ProgressLine Parks(string world, string personal) =>
+            Parse($$"""
+            {"daily_contents":[
+                {"type":"contents","content_name":"몬스터파크 (월드)","registration_flag":"true","now_count":{{world}},"max_count":14},
+                {"type":"contents","content_name":"몬스터파크 (캐릭터)","registration_flag":"true","now_count":{{personal}},"max_count":7}]}
+            """).Lines![2];
+        Check(Parks("14","7").Kind == ProgressKind.Done && Parks("14","6").Kind == ProgressKind.Pending &&
+            Parks("13","7").Kind == ProgressKind.Pending && Parks("13","7").Detail.Contains("개인 7/7회 · 완료") &&
+            Parks("14","6").Detail.Contains("월드 14/14회 · 완료"), "each park target is evaluated separately");
+        Check(Parks("14","null").Kind == ProgressKind.Unknown && Parks("14","null").Detail.Contains("월드 14/14") &&
+            Row(2, "몬스터파크 익스트림", "몬스터파크 (월드)").Kind == ProgressKind.Unknown &&
+            Row(2, "몬스터파크 익스트림", "몬스터파크").Kind == ProgressKind.Unknown,
+            "incomplete, conflicting and unscoped park records never make the group complete");
+        Check(Parks("14", "null").Items is [{ Name: "월드", Tone: "done", Value: "14/14회" },
+                { Name: "개인", Tone: "unknown", Current: null, Maximum: 7 }] &&
+            park.Items is [{ Name: "범위 미확인", Tone: "unknown" }],
+            "unknown park scope or missing count never forces a zero or changes a different scope");
+        Check(Row(3, "수로\",", "수로\",\"participation_flag\":\"true\",").Kind == ProgressKind.Done &&
+              Row(3, "수로\",", "수로\",\"participation_flag\":\"false\",").Kind == ProgressKind.Pending &&
+              Row(3, "now_count\":0,\"max_count\":0", "now_count\":15600,\"max_count\":0").Summary == "15,600점",
+            "explicit participation and measured positive score retained independently");
+        Check(Row(3, "now_count\":0,\"max_count\":0", "now_count\":-1,\"max_count\":0").Kind == ProgressKind.Unknown &&
+              Row(3, "now_count\":0,\"max_count\":0", "now_count\":15,\"participation_flag\":false").Kind == ProgressKind.Unknown &&
+              Row(3, "now_count\":0,\"max_count\":0", "now_count\":15,\"participation_flag\":\"?\",\"max_count\":0").Kind == ProgressKind.Unknown,
+            "invalid scores and contradictory participation records are not completed");
+        var partial = Row(4, "now_count\":5", "now_count\":4");
+        Check(partial.Kind == ProgressKind.Pending && partial.Detail.Contains("4/5") && !partial.Detail.Contains("보라") &&
+              Row(4, "clear_character_name", "unknown").Detail.Contains("캐릭터 미확인") &&
+              Row(4, "now_count\":5", "now_count\":6").Kind == ProgressKind.Unknown,
+            "intermediate stages do not count as a clear or infer the current actor");
+        Check(partial.Items is [{ Tone: "pending", Value: "4/5단계", Current: 4, Maximum: 5 }] &&
+            !partial.Items[0].Detail.Contains("보라"), "an unfinished stage cannot inherit a stale clearer");
+        Check(new[] { "하이마운틴", "앵글러 컴퍼니", "악몽선경", "아우룸 레기스" }.All(name =>
+            Row(4, "하이마운틴", name).Kind == ProgressKind.Done), "all four named epic dungeons accept an explicitly observed final stage");
+        var separate = Parse("""
+            {"weekly_contents":[
+               {"type":"contents","content_name":"에픽 던전 (악몽선경)","registration_flag":"true","now_count":3,"max_count":0},
+               {"type":"contents","content_name":"앵글러 컴퍼니","registration_flag":"true","now_count":5,"max_count":5}]}
+            """).Lines![4];
+        Check(separate.Kind == ProgressKind.Pending && separate.Summary == "등록 1/2" &&
+            separate.Detail.Contains("3/5단계") && separate.Detail.Contains("5/5단계"),
+            "parallel dungeon progress does not conflate one clear with completing the entire set");
+        Check(Parse(example.Replace("2026-01-07", "2026-01-07T15:00:00Z")).ReportDay == new DateOnly(2026, 1, 8),
+            "an offset timestamp converts to the Korean calendar day");
+        bool malformed = false;
+        try { Parse("""{"date":"2026-02-30"}"""); } catch (JsonException) { malformed = true; }
+        Check(malformed && !JsonSerializer.Serialize(r).Contains("Key"), "invalid day is rejected and private registration keys stay off screen");
+        bool conflictingDay = false;
+        try { Parse("""{"date":"2026-01-01","date":null}"""); } catch (JsonException) { conflictingDay = true; }
+        Check(conflictingDay, "a repeated null date cannot make an old result look current");
     }
 
-    private static async Task CheckDates()
+    private static void CheckSchedulerItems()
     {
-        var clock = new Clock();
-        var source = new ScheduleStub { Reply = () => Task.FromResult(ProgressSample(0, ProgressScope.Unconfirmed)) };
-        using var state = Tracker(source, clock);
-        await Until(() => !state.Loading);
-        Check(state.Boss.Badge == "0/12" && state.Park.Badge == "확인 전" && state.Park.Detail.Contains("범위 미확인 0/7"),
-            "valid weekly zero, ambiguous daily zero preserved only in detail");
-        Check(!state.Pulse(true) && !state.Pulse() && source.Calls == 1, "manual cooldown and auto refresh coalesced");
-        clock.Now = clock.Now.AddMinutes(9);
-        Check(!state.Pulse() && source.Calls == 1, "no early periodic fetch");
-        clock.Now = clock.Now.AddMinutes(1);
-        source.Reply = () => Task.FromResult(ProgressSample());
-        Check(state.Pulse() && !state.Pulse(true), "automatic ten minute update joins in-flight request");
-        await Until(() => !state.Loading);
-        Check(state.Park.Badge == "개인 0/7" && state.Boss.Badge == "7/12", "confirmed daily zero is distinct from unknown");
-        source.Reply = () => Task.FromException<ScheduleData>(new Exception("synthetic-secret"));
-        clock.Now = clock.Now.AddSeconds(31);
-        state.Pulse(true);
-        await Until(() => !state.Loading);
-        Check(state.Boss.Kind == ProgressKind.Old && state.Park.Kind == ProgressKind.Old &&
-            state.Boss.Detail.Contains("7/12") && !state.Status.Contains("synthetic-secret"), "stale last valid values and sanitized errors");
-        source.Reply = () => Task.FromResult(default(ScheduleData));
-        clock.Now = clock.Now.AddMinutes(2);
-        state.Pulse();
-        await Until(() => !state.Loading);
-        Check(state.Boss.Kind == ProgressKind.Unknown && state.Park.Kind == ProgressKind.Unknown &&
-            state.Status.Contains("기록 없음"), "empty response or no login does not produce a zero");
+        ProgressLine[] Parse(string s) => SchedulerParser.Parse(Encoding.UTF8.GetBytes(s)).Lines!;
+        var sample = SchedulerSource.Sample(true, false).Lines!;
+        Check(sample[3].Items is [{ Tone: "done", Value: "3,180점", Current: 3180, Maximum: null }] &&
+            default(ProgressLine).Items.Length == 0 && default(ProgressLine).Note == "" &&
+            SchedulerParser.Empty("조회 전").All(r => r.Items.Length == 0),
+            "sample score has no invented maximum and blank snapshots always have safe item arrays");
+        var skipped = Parse("""
+            {"boss_contents":[{"registration_flag":false,"content_name":"스우"}],
+             "daily_contents":[{"type":"contents","content_name":"몬스터파크 (개인)","registration_flag":false,"now_count":7,"max_count":7}],
+             "weekly_contents":[{"type":"contents","content_name":"수로","registration_flag":false,"now_count":3},
+                 {"type":"contents","content_name":"하이마운틴","registration_flag":false,"now_count":5,"max_count":0}]}
+            """);
+        Check(skipped.All(r => r.Kind == ProgressKind.None && r.Items.Length == 0),
+            "explicitly unregistered content never appears in the checklist");
+        var labels = Parse("""
+            {"daily_contents":[
+                {"type":"quest","content_name":"[일일 퀘스트] 호텔 아르크스 주변 청소","registration_flag":true,"quest_state":"1"},
+                {"type":"contents","content_name":"몬스터파크 [월드]","registration_flag":true,"now_count":3,"max_count":14}],
+             "weekly_contents":[
+                {"type":"contents","content_name":"[길드] 주간 미션 포인트","registration_flag":true,"now_count":1000},
+                {"type":"contents","content_name":"[길드] 지하 수로 보상","registration_flag":true,"now_count":9000},
+                {"type":"contents","content_name":"[길드] 지하 수로","registration_flag":true,"now_count":3180},
+                {"type":"contents","content_name":"에픽 던전 : 하이마운틴","registration_flag":true,"now_count":2,"max_count":0}]}
+            """);
+        Check(labels[1].Items is [{ Name: "[일일 퀘스트] 호텔 아르크스 주변 청소", Tone: "pending" }] &&
+            labels[2].Items is [{ Name: "월드", Value: "3/14회" }] &&
+            labels[3].Items is [{ Name: "수로", Tone: "done", Value: "3,180점" }] &&
+            labels[4].Items is [{ Name: "하이마운틴", Tone: "pending", Value: "2/5단계" }],
+            "exact bracketed guild culvert excludes guild mission points and similarly named rewards");
+        var conflicts = Parse("""
+            {"boss_contents":[
+              {"cycle":"bossWeekly","content_name":"보스","difficulty":"하드","registration_flag":true,"complete_flag":true},
+              {"cycle":"bossWeekly","content_name":"보스","difficulty":"하드","registration_flag":true,"complete_flag":false}],
+             "daily_contents":[
+              {"type":"quest","content_name":"퀘스트","registration_flag":true,"quest_state":"2"},
+              {"type":"quest","content_name":"퀘스트","registration_flag":true,"quest_state":"2"},
+              {"type":"contents","content_name":"몬스터파크(월드)","registration_flag":true,"now_count":14,"max_count":14},
+              {"type":"contents","content_name":"몬스터파크[월드]","registration_flag":true,"now_count":0,"max_count":14}],
+             "weekly_contents":[
+              {"type":"contents","content_name":"수로","registration_flag":true,"now_count":3300,"participation_flag":false},
+              {"type":"contents","content_name":"하이마운틴","registration_flag":true,"now_count":5,"max_count":0},
+              {"type":"contents","content_name":"에픽던전:하이마운틴","registration_flag":true,"now_count":2,"max_count":5}]}
+            """);
+        Check(conflicts.All(r => r.Kind == ProgressKind.Unknown && r.Key == "" && r.Note.Length > 0 &&
+            r.Items.Length > 0 && r.Items.All(item => item.Tone == "unknown") && !r.Detail.Contains("완료")),
+            "duplicate, aliased and contradictory records never keep an earlier completion");
+        var missing = Parse("""
+            {"boss_contents":[{"cycle":"bossWeekly","content_name":"보스","registration_flag":true,"complete_flag":false,"complete_flag":true}],
+             "daily_contents":[{"type":"quest","content_name":"퀘스트","registration_flag":true}],
+             "weekly_contents":[{"type":"contents","content_name":"수로","registration_flag":true,"participation_flag":"false","now_count":0}]}
+            """);
+        Check(missing[0].Items is [{ Tone: "unknown" }] && missing[1].Items is [{ Tone: "unknown" }] &&
+            missing[3].Items is [{ Tone: "pending", Value: "0점" }],
+            "a repeated or missing status field is not the same as explicit non-participation");
+        var absent = Parse("""
+            {"weekly_contents":[{"type":"contents","content_name":"수로","registration_flag":true,
+                "participation_flag":false,"now_count":null}]}
+            """)[3];
+        Check(absent.Kind == ProgressKind.Pending &&
+            absent.Items is [{ Tone: "pending", Value: "점수 미확인", Current: null }],
+            "explicit non-participation does not require an invented zero score");
+        var mixed = Parse("""
+            {"daily_contents":[
+                {"type":"contents","content_name":"[월드] 몬스터파크","registration_flag":false,"now_count":14,"max_count":14},
+                {"type":"contents","content_name":"몬스터파크[개인]","registration_flag":true,"now_count":3,"max_count":7}],
+             "weekly_contents":[
+                {"type":"contents","content_name":"수로","registration_flag":true,"participation_flag":true,"now_count":-1},
+                {"type":"contents","content_name":"에픽 던전","registration_flag":true,"now_count":1,"max_count":1},
+                {"type":"contents","content_name":"하이마운틴","registration_flag":true,"now_count":5,"max_count":0}]}
+            """);
+        Check(mixed[2].Items is [{ Name: "개인", Value: "3/7회", Current: 3, Maximum: 7 }] &&
+            !mixed[2].Detail.Contains("월드") && mixed[3].Items is [{ Tone: "unknown", Current: null }] &&
+            mixed[4].Items is [{ Tone: "unknown" }, { Tone: "unknown" }],
+            "an unregistered scope is absent and a malformed score or overlapping epic total stays uncertain");
+        ProgressLine[] LongLists(int size, bool lastComplete) =>
+            SchedulerParser.Parse(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                boss_contents = Enumerable.Range(0, size).Select(n => new { cycle = "bossWeekly",
+                    content_name = $"길게 이어지는 보스 이름 {n / 2}", difficulty = n % 2 == 0 ? "노멀" : "하드",
+                    registration_flag = true, complete_flag = n + 1 != size || lastComplete }),
+                daily_contents = Enumerable.Range(0, size).Select(n => new { type = "quest",
+                    content_name = $"복잡한 (퀘스트), 번호 {n}", registration_flag = true,
+                    quest_state = n + 1 != size || lastComplete ? "2" : "1" })
+            })).Lines!;
+        var longLists = LongLists(64, false);
+        Check(longLists.Take(2).All(r => r.Items.Length == 64 && r.Summary == "등록 63/64" &&
+            r.Items.Count(i => i.Tone == "pending") == 1 && r.Detail.EndsWith("…")) &&
+            longLists[0].Items.Any(i => i is { Name: "길게 이어지는 보스 이름 31", Difficulty: "하드", Tone: "pending" }) &&
+            longLists[1].Items.Any(i => i.Name == "복잡한 (퀘스트), 번호 63"),
+            "both long checklists retain original names and separate difficulties beyond the short summary");
+        var overflow = LongLists(120, false);
+        var complete = LongLists(120, true);
+        Check(Enumerable.Range(0, 2).All(i => overflow[i].Items.Length is >= 50 and < 120 &&
+            overflow[i].Note.Contains("120") && overflow[i].Items.Any(item => item.Tone == "pending") &&
+            overflow[i].Summary == "등록 119/120" &&
+            overflow[i].Kind == ProgressKind.Pending && complete[i].Kind == ProgressKind.Done &&
+            overflow[i].Key == complete[i].Key && overflow[i].Key.Split('\u001f').Length == 120),
+            "bounded display discloses omitted rows without changing totals, keys or completion");
+    }
 
+    private static async Task CheckScheduleDates()
+    {
+        var clock = new Clock { Now = new(2026, 1, 7, 23, 59, 50, TimeSpan.FromHours(9)) };
+        var source = new ScheduleStub { Reply = () => Task.FromResult(SchedulerSource.Sample(true, false)) };
+        using var state = new Homework(source, false, clock);
+        int events = 0;
+        state.Completed += () => events++;
+        state.Edit(true);
+        await ScheduleUntil(() => !state.Loading);
         var gate = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
-        clock.Now = new(2026,1,7,23,59,52,TimeSpan.FromHours(9));
-        source.Reply = () => Task.FromResult(ProgressSample());
-        state.Pulse();
-        await Until(() => !state.Loading);
-        clock.Now = clock.Now.AddSeconds(8);
         source.Reply = () => gate.Task;
+        clock.Now = clock.Now.AddSeconds(10);
         state.Pulse();
-        await Until(() => source.Calls == 6);
-        Check(state.Loading && state.Boss.Badge == "확인 전" && state.Park.Badge == "확인 전" &&
-            state.Boss.Detail.Contains("2026-01-07"), "KST Thursday midnight clears both live counters before next response");
-        gate.SetResult(ProgressSample(0, ProgressScope.World));
-        await Until(() => !state.Loading);
-        Check(state.Boss.Badge == "0/12" && state.Park.Badge == "월드 0/7", "new period can confirm zero and explicit world scope");
+        await ScheduleUntil(() => source.Calls == 2);
+        Check(state.Loading && !state.HasRemaining && !state.AllDone &&
+              state.Rows.All(r => r.Kind == ProgressKind.Unknown), "Thursday midnight expires daily and weekly records before the reply");
+        gate.SetResult(SchedulerSource.Sample(true, true));
+        await ScheduleUntil(() => !state.Loading);
+        Check(state.AllDone && events == 0, "a first complete record after weekly reset never celebrates");
         clock.Now = clock.Now.AddDays(1);
-        source.Reply = () => Task.FromException<ScheduleData>(new LoadError("limited", Problem.Limit));
+        source.Reply = () => Task.FromException<ScheduleData>(new LoadError("rate", Problem.Limit));
         state.Pulse();
-        await Until(() => !state.Loading);
-        Check(state.Boss.Kind == ProgressKind.Old && state.Park.Kind == ProgressKind.Unknown,
-            "Friday resets daily, preserves same-week value only as stale on failure");
-        clock.Now = clock.Now.AddMinutes(6);
-        Check(!state.Pulse(true), "manual refresh honors rate-limit backoff");
-        clock.Now = clock.Now.AddMinutes(4);
-        source.Reply = () => Task.FromResult(ProgressSample() with { ReportDay = new DateOnly(2026,1,7) });
+        await ScheduleUntil(() => !state.Loading);
+        Check(!state.AllDone && state.Rows.Select(r => r.Tone).SequenceEqual(new[] { "old", "unknown", "unknown", "old", "old" }) &&
+            state.Rows[3].Detail.Contains("2026-01-08"), "Friday failure retains only clearly marked weekly history");
+        state.Edit(false);
+        clock.Now = clock.Now.AddMinutes(9);
+        state.Menu(true);
+        Check(!state.Pulse(true) && source.Calls == 3, "reopening cannot bypass a ten-minute rate limit");
+        clock.Now = clock.Now.AddMinutes(1);
+        source.Reply = () => Task.FromResult(SchedulerSource.Sample(true, true) with { ReportDay = new DateOnly(2026, 1, 7) });
         state.Pulse();
-        await Until(() => !state.Loading);
-        Check(state.Boss.Kind == ProgressKind.Unknown && state.Park.Kind == ProgressKind.Unknown, "old dated responses never cross a reset");
-
-        var limitedClock = new Clock { Now = new(2026,1,7,23,59,55,TimeSpan.FromHours(9)) };
-        var limitedSource = new ScheduleStub { Reply = () => Task.FromException<ScheduleData>(new LoadError("rate", Problem.Limit)) };
-        using var limited = Tracker(limitedSource, limitedClock);
-        await Until(() => !limited.Loading);
-        limitedClock.Now = limitedClock.Now.AddSeconds(5);
-        Check(!limited.Pulse(true) && limitedSource.Calls == 1, "midnight does not bypass a rate-limit hold");
+        await ScheduleUntil(() => !state.Loading);
+        Check(!state.AllDone && state.Rows.All(r => r.Kind == ProgressKind.Unknown), "stale data cannot cross a weekly reset");
+        clock.Now = clock.Now.AddMinutes(1);
+        source.Reply = () => Task.FromResult(SchedulerSource.Sample(true, true) with { ReportDay = new DateOnly(2026, 1, 10) });
+        state.Pulse(true);
+        await ScheduleUntil(() => !state.Loading);
+        Check(state.Status.Contains("실패") && !state.AllDone && events == 0, "future-dated reply is invalid, not a new completion");
 
         var late = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
         var crossing = new ScheduleStub { Reply = () => late.Task };
-        using var pending = Tracker(crossing, clock);
-        await Until(() => crossing.Calls == 1);
+        using var pending = new Homework(crossing, false, clock);
+        pending.Menu(true);
+        await ScheduleUntil(() => crossing.Calls == 1);
         crossing.Reply = () => Task.FromResult(ProgressSample(2));
         clock.Now = clock.Now.AddDays(1);
         late.SetResult(ProgressSample(9));
-        await Until(() => crossing.Calls == 2 && !pending.Loading);
-        Check(pending.Boss.Badge == "2/12", "a request completing after midnight is replaced once");
+        await ScheduleUntil(() => crossing.Calls == 2 && !pending.Loading);
+        Check(pending.Rows[0].Detail.Contains("2/12"), "a reply crossing local midnight is replaced once");
+        clock.Now = new(2026, 1, 10, 23, 59, 53, TimeSpan.FromHours(9));
+        crossing.Reply = () => Task.FromException<ScheduleData>(new LoadError("rate", Problem.Limit));
+        pending.Pulse(true);
+        await ScheduleUntil(() => !pending.Loading);
+        clock.Now = clock.Now.AddSeconds(7);
+        Check(!pending.Pulse(true) && crossing.Calls == 3 && !pending.CanRefresh, "midnight does not bypass the API backoff");
     }
 
-    private static async Task CheckPipeline()
-    {
-        int calls = 0;
-        var clock = new Clock();
-        var http = new Nexon(new Stub(request =>
-        {
-            calls++;
-            if (request.RequestUri!.Query != "?ocid=mock-actor" || !request.Headers.Contains("x-nxopen-api-key"))
-                throw new Exception("unexpected request");
-            return calls == 1 ? Json("""
-                {"weekly_boss_clear_count":4,"weekly_boss_clear_limit_count":11,
-                 "daily_contents":[{"type":"contents","content_name":"몬스터파크","now_count":1,"max_count":14}]}
-                """) : new(HttpStatusCode.ServiceUnavailable);
-        }));
-        using var group = new PetGroup(_ => new Feed(), (f,i) => new Surface(f,i),
-            scheduleFactory:spec => new SchedulerSource(spec, http), time:clock);
-        group.Configure([Demo("mock-actor")], false, true);
-        await Until(() => group.Current.Walking);
-        var state = group.Current.Homework;
-        var badge = new TaskBadge();
-        void Refresh() => badge.Update(state);
-        state.Changed += Refresh;
-        var settings = new HomeworkDialog(group);
-        try
-        {
-            var card = settings.Cards[0];
-            card.Master.IsChecked = true;
-            card.Apply();
-            await Until(() => !state.Loading);
-            Check(calls == 1 && state.Boss.Badge == "4/11" && state.Park.Badge == "확인 전" &&
-                card.ParkValue.Text.Contains("범위 미확인 1/14") && card.BossValue.Text.Contains("4/11") && badge.ContentSize.Width > 0,
-                "mock transport through scheduler, selected character, badge and settings");
-            clock.Now = clock.Now.AddSeconds(31);
-            state.Pulse(true);
-            await Until(() => !state.Loading);
-            Check(calls == 2 && state.Boss.Badge == "오래됨" && card.BossValue.Text.Contains("4/11") &&
-                !card.Status.Text.Contains("mock-actor") && group.Current.Walking,
-                "HTTP 503 keeps the walk running and marks only previous details");
-        }
-        finally { state.Changed -= Refresh; settings.Close(); }
-    }
-
-    private static async Task CheckSettings()
-    {
-        var clock = new Clock();
-        var folder = Directory.CreateTempSubdirectory("task-preferences-");
-        var file = Path.Combine(folder.FullName, "prefs.json");
-        try
-        {
-            var prefs = new Preferences(file);
-            using var group = new PetGroup(windows: (f,i) => new Surface(f,i), preferences:prefs, time:clock);
-            group.Configure(PetSpec.Samples(true), false, true);
-            group.SetSocial(Temper.Calm, Temper.Lively, Bond.Rival);
-            await Until(() => group.Pets.All(p => !p.Loading));
-            var a = group.Pets[0];
-            var b = group.Pets[1];
-            Check(!a.Homework.Enabled && !a.Homework.Scheduled && !b.Homework.Enabled,
-                "new characters default to off with no polling");
-            var dialog = new HomeworkDialog(group);
-            try
-            {
-                var first = dialog.Cards[0];
-                var second = dialog.Cards[1];
-                first.Master.IsChecked = second.Master.IsChecked = true;
-                first.Apply();
-                second.Apply();
-                await Until(() => !a.Homework.Loading && !b.Homework.Loading);
-                var root = (FrameworkElement)dialog.Content;
-                root.Measure(new Size(540,650));
-                root.Arrange(new Rect(0,0,540,650));
-                root.UpdateLayout();
-                Check(first.NameTag.Text.Contains(a.Spec.Name) && second.NameTag.Text.Contains(b.Spec.Name) &&
-                    first.NameTag.Text.Contains("합성 예시") && !dialog.IsVisible && PresentationSource.FromVisual(root) == null,
-                    "two distinct offline sample headings in unshown settings");
-                Check(first.BossValue.Text.Contains("7/12") && second.ParkValue.Text.Contains("월드 3/14") &&
-                    second.BossValue.Text.Contains("0/8") && first.ParkValue.ActualWidth > 100, "independent sample detail values and layout");
-                first.Park.IsChecked = false;
-                first.Apply();
-                first.Master.IsChecked = false;
-                first.Apply();
-                Check(a.Homework.Choices == BadgeChoice.Boss && !a.Homework.Scheduled && b.Homework.Choices == ShowBoth,
-                    "master off preserves boss-only choice and leaves other character enabled");
-                first.Master.IsChecked = true;
-                first.Apply();
-                await Until(() => !a.Homework.Loading);
-                Check(a.Homework.Choices == (BadgeChoice.On | BadgeChoice.Boss) && first.ParkValue.Text == "선택 안 함" &&
-                    first.BossValue.Text.Contains("7/12"),
-                    "reenabling restores chosen items only");
-                second.Boss.IsChecked = false;
-                second.Apply();
-            }
-            finally { dialog.Close(); }
-            var restored = new Preferences(file);
-            Check(restored.Choices(a.ProfileId) == (BadgeChoice.On | BadgeChoice.Boss) &&
-                restored.Choices(b.ProfileId) == (BadgeChoice.On | BadgeChoice.Park) &&
-                restored.Relation(a.ProfileId, b.ProfileId) == Bond.Rival && restored.Personality(a.ProfileId) == Temper.Calm,
-                "badge selections, original relationship and personality reload independently");
-            var who = new PetSpec(new Selection("example-name","mock-only-secret","example-world","test-person-id"));
-            restored.SetChoices(restored.Identity(who), BadgeChoice.On | BadgeChoice.Park);
-            var clean = new Preferences(file);
-            Check(clean.Choices(clean.Identity(Demo("other-test-id"))) == BadgeChoice.Both &&
-                clean.Choices(clean.Identity(who)) == (BadgeChoice.On | BadgeChoice.Park),
-                "independent live character identity and account separation");
-            string data = File.ReadAllText(file);
-            Check(!new[] {a.Spec.Name,b.Spec.Name,"test-person-id","mock-only-secret","example-name","example-world",
-                "7/12","3/14","weekly_boss","daily_contents","ocid","http","KST"}.Any(data.Contains),
-                "no account data, raw IDs, API key, names, responses or counts in preferences");
-            group.SetViewer(true);
-            await Until(() => !a.Loading);
-            group.SetViewer(false);
-            a.SetWalk(false);
-            Check(!a.Homework.Scheduled && a.Homework.Boss == ProgressLine.Empty && b.Homework.Scheduled,
-                "stopping an individual walker stops polling and releases its data");
-        }
-        finally { File.Delete(file); folder.Delete(); }
-    }
-
-    private static async Task CheckRequestsInFlight()
-    {
-        var clock = new Clock();
-        var first = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var slow = new ScheduleStub { Reply = () => first.Task };
-        var other = new ScheduleStub();
-        var next = new ScheduleStub { Reply = () => Task.FromResult(ProgressSample(3)) };
-        using var group = new PetGroup(_ => new Feed(), (f,i) => new Surface(f,i),
-            scheduleFactory:s => s.Name == "A" ? slow : s.Name == "B" ? other : next, time:clock, encounters:new GreetingRoll(0));
-        group.Configure([Demo("A"), Demo("B")], false, true);
-        var a = group.Pets[0];
-        var b = group.Pets[1];
-        await Until(() => a.Walking && b.Walking);
-        a.Homework.Configure(ShowBoth);
-        b.Homework.Configure(ShowBoth);
-        await Until(() => slow.Calls == 1 && other.Calls == 1 && !b.Homework.Loading);
-        var patrol = new Patrol(group);
-        patrol.Meet();
-        Check(a.Homework.Loading && b.Homework.Boss.Badge == "7/12" && group.Space.Count == 1,
-            "scheduler delay does not block sibling or walking encounter");
-        a.Homework.Configure(BadgeChoice.On | BadgeChoice.Park);
-        a.Homework.Pulse(true);
-        Check(slow.Calls == 1, "switching visible indicators reuses one pending request");
-        var token = slow.LastToken;
-        a.Homework.Configure(BadgeChoice.Park);
-        Check(token.IsCancellationRequested && !a.Homework.Scheduled && !a.Homework.Loading,
-            "master off cancels request and timer");
-        slow.Reply = () => Task.FromResult(ProgressSample(1));
-        clock.Now = clock.Now.AddMinutes(1);
-        a.Homework.Configure(ShowBoth);
-        await Until(() => !a.Homework.Loading);
-        first.SetResult(ProgressSample(11));
-        await Task.Delay(10);
-        Check(a.Homework.Boss.Badge == "1/12" && slow.Calls == 2, "old disabled request cannot overwrite new result");
-
-        var pending = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
-        slow.Reply = () => pending.Task;
-        clock.Now = clock.Now.AddMinutes(1);
-        a.Homework.Pulse(true);
-        await Until(() => slow.Calls == 3);
-        group.Configure([Demo("C"), Demo("B")], false, true);
-        var c = group.Current;
-        await Until(() => c.Walking);
-        Check(!c.Homework.Enabled && next.Calls == 0 && a.Homework.Released && slow.Disposed &&
-            slow.LastToken.IsCancellationRequested && b.Walking, "account replacement clears former resources and does not import enabled state");
-        c.Homework.Configure(ShowBoth);
-        await Until(() => !c.Homework.Loading);
-        pending.SetResult(ProgressSample(9));
-        await Task.Delay(10);
-        Check(c.Homework.Boss.Badge == "3/12" && a.Homework.Boss == ProgressLine.Empty && b.Homework.Boss.Badge == "7/12",
-            "removed account response ignored");
-        next.Reply = () => Task.FromException<ScheduleData>(new FormatException());
-        clock.Now = clock.Now.AddMinutes(1);
-        c.Homework.Pulse(true);
-        await Until(() => !c.Homework.Loading);
-        Check(c.Homework.Boss.Kind == ProgressKind.Old && c.Walking && b.Walking && b.Homework.Boss.Kind == ProgressKind.Fresh,
-            "scheduler failure isolated from both animations and other progress");
-        var afterClose = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
-        next.Reply = () => afterClose.Task;
-        clock.Now = clock.Now.AddMinutes(1);
-        c.Homework.Pulse(true);
-        await Until(() => next.Calls == 3);
-        group.Dispose();
-        afterClose.SetResult(ProgressSample(10));
-        await Task.Delay(10);
-        Check(next.LastToken.IsCancellationRequested && next.Disposed && c.Homework.Released && b.Homework.Released &&
-            c.Homework.Boss == ProgressLine.Empty, "late reply after exit cannot restart polling");
-    }
-
-    private static async Task CheckBadges()
+    private static async Task CheckSchedulePipeline()
     {
         var clock = new Clock();
         var source = new ScheduleStub();
-        using var state = Tracker(source, clock);
-        await Until(() => !state.Loading);
-        var badge = new TaskBadge();
-        badge.Update(state);
-        for (int i=0; i<5000; i++) badge.Update(state);
-        var size = badge.ContentSize;
-        Check(badge.Measures == 1 && size.Height > 0 && size.Width > 70 && !badge.IsHitTestVisible && !badge.Focusable,
-            "5000 unchanged badge updates reuse one measured vector control");
-        state.Configure(BadgeChoice.On | BadgeChoice.Park);
-        badge.Update(state);
-        Console.WriteLine($"LAYOUT count={badge.Measures} one={badge.ContentSize.Width} both={size.Width} calls={source.Calls}");
-        Check(badge.Measures == 2 && badge.ContentSize.Width < size.Width && source.Calls == 1,
-            "one icon selection needs no extra request");
-        state.Configure(BadgeChoice.On);
-        badge.Update(state);
-        Check(!state.Enabled && !state.Scheduled && badge.ContentSize.Width == 0 && badge.Visibility == Visibility.Collapsed,
-            "no selected indicators means no badge or poll");
-        bool safe = true;
-        foreach (double dpi in new[] {1,1.25,1.5,2})
+        using var state = new Homework(source, false, clock);
+        Check(!state.Scheduled && !state.Pulse(true) && source.Calls == 0 && !state.DemoComplete(),
+            "no visible consumer means no timer, manual call or demo side effect");
+        state.Edit(true);
+        state.Menu(true);
+        await ScheduleUntil(() => !state.Loading);
+        Check(source.Calls == 1 && state.Scheduled && !state.CanRefresh && !state.Pulse(true) && state.HasRemaining,
+            "the character card and menu share the same request without an overhead indicator");
+        var snapshot = state.Rows;
+        state.Edit(false);
+        Check(state.Scheduled && ReferenceEquals(state.Rows, snapshot), "the other surface keeps the snapshot and timer alive");
+        state.Menu(false);
+        Check(!state.Scheduled && !state.Pulse(true), "closing the final surface stops all refreshes");
+        clock.Now = clock.Now.AddSeconds(29);
+        for (int i = 0; i < 20; i++)
         {
-            var work = new Rect(-1920,-120,1920,1050);
-            var a = new Rect(-1000,320,150,250);
-            var b = new Rect(-876,320,150,250);
-            var left = BadgePlan.Place(work,a,a,size,dpi,1,b,Rect.Empty);
-            var right = BadgePlan.Place(work,b,b,size,dpi,0,a,left.Badge);
-            safe &= !left.Badge.IsEmpty && !right.Badge.IsEmpty && !left.Badge.IntersectsWith(right.Badge) &&
-                !left.Badge.IntersectsWith(a) && !right.Badge.IntersectsWith(b) &&
-                left.Host.Contains(a) && right.Host.Contains(b) && left.Host.Bottom == a.Bottom && right.Host.Bottom == b.Bottom &&
-                work.Contains(left.Badge) && work.Contains(right.Badge);
+            state.Edit(true);
+            state.Pulse(true);
+            state.Edit(false);
         }
-        Check(safe, "close walkers at four DPIs have separate badges above weapon envelopes with unchanged feet");
-        var edge = new Rect(0,0,800,600);
-        var low = new Rect(10,2,110,148);
-        var hidden = BadgePlan.Place(edge,low,low,size,1.5,0,Rect.Empty,Rect.Empty);
-        Check(hidden.Host == low && hidden.Badge.IsEmpty, "insufficient space keeps the avatar unchanged and hides only the badge");
-        var leftEdge = new Rect(1,170,110,148);
-        var fit = BadgePlan.Place(edge,leftEdge,leftEdge,size,1.25,0,Rect.Empty,Rect.Empty);
-        Check(!fit.Badge.IsEmpty && edge.Contains(fit.Badge), "badges stay on-screen at work-area margin");
-        var frames = new Library().WalkSlots.Select(s => Sample.Make(s)).ToArray();
-        var window = new WalkWindow(frames, 0, new Scene(new EnvironmentStub()));
-        window.BindHomework(state);
-        state.Configure(ShowBoth);
-        window.Close();
-        Check(window.Released, "unshown walk window detaches badge events and frames on close");
+        await Task.Yield();
+        Check(!state.CanRefresh && !state.Scheduled && source.Calls == 1 && ReferenceEquals(snapshot, state.Rows),
+            "reopening and manually refreshing a cached card twenty times at +29s does not refetch");
+        clock.Now = clock.Now.AddSeconds(1);
+        state.Menu(true);
+        Check(state.CanRefresh && !state.Loading && source.Calls == 1 && ReferenceEquals(snapshot, state.Rows),
+            "reopening after the manual cooldown still reuses the cached result");
+        clock.Now = clock.Now.AddSeconds(569);
+        Check(!state.Pulse(), "no automatic fetch before ten minutes");
+        clock.Now = clock.Now.AddSeconds(1);
+        Check(state.Pulse() && !state.Pulse(true), "a manual click coalesces with the automatic fetch");
+        Check(state.Rows[0].Kind == ProgressKind.Old && !state.HasRemaining && !state.AllDone,
+            "same-day cache past its ten-minute TTL is history while fetching");
+        await ScheduleUntil(() => !state.Loading);
+        source.Reply = () => Task.FromException<ScheduleData>(new Exception("synthetic-secret"));
+        clock.Now = clock.Now.AddSeconds(30);
+        state.Pulse(true);
+        await ScheduleUntil(() => !state.Loading);
+        Check(state.Rows[0].Kind == ProgressKind.Old && state.Rows[0].Detail.Contains("7/12") &&
+              state.Status.Contains("실패") && !state.Status.Contains("synthetic-secret") && !state.HasRemaining,
+            "stale values are labelled and the raw error is not displayed");
+        state.Menu(false);
+        clock.Now = clock.Now.AddSeconds(119);
+        state.Edit(true);
+        Check(!state.Loading && state.Status.Contains("실패") && source.Calls == 3,
+            "a reopened card still respects the automatic error delay");
+        source.Reply = () => Task.FromResult(default(ScheduleData));
+        clock.Now = clock.Now.AddSeconds(1);
+        Check(state.Pulse(), "two-minute automatic retry recovers while viewing");
+        await ScheduleUntil(() => !state.Loading);
+        Check(state.Rows.All(r => r.Kind == ProgressKind.Unknown) && !state.AllDone && !state.HasRemaining,
+            "an empty response supplies no invented values");
     }
 
+    private static async Task CheckScheduleEvents()
+    {
+        var clock = new Clock();
+        var src = new ScheduleStub();
+        using var state = new Homework(src, false, clock);
+        var pending = SchedulerSource.Sample(true, false);
+        var done = SchedulerSource.Sample(true, true);
+        var other = SchedulerSource.Sample(false, true);
+        var empty = SchedulerParser.Parse("""{"boss_contents":[],"daily_contents":[],"weekly_contents":[]}"""u8.ToArray());
+        var partial = new ScheduleData([.. done.Lines!]);
+        partial.Lines![2] = SchedulerParser.Empty("missing")[2];
+        int cheers = 0;
+        state.Completed += () => cheers++;
+        src.Reply = () => Task.FromResult(done);
+        state.Edit(true);
+        await ScheduleUntil(() => !state.Loading);
+        Check(state.AllDone && cheers == 0, "already complete on open is not a new completion");
+        async Task Next(ScheduleData? value)
+        {
+            clock.Now = clock.Now.AddMinutes(2);
+            src.Reply = () => value.HasValue ? Task.FromResult(value.Value) :
+                Task.FromException<ScheduleData>(new Exception("synthetic"));
+            if (!state.Pulse(true)) throw new Exception("expected schedule refresh");
+            await ScheduleUntil(() => !state.Loading);
+        }
+        await Next(empty);
+        Check(!state.AllDone && !state.HasRemaining, "no registered task cannot be all done");
+        await Next(pending);
+        await Next(partial);
+        Check(!state.AllDone && !state.HasRemaining && cheers == 0, "unknown status blocks the all-done transition");
+        await Next(done);
+        await Next(pending);
+        await Next(null);
+        await Next(done);
+        Check(cheers == 0, "recovery after a partial response or failed request never celebrates");
+        await Next(pending);
+        await Next(other);
+        Check(state.AllDone && cheers == 0, "changing a target or scope does not complete the previous set");
+        await Next(pending);
+        await Next(done);
+        Check(cheers == 1 && state.AllDone && !state.HasRemaining,
+            "the last registered quest completes the same set once");
+        state.Edit(false);
+        state.Menu(true);
+        await Next(done);
+        await Next(pending);
+        await Next(done);
+        Check(cheers == 1, "reopen, repeated reply and regressed counter cannot duplicate a celebration");
+        clock.Now = clock.Now.AddDays(1);
+        await Next(pending);
+        await Next(done);
+        Check(cheers == 2, "freshly observed pending and complete states authorize a new daily celebration");
+        var weeklyPending = ProgressSample(1);
+        var weeklyDone = SchedulerParser.Parse("""
+            {"weekly_boss_clear_count":2,"weekly_boss_clear_limit_count":12,
+             "boss_contents":[{"content_name":"루시드","cycle":"bossWeekly","registration_flag":"true","complete_flag":"true"}],
+             "daily_contents":[],"weekly_contents":[]}
+            """u8.ToArray());
+        clock.Now = clock.Now.AddDays(1);
+        await Next(weeklyPending);
+        await Next(weeklyDone);
+        clock.Now = clock.Now.AddDays(1);
+        await Next(weeklyPending);
+        await Next(weeklyDone);
+        Check(cheers == 3 && state.AllDone, "a weekly-only completion cannot repeat at the next daily reset");
+        clock.Now = clock.Now.AddDays(7);
+        await Next(weeklyPending);
+        await Next(weeklyDone);
+        Check(cheers == 4, "a new weekly cycle can celebrate its own verified completion");
+    }
+
+    private static async Task CheckScheduleSources()
+    {
+        var clock = new Clock();
+        var initial = new ScheduleStub();
+        using (var swapped = new Homework(initial, false, clock))
+        {
+            swapped.Edit(true);
+            swapped.Edit(false);
+            swapped.Menu(true);
+            Check(swapped.Rows.All(r => r.Summary == "조회 중"), "a first fetch is not labelled as no record");
+            await ScheduleUntil(() => !swapped.Loading);
+            Check(initial.Calls == 1 && swapped.HasRemaining, "closing before dispatch does not throttle the first actual request");
+        }
+        var deferred = new ScheduleStub();
+        using (var resume = new Homework(deferred, false, clock))
+        {
+            resume.Menu(true);
+            clock.Now = clock.Now.AddDays(1);
+            await ScheduleUntil(() => !resume.Loading);
+            Check(deferred.Calls == 1 && resume.HasRemaining, "a queue resumed after midnight sends only the current request");
+        }
+        var one = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var two = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScheduleStub { Reply = () => one.Task };
+        var b = new ScheduleStub { Reply = () => two.Task };
+        using var first = new Homework(a, false, clock);
+        using var second = new Homework(b, false, clock);
+        first.Edit(true);
+        second.Menu(true);
+        await ScheduleUntil(() => a.Calls == 1 && b.Calls == 1);
+        two.SetResult(ProgressSample(3));
+        await ScheduleUntil(() => !second.Loading);
+        Check(first.Loading && second.Rows[0].Detail.Contains("3/12"), "B finishes first while A is open");
+        one.SetResult(ProgressSample(5));
+        await ScheduleUntil(() => !first.Loading);
+        Check(first.Rows[0].Detail.Contains("5/12") && second.Rows[0].Detail.Contains("3/12"),
+            "reverse-order responses stay with the right actor");
+        var delayed = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Reply = () => delayed.Task;
+        clock.Now = clock.Now.AddMinutes(1);
+        first.Pulse(true);
+        await ScheduleUntil(() => a.Calls == 2);
+        var token = a.LastToken;
+        first.Edit(false);
+        Check(token.IsCancellationRequested && !first.Scheduled && !first.Loading,
+            "last consumer closing cancels only its own in-flight request");
+        clock.Now = clock.Now.AddSeconds(29);
+        first.Menu(true);
+        Check(!first.Pulse(true) && !first.Loading && a.Calls == 2, "reopening after cancellation still honors the 30 second cooldown");
+        first.Menu(false);
+        clock.Now = clock.Now.AddSeconds(31);
+        a.Reply = () => Task.FromResult(ProgressSample(1));
+        first.Edit(true);
+        first.Pulse(true);
+        await ScheduleUntil(() => !first.Loading);
+        delayed.SetResult(ProgressSample(11));
+        await Task.Yield();
+        Check(first.Rows[0].Detail.Contains("1/12") && a.Calls == 3, "late reply cannot overwrite the new request");
+        var after = new TaskCompletionSource<ScheduleData>(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.Reply = () => after.Task;
+        clock.Now = clock.Now.AddMinutes(1);
+        first.Pulse(true);
+        await ScheduleUntil(() => a.Calls == 4);
+        first.Dispose();
+        after.SetResult(ProgressSample(9));
+        await Task.Yield();
+        Check(a.Disposed && a.LastToken.IsCancellationRequested && first.Released && !first.HasRemaining &&
+            first.Rows.All(r => r.Kind == ProgressKind.Unknown) && second.Scheduled,
+            "dispose clears subscription and data without stopping the other actor");
+
+        using var demo = new Homework(new SchedulerSource(new PetSpec(null, true)), true, clock);
+        int completed = 0;
+        demo.Completed += () => completed++;
+        demo.Menu(true);
+        await ScheduleUntil(() => !demo.Loading);
+        Check(demo.Rows.Single(r => r.Kind == ProgressKind.Pending).Title == "일일 퀘스트" && demo.DemoComplete(),
+            "violet sample has one pending quest");
+        await ScheduleUntil(() => !demo.Loading);
+        demo.Edit(true);
+        demo.Menu(false);
+        demo.Pulse(true);
+        await ScheduleUntil(() => !demo.Loading);
+        Check(demo.AllDone && completed == 1 && demo.Rows.All(r => r.Tone == "done"),
+            "offline menu, detail view and repeat visit share one completed state");
+    }
+
+#if !PET_MAC
     private static async Task CheckMovingRoutes()
     {
         using var group = new PetGroup(s => new SampleFeed(s.Violet), (f,i) => new Surface(f,i), encounters:new GreetingRoll(0));
@@ -462,4 +651,5 @@ internal static partial class Checks
         group.Space.Evaluate(a, 3);
         Check(group.Space.Count == 1, "meet once matching coordinates settle");
     }
+#endif
 }

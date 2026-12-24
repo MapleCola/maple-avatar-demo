@@ -20,9 +20,13 @@ internal static partial class Checks
         {
             studio.Start(null);
             var walk = studio.SettingsPage;
-            Check(studio.Page == StudioPage.Walk && studio.SocialButton.IsChecked == true &&
+            Check(studio.Page == StudioPage.Home && studio.HomeButton.IsChecked == true &&
                 studio.Library.Loaded == 0 && studio.ReleasedViewer && group.Settings.Saved &&
-                walk.PairBar.Visibility == Visibility.Collapsed, "solo settings do not load gallery art or report a stale save error");
+                !group.Current.Homework.Scheduled && studio.HomePage.Pet == group.Current,
+                "hidden home does not poll or load gallery art");
+            studio.SocialButton.IsChecked = true;
+            Check(walk.PairBar.Visibility == Visibility.Collapsed && studio.HomePage.Pet == null,
+                "solo settings hide pair controls and release the home view");
             studio.Configure(PetSpec.Samples(true), false);
             await Until(() => group.Pets.All(p => p.Walking && !p.Loading));
             var content = (FrameworkElement)studio.Content;
@@ -37,21 +41,23 @@ internal static partial class Checks
             }
             walk.Trait.SelectedIndex = (int)Temper.Calm;
             walk.Walk.SelectedIndex = 0;
-            walk.Life.SelectedIndex = 3;
+            walk.Life.SelectedIndex = 5;
+            walk.Climb.SelectedIndex = 4;
             walk.Speed.Value = 85;
             walk.PetSize.Value = 135;
             walk.Rate.SelectedIndex = 4;
             walk.Relation.SelectedIndex = (int)Bond.Rival;
             walk.Distance.SelectedIndex = (int)NoticeRange.Wide;
             studio.FocusPet(1);
-            Check(walk.Walk.SelectedIndex == 4 && walk.Life.SelectedIndex == 4 && walk.Rate.SelectedIndex == 4 &&
+            Check(walk.Walk.SelectedIndex == 3 && walk.Life.SelectedIndex == 3 && walk.Climb.SelectedIndex == 3 && walk.Rate.SelectedIndex == 4 &&
                 walk.PetSize.Value == 100 && walk.Speed.Value == 100, "sidebar swaps pet settings and shares only motion rate");
             walk.Jump.SelectedIndex = 1;
+            walk.Climb.SelectedIndex = 0;
             walk.Life.SelectedIndex = 0;
             studio.FocusPet(0);
-            Check(group.Current.Actor.Trait == Temper.Calm && walk.Walk.SelectedIndex == 0 && walk.Life.SelectedIndex == 3 &&
-                walk.Jump.SelectedIndex == 4 && walk.Speed.Value == 85 && walk.PetSize.Value == 135 &&
-                group.Pets[1].Actor.Options.Jumping == Intensity.Low && group.Pets[1].Actor.Options.Lifestyle == Intensity.Off &&
+            Check(group.Current.Actor.Trait == Temper.Calm && walk.Walk.SelectedIndex == 0 && walk.Life.SelectedIndex == 5 &&
+                walk.Climb.SelectedIndex == 4 && walk.Jump.SelectedIndex == 3 && walk.Speed.Value == 85 && walk.PetSize.Value == 135 &&
+                group.Pets[1].Actor.Options.RailLevel == Intensity.Off && group.Pets[1].Actor.Options.Jumping == Intensity.Low && group.Pets[1].Actor.Options.Lifestyle == Intensity.Off &&
                 group.Space.Relationship == Bond.Rival && group.Space.Range == NoticeRange.Wide && group.Space.MotionFps == 12,
                 "individual controls survive a focus round trip with shared pair settings intact");
 
@@ -60,28 +66,52 @@ internal static partial class Checks
             studio.Select(2);
             studio.Player.Freeze(1);
             studio.Refresh();
-            studio.HomeworkButton.IsChecked = true;
-            Check(studio.ReleasedViewer && studio.TaskHost.Content is HomeworkDialog.Card,
-                "the tasks page releases all previews");
-            var card = (HomeworkDialog.Card)studio.TaskHost.Content;
-            card.Master.IsChecked = true;
-            card.Apply();
-            studio.FocusPet(1);
-            Check(studio.TaskHost.Content is HomeworkDialog.Card other && other != card && other.Master.IsChecked != true &&
-                group.Pets[0].Homework.Enabled && !group.Pets[1].Homework.Enabled, "badge controls rebind to the selected pet");
+            var second = group.Pets[1];
+            int before = second.Library.Loaded;
+            second.ShowDetails();
+            Check(restores == 1 && studio.Page == StudioPage.Home && studio.HomeButton.IsChecked == true &&
+                studio.ReleasedViewer && studio.HomePage.Schedule.Rows.Children.Count == 5 &&
+                studio.HomePage.Pet == second && group.Current == second &&
+                studio.HomePage.NameText.Text == second.Spec.Name && studio.HomePage.Schedule.State == second.Homework &&
+                !second.Loading && second.Library.Loaded == before, "B opens from A's motion preview without either gallery loading");
             studio.FocusPet(0);
+            Check(studio.HomePage.Pet == group.Pets[0] && studio.HomePage.Schedule.State == group.Pets[0].Homework,
+                "switching home back to A rebinds both the portrait and scheduler");
+            foreach (var size in new[] { new Size(674,417), new Size(780,591) })
+            {
+                content.Measure(size);
+                content.Arrange(new Rect(size));
+                content.UpdateLayout();
+                Check(studio.HomePage.Schedule.Rows.ActualWidth > 360 && studio.HomePage.Portrait.ActualHeight > 95 &&
+                    studio.HomePage.Scroller.ViewportHeight > 280, $"home fits portrait and scrollable task list at {size}");
+            }
+            var negative = new DesktopArea(new Rect(-2560, -160, 2560, 1390), 1.5);
+            foreach (var monitor in new[] { negative, new DesktopArea(new Rect(0,0,800,580),2) })
+                foreach (var point in new[] { monitor.Work.TopLeft, monitor.Work.BottomRight,
+                    monitor.Work.TopRight, monitor.Work.BottomLeft })
+                    Check(monitor.Work.Contains(PetMenu.Position(monitor, point, new Rect(point,new Size(88,112)))),
+                        "context stays on its own work area at each corner and display scale");
 
             studio.ConnectButton.IsChecked = true;
             var account = (ConnectionPanel)studio.ConnectHost.Content;
             account.Secret.Password = "offline-only";
             studio.SocialButton.IsChecked = true;
-            Check(studio.TaskHost.Content == null && studio.ConnectHost.Content == null &&
+            Check(studio.HomePage.Pet == null && studio.HomePage.Schedule.State == null && studio.ConnectHost.Content == null &&
                 account.Secret.Password.Length == 0, "switching tabs clears unsubmitted credentials and detaches tasks");
             studio.HideViewer();
             tray!.Open(StudioPage.Motions);
-            Check(restores == 1 && studio.Page == StudioPage.Motions && studio.Player.Current == 2 &&
+            Check(restores == 2 && studio.Page == StudioPage.Motions && studio.Player.Current == 2 &&
                 studio.Player.Showing == 1 && !studio.Player.Playing && group.Pets.All(p => p.Walking),
                 "tray reopens selected tab, keeps frozen frame and does not stop either walk");
+            studio.HideViewer();
+            second.ShowDetails();
+            Check(restores == 3 && studio.Page == StudioPage.Home && studio.HomePage.Pet == second &&
+                studio.HomePage.Schedule.State == second.Homework && studio.ReleasedViewer,
+                "B can also open home when the studio was hidden in the tray");
+            studio.Configure(PetSpec.Samples(false),false);
+            second.ShowDetails();
+            Check(restores == 3 && studio.HomePage.Pet == group.Current && group.Current != second,
+                "a stale menu for a removed pet never opens a replacement");
         }
         finally { studio.ExitApp(); }
     }

@@ -41,8 +41,8 @@ internal static partial class Checks
                     ui.FirstSpeed.SelectedIndex=1; ui.SecondSpeed.SelectedIndex=9;
                     ui.SaveChoices();
                     Check(group.Current.Actor.SizePercent==50 && group.Pets[1].Actor.SizePercent==150 &&
-                        group.Current.Actor.Options==new WalkOptions(false,8) &&
-                        group.Pets[1].Actor.Options==new WalkOptions(true,8) && group.Space.MotionFps==10,"independent size, motion and jump choices");
+                        group.Current.Actor.Options==new WalkOptions(false,8,Climbing:Intensity.Auto) &&
+                        group.Pets[1].Actor.Options==new WalkOptions(true,8,Climbing:Intensity.Auto) && group.Space.MotionFps==10,"independent size, motion and jump choices");
                 }
                 finally { ui.Close(); }
             }

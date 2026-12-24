@@ -111,6 +111,7 @@
  </UserControl.Resources>
  <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Margin="0,1,4,2">
+   <TextBlock Text="이 캐릭터" Style="{StaticResource Section}" Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
    <DockPanel Margin="0,0,0,8">
     <Label Content="성격" Target="{Binding ElementName=Trait}"/>
     <ListBox Name="Trait"/>
@@ -120,8 +121,12 @@
     <ListBox Name="Walk"/>
    </DockPanel>
    <DockPanel Margin="0,0,0,8">
-    <Label Content="점프·등반" Target="{Binding ElementName=Jump}"/>
-    <ListBox Name="Jump"/>
+    <Label Content="점프" Target="{Binding ElementName=Jump}"/>
+    <ListBox Name="Jump" ToolTip="바닥과 창 사이에서 뛰는 빈도"/>
+   </DockPanel>
+   <DockPanel Margin="0,0,0,8">
+    <Label Content="밧줄·사다리" Target="{Binding ElementName=Climb}"/>
+    <ListBox Name="Climb"/>
    </DockPanel>
    <DockPanel Margin="0,0,0,9">
     <Label Content="생활 행동" Target="{Binding ElementName=Life}"/>
@@ -137,19 +142,12 @@
     <TextBlock DockPanel.Dock="Right" Name="SizeText" Style="{StaticResource ValueText}"/>
     <Slider Name="PetSize" Minimum="50" Maximum="150"/>
    </DockPanel>
-   <WrapPanel Margin="0,8,0,0">
-    <CheckBox Name="High" Content="높은 창으로 점프" Margin="0,0,24,0"/>
-    <CheckBox Name="MoveButton" Content="바로 드래그"/>
-   </WrapPanel>
-   <Border Height="1" Margin="0,11" Background="{StaticResource Line}"/>
-   <DockPanel>
-    <Label Content="모션 속도" Target="{Binding ElementName=Rate}"/>
-    <ListBox Name="Rate" AutomationProperties.Name="전체 캐릭터 모션 속도"/>
-   </DockPanel>
-   <StackPanel Name="PairBar" Margin="0,17,0,0">
+   <CheckBox Name="High" Content="높은 창으로 점프" Margin="0,8,0,0"/>
+   <StackPanel Name="PairBar">
+    <Border Height="1" Margin="0,13" Background="{StaticResource Line}"/>
     <DockPanel Margin="0,0,0,7">
      <Button Name="Compare" DockPanel.Dock="Right" FontSize="12" Padding="9,3" MinHeight="26" Content="두 명 함께 편집"/>
-     <TextBlock Text="둘이 만났을 때" Style="{StaticResource Section}"/>
+     <TextBlock Text="두 캐릭터" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
     </DockPanel>
     <DockPanel Margin="0,0,0,8">
      <Label Content="관계" Target="{Binding ElementName=Relation}"/>
@@ -160,6 +158,27 @@
      <ListBox Name="Distance" AutomationProperties.Name="서로 알아보는 거리"/>
     </DockPanel>
    </StackPanel>
+   <Border Height="1" Margin="0,13" Background="{StaticResource Line}"/>
+   <TextBlock Text="앱 전체" Style="{StaticResource Section}" Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
+   <DockPanel>
+    <Label Content="모션 속도" Target="{Binding ElementName=Rate}"/>
+    <ListBox Name="Rate" AutomationProperties.Name="전체 캐릭터 모션 속도"/>
+   </DockPanel>
+   <WrapPanel Margin="0,10,0,0">
+    <CheckBox Name="MoveButton" Content="클릭과 드래그" Margin="0,0,18,0"
+     ToolTip="끄면 캐릭터 위의 마우스 입력을 아래 창으로 보냅니다."/>
+    <CheckBox Name="TrayAlerts" Content="트레이 이동 알림"/>
+   </WrapPanel>
+   <WrapPanel Margin="0,11,0,5">
+    <Button Name="TrayButton" Content="트레이 모드" FontSize="13" Margin="0,0,8,4"/>
+    <Button Name="CheckUpdate" FontSize="13" Margin="0,0,0,4">
+     <StackPanel Orientation="Horizontal">
+      <TextBlock Name="UpdateText"/>
+      <Ellipse Name="UpdateMark" Width="8" Height="8" Fill="#DC2D36" Margin="7,0,0,0"
+       Visibility="Collapsed" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     </StackPanel>
+    </Button>
+   </WrapPanel>
   </StackPanel>
  </ScrollViewer>
 </UserControl>

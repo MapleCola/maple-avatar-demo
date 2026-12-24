@@ -20,6 +20,7 @@ internal sealed class LoadError(string message, Problem kind = Problem.Invalid) 
 internal sealed record Character(string Id, string Name, string World, string Job, int Level)
 {
     public string LevelLabel => $"Lv. {Level}";
+    public string JobLabel => string.IsNullOrWhiteSpace(Job) || Job=="—" ? "직업 미확인" : Job;
 }
 
 // Keep the API key separate from the objects bound to list rows.
@@ -29,16 +30,18 @@ internal sealed class Roster(string key, Character[] members)
     public Selection Choose(Character member)
     {
         if (!Members.Contains(member)) throw new LoadError("목록에서 캐릭터를 선택해 주세요.");
-        return new Selection(member.Name, key, member.World, member.Id);
+        return new Selection(member.Name, key, member.World, member.Id, member.JobLabel, member.Level);
     }
 }
 
-internal sealed class Selection(string name, string key, string world, string id)
+internal sealed class Selection(string name, string key, string world, string id, string job = "", int level = 0)
 {
     public string Name => name;
     public string Key => key;
     public string World => world;
     public string Id => id;
+    public string Job => job;
+    public int Level => level;
     public static bool ValidId(string? value) => value is { Length: > 0 and <= 256 }
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
@@ -186,7 +189,7 @@ internal sealed class Nexon : IDisposable
         var url = Host + "/maplestory/v1/scheduler/character-state?ocid=" + Uri.EscapeDataString(input.Id);
         var data = await Fetch(url, input.Key, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        return SchedulerParser.Parse(data);
+        return SchedulerParser.Parse(data, input);
     }
 
     public void Dispose() => client.Dispose();

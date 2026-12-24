@@ -11,10 +11,12 @@ internal sealed class DreamBubble
     private Frame? sleeper;
     private Slot[]? arc;
 
+    internal static bool Fits(Frame body) => body.Bounds.Y>=83;
+
     internal void Begin(Frame body,Slot[] slots)
     {
         End();
-        if(body.Bounds.Y<83 || slots.Length is 0 or >5)return;
+        if(!Fits(body) || slots.Length is 0 or >5)return;
         sleeper=body;
         arc=slots;
     }

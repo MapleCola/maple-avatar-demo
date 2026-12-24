@@ -390,7 +390,7 @@ internal static partial class Checks
             walk.Bind(p.Actor);
             walk.Bind(p.Rest,p.SetRest);
             walk.BindFlight(slot,p.SetAirborne);
-            walk.BindHomework(p.Homework);
+            walk.BindSession(p);
             walk.Close();
             if (!walk.Released || scene.Clock.Running) throw new Exception("closed overlay retained flight callback");
         }
