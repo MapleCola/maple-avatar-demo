@@ -21,21 +21,181 @@ struct Desktop {
     var qaIdle:Double?
     var hitChecks=0
     var traceWindow:((Int,Int,CGRect,String)->Void)?
+    var qaGameWindows=Set<Int>() {didSet {nextRead=0}}
+    var qaCoverClick:CGPoint?
+    var qaFrontOwner:pid_t? {didSet {nextRead=0}}
     #else
     private let qaIdle:Double?=nil
     #endif
     var inspector=0
+    var rising=RisingWindow()
+    var synthetic=false
+    var syntheticPointer=CGPoint(x:-100000,y:-100000)
     var ownIDs=Set<Int>()
     private var previous=[Double]()
+    private var surfaceRevision=0
     private var empty=0
+    private(set) var clipScene=GameClip.Scene()
+    var gameCover:[CGRect] {clipScene.gameCover}
+    var mousePosition:CGPoint?
+    var ignoreCoverClick=false
+    private var leftDown=true
+    private var click:Int?
+    private var activation:pid_t?
+    private(set) var activeWindow=0
+    private var pressed:GameClip.Token?
+    private var priorPoint:CGPoint?
+    private var moving=[GameClip.Token:Double]()
+    private var nextTrack=0.0
+    private var awaitingRear=false
+
+    mutating func activated(_ pid:pid_t) {
+        activation=pid
+        nextRead=0
+    }
+
+    private func frontOwner()->pid_t? {
+        #if QA
+        if synthetic {return qaFrontOwner}
+        #endif
+        guard !synthetic,!rising.isolated,
+              let pid=NSWorkspace.shared.frontmostApplication?.processIdentifier,pid>0 else{return nil}
+        if pid==getpid() && NSApp.keyWindow?.windowNumber != inspector {return nil}
+        return pid
+    }
+
+    private func visibleWindows()->[[String:Any]]? {
+        #if QA
+        if let id=rising.qaWindow {
+            guard let number=CGWindowID(exactly:id) else{return []}
+            return WindowExclusions.windowInfo(number)?.filter {
+                $0[kCGWindowNumber as String] as? Int==id &&
+                $0[kCGWindowOwnerPID as String] as? pid_t==getpid() &&
+                $0[kCGWindowIsOnscreen as String] as? Bool==true
+            }
+        }
+        #endif
+        if synthetic {
+            // Only this process's synthetic windows, in their real z-order.
+            return NSWindow.windowNumbers(options:[])?.compactMap { number in
+                guard let w=NSApp.window(withWindowNumber:number.intValue),
+                      w.isVisible,!w.isMiniaturized else{return nil}
+                return [kCGWindowLayer as String:w.level.rawValue,kCGWindowNumber as String:w.windowNumber,
+                        kCGWindowBounds as String:flip(w.frame,ceiling).dictionaryRepresentation,
+                        kCGWindowOwnerPID as String:getpid(),kCGWindowAlpha as String:Double(w.alphaValue)]
+            }
+        }
+        return CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]]
+    }
+
+    private func interactive(_ id:Int,at point:CGPoint,below above:Int)->Bool {
+        if synthetic {return NSApp.window(withWindowNumber:id)?.ignoresMouseEvents==false}
+        return NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:above)==id
+    }
+
+    private func fixed(_ w:GameClip.Window)->Bool {
+        w.game || w.excluded || (w.displayLevel && work.contains(where:{!$0.isEmpty && w.frame.contains($0)}))
+    }
+
+    private mutating func trackMasks(_ stack:[GameClip.Window],_ now:Double) {
+        guard !synthetic,!rising.isolated else{return}
+        if let id=click,let target=stack.first(where:{$0.id==id}),let point=mousePosition {
+            // Ordinary window controls can maximize a window on release.
+            // A click in the document body alone should not start polling.
+            if fixed(target) || (target.displayLevel && ceiling-point.y<=target.frame.minY+56) {
+                pressed=target.token;priorPoint=point
+            }
+        }
+        if let key=pressed,!stack.contains(where:{$0.token==key}) {pressed=nil;priorPoint=nil}
+        guard stack != clipScene.windows else{return}
+        if !moving.isEmpty {moving=moving.filter {key,t in now<t && stack.contains(where:{$0.token==key})}}
+        for w in stack where fixed(w) {
+            let prior=clipScene.windows.first(where:{$0.token==w.token})
+            if prior.map({$0.frame != w.frame}) ?? w.game {moving[w.token]=now+0.2}
+        }
+    }
+
+    // Follow only the pressed or recently moving masks. Batch their IDs
+    // once per tick, preserving the regular cadence of full inventory scans.
+    private mutating func followMasks(_ now:Double) {
+        guard !synthetic,!awaitingRear,now+0.001>=nextTrack,pressed != nil || !moving.isEmpty else{return}
+        moving=moving.filter {$0.value>now}
+        var targets=Set(moving.keys)
+        if let key=pressed,mousePosition != priorPoint {targets.insert(key)}
+        guard !targets.isEmpty else{return}
+        nextTrack=now+1.0/40
+        let ids=targets.compactMap{CGWindowID(exactly:$0.id)}
+        guard let info=WindowExclusions.windowInfo(ids) else{return}
+        priorPoint=pressed==nil ? nil:mousePosition
+        var byID=[Int:[String:Any]]()
+        for item in info {
+            if let id=item[kCGWindowNumber as String] as? Int {byID[id]=item}
+        }
+        var windows=clipScene.windows
+        var changed=false
+        for i in windows.indices.reversed() where targets.contains(windows[i].token) {
+            let old=windows[i],key=old.token
+            let item=byID[old.id]
+            let owner=item?[kCGWindowOwnerPID as String] as? pid_t
+            // Missing metadata is inconclusive. A minimized window drops
+            // only its mask. A closed or reused number also loses its rule.
+            if item != nil && (owner ?? 0)<=0 {continue}
+            if item==nil || owner != old.owner || item?[kCGWindowIsOnscreen as String] as? Bool==false {
+                if owner != old.owner {WindowExclusions.retire(old.id,owner:old.owner)}
+                windows.remove(at:i);moving[key]=nil
+                if pressed==key {pressed=nil;priorPoint=nil}
+                if work.allSatisfy({old.frame.contains($0)}) {awaitingRear=true;nextRead=0;return}
+                changed=true;scanAt=0;continue
+            }
+            guard let item,item[kCGWindowIsOnscreen as String] as? Bool==true,
+                  let dict=item[kCGWindowBounds as String] as? NSDictionary,let r=CGRect(dictionaryRepresentation:dict),
+                  !r.isEmpty,old.frame != r else{continue}
+            // The front-to-back scan stops at an all-display cover. Never
+            // reveal a gap before reading the windows that were skipped.
+            if work.allSatisfy({old.frame.contains($0)}) && !work.allSatisfy({r.contains($0)}) {
+                awaitingRear=true;nextRead=0;return
+            }
+            var updated=old;updated.frame=r
+            guard fixed(old) || fixed(updated) else{continue}
+            if fixed(old) != fixed(updated) {scanAt=0}
+            windows[i]=updated;changed=true;moving[key]=now+0.2
+        }
+        if changed {clipScene.update(windows)}
+    }
+
     mutating func update(_ engine:Runtime,_ now:Double,_ resting:Bool,_ force:Bool=false) {
-        guard force || now>=nextRead else{return}
+        if surfaceRevision != WindowExclusions.revision {
+            surfaceRevision=WindowExclusions.revision
+            nextRead=0
+        }
+        let down = !synthetic && !rising.isolated && NSEvent.pressedMouseButtons & 1 != 0
+        if down && !leftDown && !ignoreCoverClick,let point=mousePosition {
+            // Only on a press. The existing pointer sample identifies the
+            // actual clicked window even when application focus did not move.
+            click=NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:0)
+            nextRead=0
+        }
+        if !down,let key=pressed {
+            moving[key]=now+0.2
+            pressed=nil;priorPoint=nil
+        }
+        leftDown=down
+        if !force && nextRead>0 && (now<nextRead || now<scanAt) && !rising.isolated {followMasks(now)}
+        guard force || now>=nextRead else{
+            if rising.poll(now) {engine.send(42,rising.packet)}
+            return
+        }
         let screens=NSScreen.screens
-        guard let primary=screens.first else{return}
+        guard let primary=screens.first else{
+            engine.send(2)
+            scanAt=0;nextRead=now+(resting ? 0.25:0.15)
+            return
+        }
         ceiling=primary.frame.maxY
         work=screens.map{flip($0.visibleFrame,ceiling)}
         // Idle age only, never read the contents of keystrokes.
-        let idle:Double = qaIdle ?? CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:CGEventType(rawValue:UInt32.max) ?? .mouseMoved)
+        let idle:Double = synthetic || rising.isolated ? (qaIdle ?? 0) :
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:CGEventType(rawValue:UInt32.max) ?? .mouseMoved)
         var d=[min(idle,600)*1000,Double(inspector),Double(work.count),0.0,0.0,0.0,0.0,0.0]
         for (i,s) in screens.enumerated() {
             let w=work[i],r=flip(s.frame,ceiling)
@@ -47,7 +207,21 @@ struct Desktop {
             previous[2] != d[2] || !previous[8..<d.count].elementsEqual(d.dropFirst(8))
         if refresh {
             scans+=1
-            let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            guard let list=visibleWindows() else{
+                if rising.id != 0 {rising.scan(nil,now,resting);engine.send(42)}
+                engine.send(2)
+                scanAt=0
+                // A failed lookup must not turn a scheduled scan into a
+                // per-frame retry. Keep the usual desktop sample interval.
+                nextRead=now+(resting ? 0.25:0.15)
+                return
+            }
+            awaitingRear=false
+            var panel:RisingWindow.Panel?
+            var primaryPopup=0
+            var front=list.isEmpty ? nil:frontOwner()
+            activeWindow=0
+            var stack=[GameClip.Window]()
             var count=0,above=0
             let popup=Int(CGWindowLevelForKey(.popUpMenuWindow))
             for item in list.prefix(256) {
@@ -63,44 +237,93 @@ struct Desktop {
                 for (i,w) in work.enumerated(){let a=r.intersection(w);if !a.isNull && a.width*a.height>best {idx=i;best=a.width*a.height}}
                 guard best>0 else {continue}
                 if level==popup {
-                    if d[6]==0 {d[4]=r.minX;d[5]=r.minY;d[6]=r.width;d[7]=r.height}
+                    if d[6]==0 {primaryPopup=id;d[4]=r.minX;d[5]=r.minY;d[6]=r.width;d[7]=r.height}
                 }
                 // A clear borderless helper can report a global alpha of 1.
                 // Only offer a normal, interactive edge. A zero handle is a
                 // rectangle that can obscure other edges but cannot be climbed.
                 let full=r.contains(work[idx])
-                var supports=false
-                if level != popup && !(level==0 && full) {
+                var hit=false
+                if level != popup {
                     let visible=r.intersection(work[idx])
                     let point=NSPoint(x:visible.midX,y:ceiling-visible.minY-min(12,visible.height/2))
                     #if QA
                     hitChecks+=1
                     #endif
-                    let hit=NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:above)==id
+                    hit=interactive(id,at:point,below:above)
                     // Ignore non-interactive HUDs above the ordinary window layer.
                     if level>0 && !hit {continue}
-                    supports=level==0 && hit
+                }
+                var supports=level==0 && hit && !full
+                // A blocked window still covers the same part of every rear window.
+                var policy=WindowExclusions.policy(item,id:id,now:now)
+                if panel==nil && !policy.excluded && level>0 && (primaryPopup==0 || primaryPopup==id) {
+                    panel=rising.candidate(item,id,level,r,work[idx])
                 }
                 #if QA
-                traceWindow?(id,level,r,supports ? "support" : full ? "full" : level>0 ? "raised" : "pass-through")
+                if qaGameWindows.contains(id) {policy=(policy.excluded || WindowExclusions.blockGame,true,policy.manual)}
+                #endif
+                // A clear click-through helper can span a whole display.
+                // Do not let it claim the screen, hide the active window or
+                // terminate the scan before the real windows underneath.
+                if level==0 && !hit && !policy.manual && !policy.game &&
+                   (full || work.contains(where:{r.contains($0)})) {
+                    #if QA
+                    traceWindow?(id,level,r,"pass-through")
+                    #endif
+                    continue
+                }
+                if (policy.game || policy.manual || supports || full || level>0), let pid=item[kCGWindowOwnerPID as String] as? pid_t {
+                    stack.append(.init(id:id,owner:pid,frame:r,game:policy.game,normal:level==0 && id != inspector,
+                                       excluded:policy.manual,displayLevel:level==0))
+                }
+                let excluded=supports && policy.excluded
+                if excluded {supports=false}
+                // No Accessibility permission. Use only the frontmost app's
+                // first interactive normal window in the existing z-order.
+                // A full-size or excluded front window consumes this slot too.
+                if level==0 && (full || excluded || supports),let pid=front,
+                   (synthetic || pid != getpid() || id==inspector),
+                   item[kCGWindowOwnerPID as String] as? pid_t==pid {
+                    front=nil
+                    if supports {activeWindow=id}
+                }
+                #if QA
+                traceWindow?(id,level,r,excluded ? "excluded" : id==activeWindow ? "active" : supports ? "support" : full ? "full" : level>0 ? "raised" : "pass-through")
                 #endif
                 d += [supports ? Double(id) : 0,Double(idx),r.minX,r.minY,r.width,r.height]
                 count+=1
                 if count>=64 || (full && work.allSatisfy({r.contains($0)})) {break}
             }
+            #if QA
+            if synthetic {
+                click=qaCoverClick.flatMap {point in stack.first(where:{$0.frame.contains(point)})?.id}
+                qaCoverClick=nil
+            }
+            #endif
+            rising.scan(panel,now,resting)
+            trackMasks(stack,now)
+            clipScene.work=work
+            clipScene.displays=screens.map{flip($0.frame,ceiling)}
+            clipScene.update(stack,clickedID:click,activeOwner:activation)
+            click=nil;activation=nil
             d[3]=Double(count);frontCount=count;previous=d
             empty=count==0 ? min(4,empty+1) : 0
-            scanAt=now+(resting ? 0.8 : count>0 ? 0.149 : 0.18*Double(max(1,empty)))
+            let quiet=gameCover.isEmpty && (clipScene.fixedCover.isEmpty || idle>0.35 && !down)
+            scanAt=now+(resting && quiet ? 0.8 : count>0 ? 0.149 : 0.18*Double(max(1,empty)))
         }else{
             d=previous
             d[0]=min(idle,600)*1000
         }
-        d.append(NSEvent.pressedMouseButtons & 1 == 0 ? 0 : 1)
+        d.append(down ? 1 : 0)
         // Optional trailer after the button state keeps the original geometry
         // packet readable by old engines. IDs are local to the display session.
         for screen in screens {
             d.append((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.doubleValue ?? 0)
         }
+        d.append(Double(surfaceRevision))
+        if rising.id != 0 {d.append(contentsOf:rising.packet)}
+        if activeWindow != 0 {d.append(Double(activeWindow))}
         engine.send(2,d)
         nextRead=now+(resting ? 0.25:0.15)
     }
@@ -127,13 +350,18 @@ struct Rungs:Equatable{
     var kind=0,x=0.0,start=0.0,bottom=0.0,rung=0.0,step=0.0
 }
 final class SpriteView:NSView {
+    var synthetic=false
     var texture:Texture?
     var right=false
     var z=1.0
     var origin=CGPoint.zero
     var rail=Rungs()
+    var gameMask=[CGRect]()
     var onMouse:((Int32,CGPoint)->Bool)?
-    private func at(_ e:NSEvent)->CGPoint{let p=window?.convertPoint(toScreen:e.locationInWindow) ?? NSEvent.mouseLocation;return CGPoint(x:p.x,y:topY()-p.y)}
+    private func at(_ e:NSEvent)->CGPoint {
+        let p=window?.convertPoint(toScreen:e.locationInWindow) ?? (synthetic ? e.locationInWindow:NSEvent.mouseLocation)
+        return CGPoint(x:p.x,y:topY()-p.y)
+    }
     private var releasedAt:Double?
     // AppKit may queue mouseUp behind the render tick that first observes the button up.
     func checkCapture(_ now:Double) {
@@ -145,7 +373,12 @@ final class SpriteView:NSView {
     var key=0.0
     override var isFlipped:Bool {true}
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    private func covered(_ event:NSEvent)->Bool {
+        let point=convert(event.locationInWindow,from:nil)
+        return gameMask.contains(where:{$0.contains(point)})
+    }
     override func mouseDown(with event:NSEvent){
+        guard !covered(event) else{return}
         if event.modifierFlags.contains(.control) {rightMouseDown(with:event);return}
         held=onMouse?(7,at(event)) ?? false
     }
@@ -154,12 +387,23 @@ final class SpriteView:NSView {
         if held { _=onMouse?(9,at(event)); held=false }
     }
     override func rightMouseDown(with event:NSEvent){
+        guard !covered(event) else{return}
         if held {releaseMouse();return}
         _=onMouse?(31,at(event))
     }
-    func releaseMouse(){if held {_=onMouse?(30,globalPointer(topY()));held=false}}
+    func releaseMouse(){if held {_=onMouse?(30,synthetic ? .zero:globalPointer(topY()));held=false}}
     func paint(_ c:CGContext) {
         guard let texture else{return}
+        c.saveGState()
+        defer {c.restoreGState()}
+        if !gameMask.isEmpty {
+            var visible=[bounds]
+            for region in gameMask {
+                visible=GameClip.remove(region,from:visible)
+                if visible.isEmpty {return}
+            }
+            c.clip(to:visible)
+        }
         if rail.kind>0 {
             let g=rail
             func line(_ a:CGFloat,_ b:CGFloat,_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ color:NSColor) {
@@ -179,12 +423,10 @@ final class SpriteView:NSView {
                 }
             }
         }
-        c.saveGState()
         c.interpolationQuality = .none
         c.translateBy(x:origin.x,y:origin.y+100*z)
         c.scaleBy(x:right ? -z:z,y:-z)
         c.draw(texture.image,in:CGRect(x:-150,y:0,width:300,height:300))
-        c.restoreGState()
     }
     override func draw(_ rect:NSRect){
         guard let c=NSGraphicsContext.current?.cgContext else{return}
@@ -195,6 +437,14 @@ final class Overlay {
     let lane:Int
     let host=FloatPanel(), sprite=SpriteView()
     var accepting=false
+    private var passage=GameClip.Passage()
+    private var lastTicket:Int?
+    private var popupRide=GameClip.PopupRide()
+    private(set) var passingBehind=false
+    private var partialCover=0
+    // Keep the legacy clear / covered values. A negative value identifies
+    // the only window partially covering a visible walker.
+    var coverSignal:Double {passingBehind ? (partialCover>0 ? -Double(partialCover):1):0}
     var last=CGRect.zero
     private var lastCeiling:CGFloat?
     init(_ lane:Int) {
@@ -206,8 +456,13 @@ final class Overlay {
         sprite.releaseMouse()
         if host.isVisible {host.orderOut(nil)}
         sprite.texture=nil;sprite.key=0
+        sprite.gameMask=[]
+        passingBehind=false;passage=GameClip.Passage();popupRide=GameClip.PopupRide()
+        host.ignoresMouseEvents=true;accepting=false
     }
-    func update(_ d:[Double],_ engine:Runtime,_ top:CGFloat,_ pointer:CGPoint) {
+    func update(_ d:[Double],_ engine:Runtime,_ top:CGFloat,_ pointer:CGPoint,
+                gameCover:[CGRect]=[],scene:GameClip.Scene?=nil,popup:CGRect?=nil,popupID:Int=0,
+                behindWithoutExit:Bool=true,ticket:Int?=nil) {
         let k=lane*24
         let key=d[k]
         if key==0{if sprite.key != 0 || sprite.held || host.isVisible {hide()};return}
@@ -216,12 +471,32 @@ final class Overlay {
         guard box.width>0 && box.height>0 && box.width<8000 && box.height<8000 else{hide();return}
         let origin=CGPoint(x:x-box.minX,y:y-box.minY)
         let rail = d[k+10]==0 ? Rungs():Rungs(kind:Int(d[k+10]),x:d[k+11]-box.minX,start:d[k+12]-box.minY,bottom:d[k+13]-box.minY,rung:d[k+14]-box.minY,step:d[k+15])
-        let redraw=sprite.key != key || sprite.origin != origin || sprite.z != z || sprite.right != right || sprite.rail != rail || box.size != last.size
+        let ink=78+4*lane
+        let body=d.count>=ink+4 && d[ink+2]>0 && d[ink+3]>0 ?
+            CGRect(x:d[ink],y:d[ink+1],width:d[ink+2],height:d[ink+3]):box
+        if let ticket,ticket != lastTicket {passage=GameClip.Passage();lastTicket=ticket;popupRide=GameClip.PopupRide()}
+        // On a narrow ledge the two reachable extremes can be much closer
+        // than the edges of the screen. During a transfer they may be unknown.
+        let edge=88+lane*2
+        let room=d.count>=94 && d[edge].isFinite && d[edge+1].isFinite ?
+            GameClip.Room(left:d[edge],right:d[edge+1]):nil
+        let support=Int(d.count>=94 ? d[92+lane]:d[k+21])
+        let held=sprite.held || d[k+18]==6 // TravelMode.Held
+        var cover=scene.map {passage.regions($0,body:body,support:support,held:held,
+                                             room:room,behindWithoutExit:behindWithoutExit)} ?? gameCover
+        let riding=d[k+18]==1 && (support==popupID || d[k+21]==Double(popupID)) ? popupID:0
+        if popupRide.masks(popupID,riding:riding,held:held),let popup {cover.append(popup)}
+        passingBehind = !held && cover.contains(where:{!body.intersection($0).isEmpty})
+        partialCover=passingBehind && popup==nil ? (scene.map {passage.partialCover($0,body:body)} ?? 0):0
+        let mask=GameClip.localMask(cover,in:box)
+        let redraw=sprite.gameMask != mask || sprite.key != key || sprite.origin != origin || sprite.z != z || sprite.right != right || sprite.rail != rail || box.size != last.size
         if sprite.key != key {sprite.texture=engine.texture(key,lane);sprite.key=key}
-        if redraw {sprite.origin=origin;sprite.z=z;sprite.right=right;sprite.rail=rail;sprite.needsDisplay=true}
+        if redraw {sprite.gameMask=mask;sprite.origin=origin;sprite.z=z;sprite.right=right;sprite.rail=rail;sprite.needsDisplay=true}
         let hitX=Int(floor(150+(pointer.x-x)/z))
         let hitY=Int(floor(200+(pointer.y-y)/z))
-        let handle=sprite.held || (d[k+9]>0 && box.contains(pointer) && sprite.texture?.opaque(x:right ? 299-hitX:hitX,y:hitY)==true)
+        // A drag already owned by the pet must reach mouseUp, even fully hidden.
+        let handle=sprite.held || (d[k+9]>0 && box.contains(pointer) && !cover.contains(where:{$0.contains(pointer)}) &&
+                                   sprite.texture?.opaque(x:right ? 299-hitX:hitX,y:hitY)==true)
         if accepting != handle {host.ignoresMouseEvents = !handle;accepting=handle}
         if box != last || top != lastCeiling || !host.isVisible {
             host.show(at:flip(box,top));last=box;lastCeiling=top

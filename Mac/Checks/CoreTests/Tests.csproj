@@ -11,5 +11,9 @@
     <Compile Include="../../../Windows/Tests/EncounterChecks.cs"/>
     <Compile Include="../../../Windows/Tests/HomeworkChecks.cs"/>
     <Compile Include="../../../Windows/Tests/RopeDropChecks.cs"/>
+    <Compile Include="../../../Windows/Tests/PullDownChecks.cs"/>
+    <Compile Include="../../../Windows/Tests/ActiveWindowChecks.cs"/>
+    <Compile Include="../../../Windows/GameMask.cs"/>
+    <Compile Include="../../../Windows/Tests/GameMaskChecks.cs"/>
   </ItemGroup>
 </Project>

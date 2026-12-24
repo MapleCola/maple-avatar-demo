@@ -59,6 +59,10 @@ internal static partial class Checks
                 }
                 if (args.Contains("--direct-only"))
                 {
+                    CheckGameMask();
+                    CheckActiveWindow();
+                    CheckWindowMaskPixels();
+                    CheckStartMenuObserver();
                     await CheckDirect();
                     Console.WriteLine($"PASS  {passed} checks");
                     app.Shutdown(0);
@@ -186,6 +190,10 @@ internal static partial class Checks
                                                 await CheckBehavior();
                                                 await CheckClimb();
                                                 CheckIntensity();
+                                                CheckGameMask();
+                                                CheckActiveWindow();
+                                                CheckWindowMaskPixels();
+                                                CheckStartMenuObserver();
                                                 await CheckDirect();
                                                 await CheckLife();
                                             }

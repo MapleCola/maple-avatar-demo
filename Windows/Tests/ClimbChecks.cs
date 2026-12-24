@@ -85,6 +85,7 @@ internal static partial class Checks
         CheckHighEdge();
         CheckGuideBridge();
         CheckRopeDrop();
+        CheckPullDown();
         CheckRailMath();
         CheckRailRecovery();
         CheckSingleWidth();

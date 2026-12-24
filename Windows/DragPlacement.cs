@@ -69,6 +69,7 @@ internal static class DropPlacement
             var area = edge.Area;
             var target = edge.Part;
             if (area.Target == exclude || !target.Supports(foot.X) ||
+                !allowSnap && actor!=null && actor.Space.Avoids(area.Target) ||
                 actor!=null && !Passage.CanUse(actor,target,foot.X,edge.Radius) ||
                 scene.Block.Covers(new Rect(foot.X-edge.Radius,target.Y-edge.Body,
                     2*edge.Radius,edge.Body+1))) continue;

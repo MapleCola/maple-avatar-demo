@@ -204,6 +204,9 @@ internal static partial class Checks
 
     private sealed class World : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource
     {
+        // This fixture supplies a route under test, not a census of the
+        // desktop. An empty route exercises uninterrupted floor walking.
+        public bool HasWindowInventory => false;
         public static DesktopArea Home=>new(new Rect(0,0,1920,1032),1,Monitor:new Rect(0,0,1920,1080));
         public DesktopArea Floor=Home;
         public DesktopArea[] Windows=[];

@@ -8,9 +8,11 @@ final class TrayNotice:NSPanel {
     var setEnabled:((Bool)->Bool)?
     private var deadline:Timer?
     private var hovering=false
+    private let synthetic:Bool
     override var canBecomeKey:Bool {true}
 
-    init(){
+    init(synthetic:Bool=false){
+        self.synthetic=synthetic
         let rect=NSRect(x:0,y:0,width:304,height:116)
         super.init(contentRect:rect,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
         title="메이플 펫"
@@ -38,14 +40,14 @@ final class TrayNotice:NSPanel {
         error.frame=NSRect(x:16,y:3,width:272,height:17)
         error.font = .systemFont(ofSize:11);error.textColor = .systemOrange
         for view in [image,name,message,skip,confirm,error] as [NSView] {card.addSubview(view)}
-        card.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
+        if !synthetic {card.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))}
     }
     func present(on screen:NSScreen){
         let area=screen.visibleFrame
         setFrameTopLeftPoint(NSPoint(x:max(area.minX,area.maxX-frame.width-16),y:area.maxY-16))
         skip.state = .off;error.isHidden=true
         orderFrontRegardless()
-        hovering=frame.contains(NSEvent.mouseLocation)
+        hovering = !synthetic && frame.contains(NSEvent.mouseLocation)
         schedule()
     }
     @objc private func change(){

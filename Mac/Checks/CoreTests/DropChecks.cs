@@ -75,6 +75,8 @@ internal static partial class Checks
         var x=t.Actor.X;
         w.Moving=true;
         w.Windows=[w.Edge(71,x-410,1008,820)];
+        t.Actor.PassingBehind=true;
+        t.Actor.PartialCover=71;
         t.Tick(.2);
         Check(t.At.Foot.Ground.Id==0,"moving window does not grab on the first moving frame");
         for(int i=0;i<10;i++)t.Tick();
@@ -83,6 +85,7 @@ internal static partial class Checks
         for(int i=0;i<10;i++)t.Tick();
         Check(t.At.Foot.Ground.Id==71 && t.At.Foot.Y==1008 && t.At.Foot.X==x,
             "settled window directly under stationary feet becomes the new support");
+        t.Actor.PassingBehind=false;
         var scans=w.Scans;
         for(int i=0;i<40;i++)t.Tick();
         Check(w.Scans==scans,"settled window placement is consumed once without polling the window list");
@@ -92,5 +95,50 @@ internal static partial class Checks
         w.Windows=[w.Edge(74,x-410,1011,820),w.Windows[0]];
         for(int i=0;i<20;i++)t.Tick();
         Check(t.At.Foot.Ground.Id==0,"a new foreground window does not by itself pick up a pet");
+        CheckCoveredPlacement();
+    }
+
+    private static void CheckCoveredPlacement()
+    {
+        foreach(var scenario in new[]{"title","too deep","full","too narrow","foreground only",
+            "excluded","paused","popup","other cover","game behind","ordinary background"})
+        {
+            var w=new World();
+            w.Windows=[w.Edge(78,90,650,850)];
+            var t=Still(w);
+            var x=t.Actor.X;
+            double y=w.Floor.Work.Bottom;
+            var target=w.Edge(78,x-410,y-32,820,460);
+            var cover=w.Edge(0,x-180,y-280,360,310);
+            if (scenario=="paused") t.Space.PulledDown(78,t.Time,t.Scene,null);
+            w.Windows=scenario switch {
+                "too deep"=>[w.Edge(78,x-410,y-33,820,460)],
+                "full"=>[w.Edge(78,x-410,y-280,820,460)],
+                "too narrow"=>[w.Edge(78,x-50,y-24,100,460)],
+                "foreground only"=>[target with {Target=79}],
+                "excluded"=>[target with {Target=0}],
+                "other cover"=>[cover,target],
+                "game behind" or "ordinary background"=>[target,cover],
+                _=>[target]
+            };
+            if(scenario=="popup") w.Block=new(true,cover.Frame);
+            var body=new Rect(x-72,y-140,144,140);
+            var passage=new WindowPassage();
+            passage.Update([new CoverWindow(78,1,new Rect(90,650,850,100))],78,body);
+            var windows=w.Windows.Select(win=>new CoverWindow(win.Target!=0 ? win.Target : 96,1,win.Frame,
+                Game:win.Target==0 && scenario=="game behind",
+                Ordinary:win.Target!=0 || scenario=="other cover")).ToArray();
+            passage.Update(windows,windows[0].Id,body);
+            t.Actor.PassingBehind=passage.OverlapsBody;
+            t.Actor.PartialCover=passage.PartialCover;
+            w.Moving=true;
+            t.Tick(.2);
+            w.Moving=false;
+            for(int i=0;i<12;i++) t.Tick();
+            bool allowed=scenario is "title" or "ordinary background";
+            Check(t.At.Foot.Ground.Id==(allowed ? 78 : 0) &&
+                t.At.Foot.Y==y-(allowed ? 32 : 0) && t.At.Foot.X==x,
+                "window placement respects movement, title depth and body visibility: "+scenario);
+        }
     }
 }

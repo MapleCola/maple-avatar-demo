@@ -27,8 +27,11 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     private readonly ScaleTransform flip = new();
     private readonly WalkMotion driver;
     private readonly SeatOrder seatOrder = new();
-    private RectangleGeometry? clipHost, clipCut;
-    private CombinedGeometry? visiblePart;
+    private readonly WindowMask clip=new();
+    private readonly WindowPassage passage=new();
+    private Rect[] windowCuts=[];
+    private Point menuAnchor;
+    private bool covered;
     private bool subscribed;
     private SpriteLayout? painted;
     private readonly int[] hitPixel = new int[1];
@@ -73,7 +76,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     internal static int InputStyle(int style, bool move) =>
         (move ? style & ~PassThrough : style | PassThrough) | ToolWindow | NoActivate;
 
-    private readonly DirectDrag gesture=new();
+    private readonly DirectDrag gesture;
     private bool accepting;
     private void SetInteractive(bool move)
     {
@@ -91,9 +94,9 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (closed || hwnd==0) return;
         if (menu != null && (session?.MenuOpen != true || actor?.Space.DirectDrag != true))
             menu.Dismiss(false);
-        bool active=actor!=null && (actor.Space.IsHeld(actor) ||
-            painted.HasValue && DirectDrag.CanPress(actor));
-        var pointer=active ? actor!.InTransit && !actor.Space.IsHeld(actor) ? Cursors.Hand : Cursors.SizeAll : null;
+        bool active=actor!=null && (actor.Space.IsHeld(actor) || IsMouseCaptured ||
+            !covered && painted.HasValue && DirectDrag.CanPress(actor));
+        var pointer=active ? !actor!.DragWindow.HasValue && !actor.Space.IsHeld(actor) ? Cursors.Hand : Cursors.SizeAll : null;
         if (accepting==active)
         {
             if(Cursor!=pointer) Cursor=pointer;
@@ -109,6 +112,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
 
     private bool HasPixel(Point pointer) =>
         painted is { } drawing && actor!=null && DirectDrag.CanPress(actor) &&
+        !GameMask.PassThrough(windowCuts,pointer,IsMouseCaptured) &&
         DirectDrag.Hits(drawing,pointer,path.Scale,Current.Right,hitPixel);
 
     private IntPtr HitTestOverlay(IntPtr handle, int message, IntPtr w, IntPtr l, ref bool handled)
@@ -136,8 +140,10 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (actor==null || !accepting || painted is not { } drawing ||
-            !gesture.Press(actor,Physical(e),drawing,path.Scale,Current,dpi,MeetingSpace.Clock,hitPixel)) return;
+        if (actor==null || !accepting || painted is not { } drawing) return;
+        var pointer=Physical(e);
+        if (GameMask.PassThrough(windowCuts,pointer,IsMouseCaptured) ||
+            !gesture.Press(actor,pointer,drawing,path.Scale,Current,dpi,MeetingSpace.Clock,hitPixel)) return;
         if (!CaptureMouse()) CancelPress();
         e.Handled=true;
     }
@@ -148,7 +154,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
         if (e.LeftButton!=MouseButtonState.Pressed)
         {
-            gesture.Finish(actor,driver,Physical(e),MeetingSpace.Clock);
+            gesture.Finish(actor,driver,scene,Physical(e),MeetingSpace.Clock);
             CancelPress();
         }
         else if (!gesture.Track(actor,driver,Physical(e),MeetingSpace.Clock)) CancelPress();
@@ -159,7 +165,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
     {
         base.OnMouseLeftButtonUp(e);
         if (actor==null || !IsMouseCaptured || !gesture.Pressed) return;
-        gesture.Finish(actor,driver,Physical(e),MeetingSpace.Clock);
+        gesture.Finish(actor,driver,scene,Physical(e),MeetingSpace.Clock);
         CancelPress();
         e.Handled=true;
     }
@@ -178,6 +184,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         var pointer = Physical(e);
         var target = session;
         if (!HasPixel(pointer) || !target.OpenMenu()) return;
+        menuAnchor=pointer;
         e.Handled = true;
         try
         {
@@ -209,7 +216,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (Mouse.LeftButton!=MouseButtonState.Pressed)
         {
             // The render clock may see the release before WPF delivers MouseUp.
-            gesture.Finish(actor,driver,pointer,now);
+            gesture.Finish(actor,driver,scene,pointer,now);
             CancelPress();
         }
         else if (!gesture.Track(actor,driver,pointer,now)) CancelPress();
@@ -226,6 +233,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         this.lane = lane;
         this.frames = frames;
         this.scene = scene ?? new Scene(new WindowsSource());
+        gesture=new(this.scene);
         cycle = new WalkCycle(lane);
         bounds = Frame.Union(frames);
         driver = new WalkMotion(bounds, lane);
@@ -277,6 +285,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             setAir = null;
             if (actor != null)
             {
+                actor.PassingBehind = false;
                 actor.Interactive -= SetInteractive;
                 actor.Space.ModeChanged -= RefreshInput;
             }
@@ -286,9 +295,8 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
             menu = null;
             guide.Update(null,Rect.Empty,1,1);
             sprite.Source = null;
-            canvas.Clip = null;
-            visiblePart = null;
-            clipHost = clipCut = null;
+            clip.Clear(canvas);
+            windowCuts=[];
             this.frames = Array.Empty<Frame>();
             rest = null;
             setRest = null;
@@ -302,25 +310,6 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         var track = WalkTrack.Place(area, bounds, lane, out _);
         var action = new Performance(track.Left + track.Width / 2 + track.Distance * step.Pose.Progress, 0, step.Pose, step.Extra);
         return new(track, action, new TransitPoint(default, action.Center, track.Top + track.AnchorY, TravelMode.Walking, 0), false, step.Seated);
-    }
-
-    private void ApplyOcclusion(Occlusion mask, Rect host, double device)
-    {
-        if (canvas.Opacity != (mask.Full ? 0 : 1)) canvas.Opacity = mask.Full ? 0 : 1;
-        if (mask.Full || mask.Cut.IsEmpty)
-        {
-            if (canvas.Clip != null) canvas.Clip = null;
-            return;
-        }
-        clipHost ??= new RectangleGeometry();
-        clipCut ??= new RectangleGeometry();
-        visiblePart ??= new CombinedGeometry(GeometryCombineMode.Exclude, clipHost, clipCut);
-        var outer = new Rect(0, 0, host.Width / device, host.Height / device);
-        var inner = new Rect((mask.Cut.Left - host.Left) / device, (mask.Cut.Top - host.Top) / device,
-            mask.Cut.Width / device, mask.Cut.Height / device);
-        if (clipHost.Rect != outer) clipHost.Rect = outer;
-        if (clipCut.Rect != inner) clipCut.Rect = inner;
-        if (canvas.Clip != visiblePart) canvas.Clip = visiblePart;
     }
 
     private void UpdatePosition(double now)
@@ -344,7 +333,7 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         if (rest?.Active!=showRest) setRest?.Invoke(showRest);
         double dt = last == 0 ? 0 : MotionV4.Delta(now - last);
         last = now;
-        var step = cycle.Advance(dt, idle, rest,actor?.Tempo.Scale??1,lifestyle);
+        var step = cycle.Advance(dt, idle, rest,actor?.Tempo.Scale??1,lifestyle,scene.Dozing,actor?.LastSitting==true);
         var areaValue = area.Value;
         var result = actor != null
             ? driver.Advance(scene, areaValue, actor, step, idle, returned, dt, now)
@@ -368,16 +357,34 @@ internal sealed class WalkWindow : Window, IWalkSurface, IRestSurface
         var original = drawing.Box;
         var climbing=scene.Block.BlocksTravel(areaValue.Work) ? null : result.Climbing;
         var host = GuideLayout.View(climbing,original,areaValue.Work,path.Scale);
-        var mask = Occlusion.For(scene.Block, drawing.Ink);
-        bool raise = seatOrder.Enter(idle || result.Sitting, drawing.OverBottom, scene.Block.Present, actor?.Space.Moving == true);
+        bool ridesPopup=result.OnPopup || result.Foot.Mode==TravelMode.Held && gesture.FromPopup(scene.Block.PopupId);
+        var mask=Occlusion.For(ridesPopup ? default : scene.Block,drawing.Ink);
+        var observed=scene.CoverWindows(now);
+        bool held=gesture.Pressed || IsMouseCaptured || result.Foot.Mode==TravelMode.Held;
+        PassageRoom? room=null;
+        if (actor is { Ready:true, InTransit:false })
+        {
+            var route=actor.Route;
+            double radius=Math.Max(drawing.Center-drawing.Ink.Left,drawing.Ink.Right-drawing.Center);
+            room=new(route.Clamp(route.Left)+radius,route.Clamp(route.Right)-radius);
+        }
+        var support=actor?.Rail?.Area.Target ?? result.Foot.Ground.Id;
+        windowCuts=passage.Update(observed.Windows,observed.Foreground,drawing.Ink,support,held,observed.Clicked,room,
+            WindowRules.Current.BehindWithoutExit);
+        bool behind=passage.OverlapsBody;
+        covered=passage.CoversBody;
+        bool raise = seatOrder.Enter(idle || result.Sitting, drawing.OverBottom, scene.Block.Present || behind, actor?.Space.Moving == true);
         if (actor != null)
         {
             actor.Occluded = mask.BodyHit;
-            if (menu != null && (mask.BodyHit || session?.MenuOpen != true)) menu.Dismiss(false);
+            actor.PassingBehind = behind && !held && !result.OnPopup;
+            actor.PartialCover = actor.PassingBehind ? passage.PartialCover : 0;
+            if (menu != null && (mask.BodyHit || session?.MenuOpen != true || GameMask.Covers(windowCuts,menuAnchor)))
+                menu.Dismiss(false);
             if (gesture.Pressed && (mask.BodyHit || !gesture.Valid(actor,now))) CancelPress();
         }
         guide.Update(climbing,host,path.Scale,device);
-        ApplyOcclusion(mask,host,device);
+        clip.Apply(canvas,mask,host,device,windowCuts);
         if (mask.Full)
         {
             painted = null;

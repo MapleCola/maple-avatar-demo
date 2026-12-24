@@ -12,7 +12,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     var hz=0
     var desktop=Desktop()
     var layers=[Overlay]()
-    var data=[Double](repeating:0,count:64)
+    var data=[Double](repeating:0,count:94)
     let quickTasks=TaskPanel()
     var lastState=true
     var testing=false
@@ -28,6 +28,8 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         #endif
         let args=CommandLine.arguments
         isolated=testing || args.contains("--sample-check") || args.contains("--sample")
+        desktop.synthetic=testing || args.contains("--sample-check")
+        WindowRules.shared.start(isolated:isolated)
         do {engine=try Runtime(test:isolated)} catch {
             if !testing {
                 let a=NSAlert();a.messageText="산책을 준비하지 못했어요."
@@ -48,6 +50,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         desktop.ownIDs.insert(quickTasks.windowNumber)
         for i in 0..<2 {
             let o=Overlay(i)
+            o.sprite.synthetic=desktop.synthetic
             desktop.ownIDs.insert(o.host.windowNumber)
             o.sprite.onMouse={ [weak self] op,p in
                 guard let self else{return false}
@@ -59,11 +62,16 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
             layers.append(o)
         }
         NotificationCenter.default.addObserver(self,selector:#selector(recheck),name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        if !desktop.synthetic {
+            let workspace=NSWorkspace.shared.notificationCenter
+            workspace.addObserver(self,selector:#selector(activated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
+            workspace.addObserver(self,selector:#selector(recheck),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
+        }
         NotificationCenter.default.addObserver(self,selector:#selector(power),name:ProcessInfo.thermalStateDidChangeNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(power),name:.NSProcessInfoPowerStateDidChange,object:nil)
         power()
         #if QA
-        if testing {data=[Double](repeating:0,count:78);test=Inspection(self);test?.setup()}
+        if testing {test=Inspection(self);test?.setup()}
         #endif
         if testing || !args.contains("--walk"){show()}
         if !isolated && model.reconnect {model.page=3;show();model.stored()}
@@ -100,6 +108,12 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
     @objc func recheck(){desktop.nextRead=0}
+    @objc func activated(_ note:Notification) {
+        desktop.nextRead=0
+        guard let app=note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.processIdentifier != getpid() else{return}
+        desktop.activated(app.processIdentifier)
+    }
     private func openTasks(_ lane:Int, _ point:CGPoint, _ now:Double)->Bool {
         quickTasks.dismiss(respond:false)
         guard let pet=model.info.people.first(where:{$0.lane==lane && $0.walking}),
@@ -130,7 +144,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         conceal()
         guard model.info.trayNotice,let screen else{return}
         if notice==nil {
-            let popup=TrayNotice()
+            let popup=TrayNotice(synthetic:desktop.synthetic)
             popup.setEnabled={ [weak self] enabled in self?.setNotice(enabled) ?? false }
             desktop.ownIDs.insert(popup.windowNumber)
             notice=popup
@@ -162,10 +176,11 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     @objc func controls(){model.page=2;show()}
     @objc func motions(){model.page=1;show()}
     @objc func progress(){model.page=0;show()}
+    @objc func account(){model.page=3;show()}
     @objc func grab(){engine.send(14,[model.info.drag ? 0:1]);model.refresh()}
     @objc func one(_ sender:NSMenuItem){
-        let i=sender.tag
-        if i<model.info.people.count {model.switchWalk(i)}
+        guard let i=model.info.people.firstIndex(where:{$0.ticket==sender.tag}) else{return}
+        model.switchWalk(i)
         if !model.info.people.contains(where:{$0.walking}) {show()}
     }
     @objc func groupAction(){
@@ -181,10 +196,13 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         _=add("내 캐릭터",#selector(progress))
         _=add("동작 보기",#selector(motions))
         _=add("설정",#selector(controls),",")
+        if let state=model.info.presence,state.available {
+            _=add(state.active ? "플레이 캐릭터 지정됨 · 관리":"플레이 중인 캐릭터 지정",#selector(account))
+        }
         add("클릭과 드래그",#selector(grab)).state=model.info.drag ? .on:.off
         menu.addItem(.separator())
-        for (i,p) in model.info.people.enumerated(){
-            add(p.name+(p.walking ? "  ·  중지":"  ·  시작"),#selector(one(_:))).tag=i
+        for p in model.info.people {
+            add(p.name+(p.walking ? "  ·  중지":"  ·  시작"),#selector(one(_:))).tag=p.ticket
         }
         if model.info.people.count>1 {_=add(model.info.people.allSatisfy{$0.walking} ? "모두 중지":"함께 산책",#selector(groupAction))}
         menu.addItem(.separator())
@@ -225,7 +243,10 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         let now=CACurrentMediaTime()
         model.editing(model.page==0 && panel.isVisible && !panel.isMiniaturized)
         model.viewer(model.page==1 && panel.isVisible && !panel.isMiniaturized)
-        let live=model.info.people.contains{$0.walking}
+        let live=model.info.people.contains{$0.walking && $0.blocked != true}
+        desktop.mousePosition=desktop.synthetic ? nil:NSEvent.mouseLocation
+        desktop.ignoreCoverClick=layers.contains{$0.sprite.held}
+        desktop.rising.feet(data)
         if live || lastState {desktop.update(engine,now,hz==10,!lastState);lastState=live}
         data[0]=now
         guard engine.frame(&data) else{pace(10);return}
@@ -237,10 +258,14 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
                 quickTasks.dismiss(respond:false)
             }
         }
-        let pt=globalPointer(desktop.ceiling)
+        let pt=desktop.mousePosition.map {CGPoint(x:$0.x,y:desktop.ceiling-$0.y)} ?? desktop.syntheticPointer
         for o in layers {
-            if o.sprite.held && !testing {o.sprite.checkCapture(now)}
-            o.update(data,engine,desktop.ceiling,pt)
+            if o.sprite.held && !desktop.synthetic {o.sprite.checkCapture(now)}
+            o.update(data,engine,desktop.ceiling,pt,gameCover:desktop.gameCover,
+                     scene:desktop.clipScene,popup:desktop.rising.cover,popupID:desktop.rising.id,
+                     behindWithoutExit:WindowRules.shared.behindWithoutExit,
+                     ticket:model.info.people.first(where:{$0.lane==o.lane})?.ticket)
+            data[86+o.lane]=o.coverSignal
         }
         let sleeping=data[23]>0 || data[47]>0
         // Keep full cadence while any actor needs movement, reaction or drag.

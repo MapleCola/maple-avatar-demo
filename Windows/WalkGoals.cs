@@ -14,8 +14,51 @@ internal sealed class WalkGoals(Random random)
     private nint? platform;
     public double? Approach { get; private set; }
 
+    // Only a freely chosen walk *and* its following peaceful pause count.
+    // This context lives for one leg. Relocation, a greeting or a forced
+    // pause cancels it, and a visit to a favorite never teaches itself.
+    private bool free, voluntary, visiting;
+    public bool Visiting => visiting;
+    private double initialDistance, settling;
+    private Corridor support;
+    private void CancelVisit()
+    {
+        if(visiting) active=false;
+        voluntary=visiting=false;
+        support=default;
+        settling=0;
+    }
+
+    public void Observe(Walker actor,bool allowLife,double dt,double pause)
+    {
+        var route=actor.Route;
+        free=allowLife && dt>0 && actor.CanWalk && actor.Options.Lifestyle!=Intensity.Off &&
+            !actor.Corner.Active && !actor.InTransit && !actor.Idle && !actor.Dozing && !actor.Touching &&
+            !actor.PointerDown && !actor.FinishingDrop && !actor.AwaitingLanding &&
+            !actor.Occluded && !actor.PassingBehind && actor.PartialCover==0 &&
+            !actor.Space.Moving && !actor.Space.Reacting && !actor.Space.Avoids(route.Platform.Window) &&
+            !actor.Booking.HasValue && !actor.Rail.HasValue && !Approach.HasValue &&
+            route.Platform.Work.Width>0 && route.Right-route.Left-2*route.Radius>=100*route.Dpi;
+        if(free && actor.Space.Other(actor) is { Ready:true } peer && peer.Route.Platform==route.Platform &&
+            Math.Abs(actor.X-peer.X)<=actor.Space.NoticeDistance(actor,peer)) free=false;
+        if(!free || route!=support) { CancelVisit(); return; }
+        if(settling<=0) return;
+        if(pause<=0 || actor.Life.Current is not (null or BreakPose.Stand) && !actor.Life.Restoring)
+        {
+            CancelVisit();
+            return;
+        }
+        settling-=Math.Min(dt,pause);
+        if(settling<=0)
+        {
+            actor.Refuge.Rested(route,actor.X);
+            support=default;
+        }
+    }
+
     public void Reset(double? from = null)
     {
+        CancelVisit();
         count = write = 0;
         platform = null;
         oldX = from;
@@ -26,12 +69,14 @@ internal sealed class WalkGoals(Random random)
     public void Aim(double? x)
     {
         if (Approach == x) return;
+        CancelVisit();
         active = depart = false;
         Approach = x;
     }
 
     public void Separate()
     {
+        CancelVisit();
         Approach = null;
         active = false;
         depart = true;
@@ -79,7 +124,7 @@ internal sealed class WalkGoals(Random random)
         return result;
     }
 
-    public double Destination(Ground ground, double x, bool right, Temper trait, double exploration=.5)
+    public double Destination(Ground ground, double x, bool right, Temper trait, double exploration=.5,Walker? actor=null)
     {
         if (Approach is double aim) return ground.Clamp(aim);
         if (platform != null && platform != ground.Id) Reset();
@@ -89,6 +134,12 @@ internal sealed class WalkGoals(Random random)
         if (!active)
         {
             start = (x - ground.Left) / span;
+            voluntary=free && actor!=null && !depart && !oldX.HasValue;
+            if(voluntary)
+            {
+                support=actor!.Route;
+                initialDistance=actor.Walked;
+            }
             // After a greeting, leave room, then return to independent goals.
             if (depart)
             {
@@ -96,6 +147,11 @@ internal sealed class WalkGoals(Random random)
                 double distance = Math.Min(room, Math.Max(Math.Min(.2, 88 * ground.Dpi / span),
                     room * (.35 + random.NextDouble() * .65)));
                 goal = start + (right ? distance : -distance);
+            }
+            else if(voluntary && actor!.Refuge.Visit(actor,ground,random) is {} home)
+            {
+                visiting=true;
+                goal=(home-ground.Left)/span;
             }
             else
                 goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null,
@@ -107,12 +163,29 @@ internal sealed class WalkGoals(Random random)
         return ground.Clamp(ground.Left + goal * span);
     }
 
-    public void Arrive()
+    public double Arrive(Walker actor,double pause,out bool returnedHome)
     {
-        if (!active) return;
+        returnedHome=false;
+        if (!active) return pause;
         history[write] = (start, goal);
         write = (write + 1) % history.Length;
         count = Math.Min(count + 1, history.Length);
         active = false;
+        var ground=Ground.Of(actor.Route);
+        if(voluntary && actor.Walked-initialDistance>=24 &&
+            Math.Abs(ground.Left+goal*(ground.Right-ground.Left)-actor.X)<.001)
+        {
+            if(visiting)
+            {
+                // Only an uninterrupted trip to the chosen spot earns a seat.
+                // A missing sit pose still gets the original standing pause.
+                actor.Refuge.Arrived();
+                returnedHome=true;
+                pause+=Math.Min(1.1,pause*.65);
+            }
+            else settling=Math.Min(.65,pause*.75);
+        }
+        voluntary=visiting=false;
+        return pause;
     }
 }

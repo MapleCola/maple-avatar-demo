@@ -52,6 +52,32 @@ internal sealed class Preferences
         public Dictionary<string, int> Speeds { get; set; } = new();
         public Dictionary<string, Bond> Pairs { get; set; } = new();
         public Dictionary<string, NoticeRange> Ranges { get; set; } = new();
+        [JsonIgnore] public Dictionary<string,FavoritePlace> Places { get; } = new();
+        // A corrupt optional habit must not invalidate the user's other preferences.
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement Refuges
+        {
+            get
+            {
+                var learned=Places.Where(p=>p.Value.Learned).ToDictionary(p=>p.Key,p=>p.Value.Snapshot);
+                return learned.Count==0 ? default : JsonSerializer.SerializeToElement(learned);
+            }
+            set
+            {
+                if(value.ValueKind!=JsonValueKind.Object) return;
+                foreach(var item in value.EnumerateObject())
+                {
+                    try
+                    {
+                        string id=item.Name;
+                        if(Valid(id) && item.Value.ValueKind==JsonValueKind.String &&
+                            FavoritePlace.Restore(item.Value.GetString()) is {} place) Places[id]=place;
+                    }
+                    // An isolated UTF-16 surrogate can survive JSON parsing but fail on string access.
+                    catch(InvalidOperationException) { }
+                }
+            }
+        }
     }
 
     private readonly string? file;
@@ -91,6 +117,18 @@ internal sealed class Preferences
     private static bool Valid(string key) => key.Length == 64 && key.All(char.IsAsciiHexDigit);
     private string Hash(string input) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data.Salt + "/" + input)));
     internal string Identity(PetSpec spec) => Hash(spec.Character is { } c ? "live/" + c.Id : spec.Violet ? "demo/violet" : "demo/mint");
+    internal FavoritePlace Refuge(string id)
+    {
+        if(!Valid(id)) throw new ArgumentException(nameof(id));
+        if(!data.Places.TryGetValue(id,out var place)) data.Places[id]=place=new();
+        return place;
+    }
+    internal void SaveRefuge(FavoritePlace place)
+    {
+        if(!place.Changed) return;
+        dirty=true;
+        Save();
+    }
     private string Pair(string a, string b) => Hash("pair/" + (string.CompareOrdinal(a, b) < 0 ? a + b : b + a));
 
     public Temper Personality(string id)
@@ -190,13 +228,19 @@ internal sealed class Preferences
     public void Save()
     {
         if (!dirty || readError) return;
-        if (file == null) { dirty = false; return; }
+        if (file == null)
+        {
+            foreach(var place in data.Places.Values) place.Changed=false;
+            dirty = false;
+            return;
+        }
         string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(data));
             File.Move(temp, file, true);
+            foreach(var place in data.Places.Values) place.Changed=false;
             dirty = false;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

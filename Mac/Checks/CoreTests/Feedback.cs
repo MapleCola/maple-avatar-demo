@@ -21,7 +21,7 @@ internal static partial class Checks
             if(!pointer.Press(a,p,draw,h.At.Path.Scale,h.At.Action.Pose,1,h.Time,new int[1]))
                 throw new Exception("press did not hit the visible sample");
         }
-        void Up()=>pointer.Finish(a,h.Motion,p,h.Time);
+        void Up()=>pointer.Finish(a,h.Motion,h.Scene,p,h.Time);
         Down();Up();
         double start=h.Time;
         // This actor has no face feed. Include the entire bounded cold wait.

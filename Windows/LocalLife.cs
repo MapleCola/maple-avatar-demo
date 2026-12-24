@@ -43,6 +43,8 @@ internal sealed partial class LocalLife(Random? seed=null)
     private Slot[]? gestures;
     private Frame? landingSmile;
     private Slot[]? blink;
+    private bool atRefuge;
+    private Slot? refugeSmile;
     private bool locked;
     private DesktopArea? observed,tapTarget;
     public bool Burst=>Current==BreakPose.Bounce;
@@ -53,6 +55,40 @@ internal sealed partial class LocalLife(Random? seed=null)
     {
         End();
         wait=-1;
+    }
+
+    // Only the walker that actually reached its chosen refuge enters here.
+    // Keep the usual Sit clock, without rolling a second action or fetching art.
+    public bool TryRestAtRefuge(Walker actor,GreetingFrames faces,bool right)
+    {
+        var level=actor.Options.Lifestyle;
+        if(Current.HasValue || level==Intensity.Off || !actor.CanWalk ||
+            faces.Seat is not {Walkable:true} seat)return false;
+        Current=BreakPose.Sit;
+        atRefuge=locked=triedSeat=true;
+        history.Record(BreakPose.Sit);
+        seatCooldown=Math.Max(seatCooldown,2);
+        distanceAtStop=actor.Walked;
+        recovering=false;
+        // Leave room for walking even if a normal gesture was due on arrival.
+        wait=Math.Max(wait,1.6);
+        picture=seat;
+        blink=faces.Expressions;
+        lookRight=actor.X==actor.Route.Center ? right : actor.X<actor.Route.Center;
+        animation=actor.Tempo.Scale;
+        intro=.55+.25*random.NextDouble();
+        tail=.28;
+        double ease=actor.Trait switch {Temper.Lively=>0,Temper.Calm=>1.15,_=>.6};
+        duration=intro+3.4+ease+1.45*(1-actor.Pace)+.10*(5-Activity.Index(level))+.6*random.NextDouble();
+        if(random.NextDouble()<.32 && faces.SeatedSlot(Greeting.Smile) is {Frame:{Walkable:true,Art:7,Expression:2}} smile)
+        {
+            refugeSmile=smile;
+            replyLength=.74;
+        }
+        blinkAt=.85+.4*random.NextDouble();
+        secondBlink=blinkAt+2.2+random.NextDouble();
+        if(secondBlink+.5>duration-intro-tail-replyLength)secondBlink=double.PositiveInfinity;
+        return true;
     }
 
     // This clock does not borrow the length of a walking rest. A gesture may
@@ -196,6 +232,11 @@ internal sealed partial class LocalLife(Random? seed=null)
         Release(ref detail);
         lead?.ReleaseImage();
         reply?.ReleaseImage();
+        sittingReply?.Faces.ReleaseSeatedFace();
+        sittingReply=null;
+        refugeSmile?.Frame?.ReleaseImage();
+        refugeSmile=null;
+        atRefuge=false;
         lead=reply=null;
         leadEnd=replyLength=0;
         turnBack=false;
@@ -214,15 +255,16 @@ internal sealed partial class LocalLife(Random? seed=null)
         Current=null;
     }
 
-    public Greeting Hello(Greeting proposed,GreetingFrames faces,Bond relation)
+    public Greeting Hello(Greeting proposed,GreetingFrames faces,Bond relation,bool seated=false)
     {
-        End();
+        if(!seated) End();
         // Only substitute an already loaded, compatible expression.
         if(relation==Bond.Friend && ++friendlyGreetings>1 && proposed==previousHello &&
             (friendlyGreetings==2 || random.NextDouble()<.47))
         {
             var alternative=proposed==Greeting.Wink?Greeting.Smile:Greeting.Wink;
-            if(faces.Slots[(int)alternative].Frame?.Walkable==true) proposed=alternative;
+            var candidate=seated ? faces.SeatedSlot(alternative):faces.Slots[(int)alternative];
+            if(candidate?.Frame?.Walkable==true) proposed=alternative;
         }
         previousHello=proposed;
         return proposed;
@@ -379,18 +421,26 @@ internal sealed partial class LocalLife(Random? seed=null)
     public Performance Still(double x,bool right,double elapsed,double remaining)
     {
         var pose=new Pose(MotionV4.Stand(elapsed*(Current.HasValue?animation:1)*1000),right,0);
-        if(!Current.HasValue || elapsed<.12 || remaining<.14) return new(x,0,pose,null);
+        if(!Current.HasValue || elapsed<.12) return new(x,0,pose,null);
         double t=elapsed-intro;
-        if(reply!=null && remaining<replyLength)
-            return new(x,0,pose with {Right=turnBack?right:lookRight},reply,false,true);
-        remaining-=replyLength;
-        if(lead!=null && elapsed<leadEnd)return new(x,0,pose with {Right=lookRight},lead,false,true);
-        if(Detail(x,pose,t,remaining) is {} part)return part;
         if(Current==BreakPose.Sit)
         {
+            if(atRefuge)
+            {
+                // Briefly glance back if already facing the open side.
+                if(elapsed<intro*.5 && right==lookRight)return new(x,0,pose with {Right=!right},null);
+                pose=pose with {Right=lookRight};
+                if(remaining>=.14 && remaining<replyLength && refugeSmile?.Frame is {} cached)
+                    return new(x,0,pose,cached,true,true);
+            }
             if(t<0)return new(x,0,pose with {Right=lookRight},null);
-            if(remaining<tail)
-                return afterSwing?Gesture(x,lookRight,tail-remaining-.18,pose):new(x,0,pose,null);
+            // Only an explicit swing stands up. Hold the seat through the
+            // lead-out, the expression itself and its neutral recovery.
+            if(afterSwing && remaining<tail)return Gesture(x,lookRight,tail-remaining-.18,pose);
+            if(remaining>=.14 && remaining<replyLength && sittingReply is {} reaction)
+                return new(x,0,pose with {Right=turnBack?right:lookRight},
+                    reaction.Faces.SeatedFace(reaction.Mood) ?? picture,true,true);
+            if(remaining<replyLength+tail)return new(x,0,pose,picture,true);
             var seat=picture;
             double phase=t-(t>=secondBlink?secondBlink:blinkAt);
             double blinkFrame=phase*MotionTempo.BlinkRate(animation);
@@ -398,6 +448,12 @@ internal sealed partial class LocalLife(Random? seed=null)
                 seat=blink[(int)blinkFrame].Frame;
             return new(x,0,pose,seat,true);
         }
+        if(remaining<.14) return new(x,0,pose,null);
+        if(reply!=null && remaining<replyLength)
+            return new(x,0,pose with {Right=turnBack?right:lookRight},reply,false,true);
+        remaining-=replyLength;
+        if(lead!=null && elapsed<leadEnd)return new(x,0,pose with {Right=lookRight},lead,false,true);
+        if(Detail(x,pose,t,remaining) is {} part)return part;
         if(Current is BreakPose.Swing or BreakPose.Tap)
             return Gesture(x,lookRight,taps==2 && t>beat?t-beat:t,pose);
         if(Current==BreakPose.Bounce)

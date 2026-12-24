@@ -20,6 +20,7 @@ internal sealed partial class LocalLife
     private double trailUntil, turnAt, span, leadEnd, replyLength;
     private bool changed, turnBack;
     private Frame? lead, reply;
+    private (GreetingFrames Faces,Greeting Mood)? sittingReply;
     private Slot[]? detail, alternate;
     private BreakPose? completed;
     private Greeting? previousReply;
@@ -121,9 +122,10 @@ internal sealed partial class LocalLife
             if(mood==Greeting.Flustered)return;
             mood=mood==Greeting.Wink?Greeting.Smile:Greeting.Wink;
         }
-        if(faces.Slots[(int)mood].Frame is not {Walkable:true} f)return;
+        if(Current==BreakPose.Sit)sittingReply=(faces,mood);
+        else if(faces.Slots[(int)mood].Frame is {Walkable:true} f)reply=f;
+        else return;
         previousReply=mood;
-        reply=f;
         replyLength=(mood==Greeting.Wink?.48:.64)+.42*random.NextDouble();
         duration+=replyLength;
     }

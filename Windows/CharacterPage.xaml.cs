@@ -1,6 +1,4 @@
 using System;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -37,7 +35,7 @@ public partial class CharacterPage : UserControl
             var level = character.Level > 0 ? $"Lv. {character.Level}" : "레벨 미확인";
             CharacterInfo.Text = $"{world}   ·   {job}   ·   {level}";
         }
-        CopyName.Visibility = character == null ? Visibility.Collapsed : Visibility.Visible;
+        CopyName.Visibility = string.IsNullOrWhiteSpace(character?.Name) ? Visibility.Collapsed : Visibility.Visible;
         Feedback.Visibility = Visibility.Collapsed;
         Schedule.Bind(pet, compact: false);
         if (IsVisible) pet.Detail(true);
@@ -73,6 +71,7 @@ public partial class CharacterPage : UserControl
         Portrait.Show(null, Rect.Empty);
         NameText.Text = CharacterInfo.Text = Temperament.Text = Missing.Text = Feedback.Text = "";
         AutomationProperties.SetName(Portrait, "");
+        CopyName.Visibility = Visibility.Collapsed;
         previous.Detail(false);
     }
 
@@ -93,20 +92,6 @@ public partial class CharacterPage : UserControl
         catch (Exception error) when (error is ExternalException or InvalidOperationException)
         {
             Notify("복사하지 못했어요. 잠시 후 다시 시도해 주세요.");
-        }
-    }
-
-    private void ScouterClick(object sender, RoutedEventArgs e)
-    {
-        // An external site never receives the character, account ID or key.
-        try
-        {
-            using var browser = Process.Start(new ProcessStartInfo("https://maplescouter.com/") { UseShellExecute = true });
-            Feedback.Visibility = Visibility.Collapsed;
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
-        {
-            Notify("브라우저를 열지 못했어요. maplescouter.com");
         }
     }
 }

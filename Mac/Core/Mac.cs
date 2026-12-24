@@ -62,6 +62,7 @@ public static class Mac
     static string message="";
     static void ResetRoster(){
         listing?.Cancel();listing=null;roster=null;message="";
+        group.Presence.Reset();
         revision++;
     }
     static async Task Connect(string key) {
@@ -79,7 +80,10 @@ public static class Mac
     static bool viewing;
     static double previous;
     static void Configure(PetSpec[] specs){
-        group.Configure(specs,viewing,true);
+        group.Configure(specs,viewing,true,roster);
+        BindSessions();
+    }
+    static void BindSessions(){
         SyncDetails();
         foreach(var pet in group.Pets){
             pet.Homework.Changed-=Notify;
@@ -88,10 +92,36 @@ public static class Mac
         revision++;
     }
     static void Notify()=>revision++;
+    static void BindGroup(){
+        group.Changed+=_=>Notify();
+        group.Presence.Changed+=Notify;
+        // A restored cached pet must not accept an old menu's commands.
+        // Keep the other pet's ticket valid if its overlay never closed.
+        IReadOnlyList<PetSession>? before=null;
+        group.Presence.Replacing+=()=>before=group.Pets;
+        group.Presence.Replaced+=()=>{
+            foreach(var pet in before!)
+                if(pet.BlockedByPresence || !group.Pets.Contains(pet))tickets.Remove(pet);
+            before=null;
+            BindSessions();
+        };
+    }
+#if PET_QA
+    static bool isolated;
+#endif
     static void Tick(Span<double> d){
+        // The optional tail carries last frame's native cover decisions in,
+        // and ink, usable route bounds and support IDs out. Shorter callers
+        // retain the same positions, with each extension gated by length.
+        double first=d.Length>=88 ? d[86] : 0,second=d.Length>=88 ? d[87] : 0;
         var now=d[0];d.Clear();ui.Pump();
         for(int i=0;i<2;i++){
-            if(WalkWindow.Get(i) is {} win){win.Tick(now,d[(i*24)..]);d[62+i]=win.InkTop;
+            if(WalkWindow.Get(i) is {} win){
+                double signal=i==0 ? first : second;
+                nint cover=signal<0 && -signal<=uint.MaxValue && signal==Math.Truncate(signal) ? (nint)(-signal) : 0;
+                win.Tick(now,d[(i*24)..],signal==1 || cover!=0,cover);
+                d[62+i]=win.InkTop;
+                if(d.Length>=86 && d[24*i]>0)win.WriteCover(d);
                 if(d.Length>=74 && d[24*i]>0)win.Inspect(d[(64+i*5)..]);
                 if(d.Length>=76)d[74+i]=win.WalkFps;
 #if PET_QA
@@ -132,7 +162,7 @@ public static class Mac
             name=s.Spec.Name, lane=s.Lane, sample=s.Spec.Character==null, current=group.Current==s,
             ticket=Ticket(s), world=s.Spec.Character?.World??"", job=s.Spec.Character?.Job??"",
             level=s.Spec.Character?.Level, menu=s.MenuOpen,
-            walking=s.WantsWalk, loaded=s.Library.Loaded, failed=s.Library.Failed,
+            walking=s.WantsWalk, blocked=s.BlockedByPresence, loaded=s.Library.Loaded, failed=s.Library.Failed,
             problem=s.WalkError??s.Failure??s.ExpressionError??"", loading=s.Loading,
             trait=(int)s.Actor.Trait, speed=s.Actor.SpeedPercent, size=s.Actor.SizePercent,
             fps=group.Space.MotionFps, high=s.Actor.Options.HighJump,
@@ -146,6 +176,10 @@ public static class Mac
             })
         }),
         range=(int)group.Space.Range,bond=(int)group.Space.Relationship,drag=group.Space.DirectDrag,
+        presence=new {
+            available=group.Presence.Available,
+            manual=group.Presence.ManualIndex, status=group.Presence.Status, names=group.Presence.Names
+        },
         rememberNewKey=group.Settings.RememberNewKey, trayNotice=group.Settings.ShowTrayNotice, saved=group.Settings.Saved, busy=listing!=null,message,
         names=roster?.Members.Select(RosterLabel).ToArray()??[],
         motions=Motion.All.Select(m=>m.Name), counts=Motion.All.Select(m=>m.Count)
@@ -183,12 +217,16 @@ public static class Mac
                 case 1:
                     viewing=details=false;
                     var path=Encoding.UTF8.GetString(bytes);
+#if PET_QA
+                    isolated=path.Length==0;
+#endif
                     group=new(preferences:new Preferences(path.Length>0?path:null));
-                    group.Changed+=_=>Notify();
+                    BindGroup();
                     Configure(PetSpec.Samples(count==0||d[0]!=1));
                     return 1;
                 case 2: WindowsSource.Live.Sync(d);break;
-                case 3: Tick(d); break;
+                case 42: WindowsSource.Live.SyncPopup(d);return 1;
+                case 3: if(d.Length<64)return -1; Tick(d); break;
                 case 4:
                     if(image[(int)d[0]] is not {} pic)return 0;
                     pic.Write(bytes);return 1;
@@ -207,7 +245,9 @@ public static class Mac
                 case 12: viewing=d[0]!=0;group.SetViewer(viewing);break;
                 case 13: group.Focus(group.Pets[(int)d[0]]);SyncDetails();break;
                 case 14: group.Space.SetDirectDrag(d[0]!=0);break;
-                case 15: updateNotice.Cancel();ResetRoster();group.Dispose();Array.Clear(image);return 1;
+                case 15:
+                    updateNotice.Cancel();listing?.Cancel();listing=null;roster=null;message="";
+                    group.Dispose();Array.Clear(image);return 1;
                 case 16: group.Pets[(int)d[0]].SetWalk(d[1]!=0);break;
                 case 17: group.Pets[(int)d[0]].Retry();break;
                 case 18:
@@ -220,6 +260,7 @@ public static class Mac
                     if(d.Length>1 && Ticket(refreshed)!=(int)d[1])return 0;
                     refreshed.Homework.Pulse(true);break;
                 case 20: decoder=(IntPtr)buffer;return 1;
+                case 40: WindowsSource.ProbeOwner=(delegate* unmanaged[Cdecl]<uint,int>)buffer;return 1;
                 case 21: ResetRoster();break;
                 case 22:
                     details=d[0]!=0;SyncDetails();
@@ -266,7 +307,13 @@ public static class Mac
                     viewing=false;group.SetViewer(false);
                     group.Focus(target);details=true;SyncDetails();target.CloseMenu();
                     break;
+                case 36:
+                    return d.Length==1 && d[0]==(int)d[0] && group.Presence.SetManual((int)d[0]) ? 1:0;
 #if PET_QA
+                case 38:
+                    if (!isolated || d.Length!=1 || (d[0]!=0 && d[0]!=1)) return 0;
+                    PresenceFixture(d[0]==1);
+                    return 1;
                 case 34:
                     if(d.Length!=2 || Match((int)d[0],(int)d[1]) is not {} demo ||
                        demo.Spec.Character!=null || !demo.Homework.DemoComplete())return 0;
@@ -281,4 +328,23 @@ public static class Mac
             return -1;
         }finally{SynchronizationContext.SetSynchronizationContext(prior);}
     }
+#if PET_QA
+    // Isolated fake account. Both feed factories are local for all identities,
+    // including the highest-level substitute after a manual selection.
+    static void PresenceFixture(bool small)
+    {
+        ResetRoster();
+        group.Dispose();
+        Array.Clear(image);
+        group = new(feeds: s => new SampleFeed(s.Character?.Id is "d" or "b"),
+            scheduleFactory: _ => new SchedulerSource(new PetSpec(null)));
+        BindGroup();
+        Character[] people=[
+            new("a","한라별","테스트","아델",290), new("b","파란달","테스트","나이트로드",284),
+            new("c","여울","테스트","아크메이지",263), new("d","하늘빛","테스트","팔라딘",259)
+        ];
+        var r=roster=new Roster("offline-fixture",small ? people[2..] : people);
+        Configure([new(r.Choose(people[2])),new(r.Choose(people[3]))]);
+    }
+#endif
 }

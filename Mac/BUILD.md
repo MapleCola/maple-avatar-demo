@@ -21,9 +21,33 @@ cd Mac
 
 숙제 검사는 샘플만 사용합니다. `--home-check`는 창과 오버레이에 앱 내부 마우스·키 이벤트를 전달하고 보라 로봇의 마지막 일일 퀘스트만 모의 완료로 바꿉니다. `--home-edges`는 드래그와 중지·교체, 입력 통과 및 화면 경계를 점검합니다. `--home-layout`은 조회 중·실패 등 합성 자료를 실제 앱 크기로 표시합니다. `--home-switches`는 캐릭터 선택 버튼을 번갈아 48번 누릅니다. 로그에서 `HOME FAIL`이 없는지와 `home-verdict 1 true true true`를 확인합니다. --home-platform은 같은 위치에서 투명한 보조 창과 보이는 창에 번갈아 놓고, 메뉴를 연 채 발판이 사라지는 경우를 검사합니다. 녹화와 모의 완료 명령은 QA 빌드 전용입니다.
 
-QA에서 아래 트레이 검사는 오프라인 샘플 두 명으로 시작합니다. 앱 자체의 설정 화면과 알림을 PNG로 저장합니다. 12초 자동 닫기를 검사할 때 마우스를 알림 밖에 두세요. 닫기와 트레이 모드, 다시 보지 않기, 메뉴에서 알림 복원, 다시 열기와 산책 유지 등 14개 항목의 결과가 모두 PASS인지 확인하세요.
+QA에서 아래 트레이 검사는 오프라인 샘플 두 명으로 시작합니다. 앱 자체의 설정 화면과 알림을 PNG로 저장합니다. 자동 검사에서는 포인터가 알림 밖에 있다고 가정해 12초 뒤 닫히는지 확인합니다. 실제 마우스 위치는 읽지 않습니다. 닫기와 트레이 모드, 다시 보지 않기, 메뉴에서 알림 복원, 다시 열기와 산책 유지 등 14개 항목의 결과가 모두 PASS인지 확인하세요.
 
 QA에서 `--qa 11 --landing`은 오프라인 샘플 한 명과 시험 창에만 모의 입력을 전달합니다. `landing release`, `landing follow`, `landing recover`, `landing window`가 모두 `true`인지 확인하세요. 순서대로 창 위에 놓기, 창 따라가기, 창을 숨긴 후 바닥으로 복귀하기, 창을 발밑으로 옮겨 올려놓기입니다.
+
+QA에서 `--qa 9 --window-check`는 가상의 앱 목록과 앱 자체의 호수 창으로 창 블랙리스트를 검사합니다. 화면에서 직접 창과 앱을 제외하고 해제한 뒤 다시 발판으로 인식하는지 확인합니다. 임시 파일로 두 옵션과 앱만 복원되는지, 이전 설정에 새 옵션이 없을 때도 기본값이 켜지고 해제 후 다시 읽으면 꺼져 있는지 확인합니다. 로그에 `window-check FAIL`이 없고 `window-verdict true`가 표시되어야 합니다. 출력 경로 앞에 `--light`를 추가하면 밝은 모드도 확인할 수 있습니다.
+
+QA에서 `--qa 9 --presence-check`는 가상 캐릭터만 사용합니다. 플레이 중인 캐릭터를 직접 지정하거나 바꾸고 해제할 때 가장 높은 레벨의 후보로 교체되는지, 후보가 없으면 그 자리만 대기하는지, 원래 선택과 산책 중지 상태가 복원되는지 확인합니다. 실제 게임 창이나 API 키는 필요하지 않습니다. 빌드할 때 `FLAGS='-D QA'`의 공백을 유지해야 Swift와 공용 엔진 양쪽에 QA 기능이 켜집니다. 로그에 `PRESENCE PASS`가 13개이고 `PRESENCE FAIL`이 없어야 합니다. 아래 예시에서는 준비, 직접 지정, 지정 변경, 대기, 해제 후의 화면을 각각 `presence.ready.png`, `presence.manual.png`, `presence.changed.png`, `presence.waiting.png`, `presence.restored.png`에 저장합니다.
+
+QA에서 `--qa 18 --active-window`는 앱이 만든 창 두 개와 설정 창을 사용하고 전면 앱의 식별자만 모의로 전달합니다. 활성 창이 뒤쪽 발판을 가리는지, 같은 앱의 드러난 다른 창에는 착지할 수 있는지 확인합니다. 발판을 활성화하면 펫이 내려오고 다른 창으로 전환하면 5분을 기다리지 않고 다시 올라가는지 검사합니다. `active-window FAIL`이 없고 `active-window verdict true`가 표시되어야 합니다.
+
+QA에서 `--qa 15 --check-rhythm`은 가상 화면과 오프라인 샘플, 25 ms 간격의 모의 시각을 사용합니다. 입력 간격이 0초, 4초, 15초, 59초일 때 걷는 시간과 이동 거리를 비교하고 4초 조건에서 같은 값을 250 ms씩 유지해 다시 검사합니다. 60초 휴식, 120초 졸기, 다시 움직이기와 생활 행동 끄기도 확인합니다.
+
+구석에 앉은 두 샘플의 위치와 발 모양, 얼굴이 탭과 졸기 전후에도 맞게 표시되는지 앱 내부 그림으로 대조합니다. 세 관계에서 표정을 여섯 번 번갈아 주고받는지도 확인합니다. 종료 코드가 0이고 `rhythm FAIL` 없이 `rhythm verdict true`가 표시되어야 합니다.
+
+QA에서 `--qa 20 --game-cover`는 오프라인 샘플 두 명과 앱 자체의 시험 창으로 게임 가림을 검사합니다. 샘플 그림을 메모리에 그려 보이는 부분과 클릭 가능한 부분을 대조하고, 창 뒤로 걷기와 왕복 드래그, 창 이동과 숨김, 등반 차단을 껐을 때의 동작을 확인합니다. 화면을 촬영하거나 게임을 실행하지 않습니다. `game-cover FAIL`이 없고 `game-cover verdict true`가 표시되어야 합니다.
+
+`--qa 24 --window-cover`는 일반 창이 샘플을 덮은 뒤 캐릭터가 스스로 빠져나오고, 같은 창 앞을 다시 걷는지 확인합니다. 시험 창을 클릭해 앞으로 가져오는 상황과 창을 다른 캐릭터로 옮기는 상황도 검사합니다. `window-cover FAIL`이 없고 `window-cover verdict true`가 표시되어야 합니다.
+
+`--qa 16 --cover-max`는 설정을 꺼도 최대화한 창과 게임 창이 펫을 계속 가리는지 확인합니다. 최대화하지 않은 일반 창에서 양옆으로 나갈 수 없을 때만 설정에 따라 가림이 달라져야 합니다. 창을 줄이거나 닫았을 때의 위치도 검사합니다. 시험용 설정은 파일에 저장되지 않습니다. `cover-max FAIL`이 없고 `cover-max verdict true`가 표시되어야 합니다.
+
+`--qa 18 --cover-excluded`는 창 하나를 제외할 때와 앱 전체를 제외할 때를 비교합니다. 펫이 같은 창을 두 번 지나도 가려지고 클릭이 통과하는지, 제외를 풀면 그 자리에서 다시 보이는지 확인합니다. `cover-excluded FAIL`이 없고 `cover-excluded verdict true`가 표시되어야 합니다.
+
+`--qa 14 --cover-ledge`는 샘플 한 명을 좁은 시험 창 위에 놓고 다른 한 명은 바닥에 둡니다. 발판 창을 맨 앞으로 가져오고, 바로 뒤에 있는 두 번째 창은 발판 위로 나온 펫의 상체만 덮도록 배치합니다. 이렇게 발판을 유지한 채 양쪽 출구가 막힌 펫의 가림과 클릭 범위가 설정에 맞게 바뀌는지 확인합니다. 두 번째 창을 맨 앞으로 가져와 발판 위 공간을 막으면 펫이 발판을 잃고 내려옵니다. `cover-ledge FAIL`이 없고 `cover-ledge verdict true`가 표시되어야 합니다.
+
+QA에서 `--qa 12 --check-rising`은 앱이 만든 투명 패널 하나의 위치만 읽고 25 ms 간격의 모의 시각으로 검사합니다. 250 ms와 400 ms 동안 올라오는 윗선에 한 샘플의 발만 붙는지, 패널이 바닥에 살짝 드러난 채 멎거나 중간 위치가 생략되면 두 샘플 모두 바닥을 계속 걷는지 확인합니다. 처음부터 다 열린 패널 뒤에서 몸이 가려지는지, 상승 중 패널을 닫으면 캐릭터가 떨어져 착지한 뒤 다시 걷는지, 빠른 조회가 멈추는지도 검사합니다. `rising PASS` 여섯 건과 `rising verdict true`를 확인하세요. 실제 Dock과 시작 메뉴를 열거나 화면을 촬영하지 않습니다.
+
+QA에서 `--qa 19 --pull-down`은 오프라인 샘플 두 명 중 먼저 창을 오르는 캐릭터를 앱 내부 마우스 이벤트로 끌어내립니다. `pull held`, `pull landed`, `pull resumed`가 모두 `true`이고 `pull unexpected return`이 없어야 합니다. 5분 제한은 `./test.sh`에서 모의 시각으로 299.9초와 300초의 동작을 따로 검사합니다.
 
 QA에서 `--qa 15 --tap-check`와 출력 경로를 지정하면 오프라인 샘플에 세 성격을 차례로 적용합니다. 반응마다 AppKit 클릭 이벤트를 여섯 번 더 보냅니다. 로그에 `FAIL`이 없고 `tap released`가 세 번, 각각 표정 한 개와 `repeated 6`이 나오는지 확인하세요. `--qa 27`로 늘리면 같은 성격으로 세 번 더 검사합니다. `--record`를 경로 앞에 추가하면 앱 창과 확대 화면을 녹화합니다.
 
@@ -32,9 +56,20 @@ QA에서 --story --two는 생활 행동을 5로, 걷기와 점프, 등반은 3�
 --story --two --tempo는 생활 행동 2, 걷기·점프·등반 3으로 시작합니다. 산책 설정을 4초 동안 연 다음 평소의 걷기 그림 속도를 두 캐릭터별로 표시합니다. 표시 숫자는 기기 화면의 주사율이 아니라 캐릭터가 사용하는 걷기 프레임 속도입니다. 기준 8 FPS로 시작해서 22초에 6 FPS, 41초에 10 FPS, 60초에 8 FPS로 바꿉니다. 63초와 75초에 창을 띄우고 93초와 102초에 치웁니다. --tempo-ui는 인원과 설정을 바꿔 봅니다. 두 시험 모두 샘플 모드에서만 실행합니다.
 
 ~~~bash
-BUILD="$PWD/../qa-stage" FLAGS=-DQA ./build.sh
+BUILD="$PWD/../qa-stage" FLAGS='-D QA' ./build.sh
 "../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 23 --tray-check "$PWD/tray"
 "../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 11 --landing "$PWD/landing"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 9 --window-check "$PWD/window"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 9 --presence-check "$PWD/presence"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 18 --active-window "$PWD/active-window"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 15 --check-rhythm "$PWD/check-rhythm"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 20 --game-cover "$PWD/game-cover"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 24 --window-cover "$PWD/window-cover"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 16 --cover-max "$PWD/cover-max"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 18 --cover-excluded "$PWD/cover-excluded"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 14 --cover-ledge "$PWD/cover-ledge"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 12 --check-rising "$PWD/rising"
+"../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 19 --pull-down "$PWD/pull"
 "../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 15 --tap-check --record "$PWD/taps"
 "../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 30 --home-check --record "$PWD/tasks"
 "../qa-stage/메이플 펫.app/Contents/MacOS/MapleAvatar" --qa 19 --home-platform --record "$PWD/ledge"
@@ -51,6 +86,8 @@ BUILD="$PWD/../qa-stage" FLAGS=-DQA ./build.sh
 ~~~
 
 Checks/CoreTests는 기존 Windows 이동·만남 검사를 공용 행동 코드와 Mac 호환 계층에서 다시 실행합니다. 전체 WPF 검사나 실제 온라인 연동 결과와 구분합니다. .NET 런타임 고지와 라이선스는 앱 내부 Contents/Resources/Runtime에 있습니다.
+
+공용 엔진의 `seated-expressions` 검사는 자발적으로 앉은 샘플을 누르는 순간부터 표정이 끝날 때까지 매 프레임 중심과 발 높이, 앉은 그림이 유지되는지 대조합니다. 우클릭, 숙제 완료, 인사, 그림 도착 지연과 무효화, 드래그와 낙하, 생활 행동 해제도 확인합니다. `seated-faces`는 앉은 그림의 중복과 오류, 재시도, 요청 취소를 검사합니다. 두 검사 모두 `./test.sh`에 포함됩니다.
 
 ## 업데이트 검증
 

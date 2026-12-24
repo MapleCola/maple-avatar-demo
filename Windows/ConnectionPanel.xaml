@@ -44,6 +44,30 @@
    </StackPanel>
   </Border>
     <StackPanel x:Name="Picker" Visibility="Collapsed" Margin="0,10,0,0">
+     <TextBlock x:Name="PresenceHint" Style="{StaticResource Note}" Margin="0,0,0,10"
+        Text="산책을 시작한 뒤 이 화면에서 플레이 중인 캐릭터를 제외할 수 있습니다."/>
+     <Border x:Name="PresenceBox" Background="#F0F6F5" CornerRadius="9" Padding="12,10" Margin="0,0,0,12" Visibility="Collapsed">
+      <StackPanel>
+       <DockPanel LastChildFill="True">
+        <Button x:Name="GameReset" DockPanel.Dock="Right" Click="ResetPlayed" Visibility="Collapsed"
+          Content="지정 해제" FontSize="13" Padding="10,4" ToolTip="원래 선택한 캐릭터로 돌아갑니다."/>
+        <TextBlock Text="플레이 중인 캐릭터" Style="{StaticResource Section}"/>
+       </DockPanel>
+       <TextBlock Style="{StaticResource Note}" Margin="0,5,0,8"
+         Text="지정한 캐릭터가 산책에서 빠지면 남은 캐릭터 중 레벨이 가장 높은 한 명이 대신 걷습니다."/>
+       <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ComboBox x:Name="GameRoles" MinHeight="29" VerticalContentAlignment="Center" FontSize="13"
+           SelectionChanged="SelectGameRole" PreviewKeyDown="GameRoleKey" AutomationProperties.Name="플레이 중인 캐릭터 직접 지정"/>
+        <Button Grid.Column="1" x:Name="GameAssign" Content="직접 지정" FontSize="13" IsEnabled="False"
+           Click="SetPlayed" Padding="10,4" Margin="8,0,0,0"/>
+       </Grid>
+       <TextBlock x:Name="GameStatus" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,7,0,0"
+          AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="GameIssue" TextWrapping="Wrap" Foreground="#983314" Visibility="Collapsed" Margin="0,7,0,0"
+          AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+     </Border>
      <DockPanel>
       <Button x:Name="Change" DockPanel.Dock="Right" Click="ChangeKey" Content="다른 키 입력" Padding="10,4" FontSize="13"/>
       <TextBlock Text="캐릭터 선택" Style="{StaticResource Section}"/>

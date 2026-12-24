@@ -129,8 +129,13 @@ internal static partial class Checks
         Check(group.Pets.All(p => p.Library.WalkSlots.Append(p.Rest.Seat).Concat(p.Rest.Expressions)
             .All(s => s.Frame!.Bounds.Y + s.Frame.Bounds.Height == 200)),
             "all planted sample feet including seated and expressive frames end at pixel 200");
-        var a = new WalkCycle(0);
-        var b = new WalkCycle(1);
+        foreach(var pet in group.Pets)
+        {
+            var slot=pet.Rest.SeatedSlot(Greeting.Smile)!;
+            if(slot.Pending)pet.Rest.Store(slot,Sample.Make(slot));
+        }
+        var a = new WalkCycle(0,new Random(7));
+        var b = new WalkCycle(1,new Random(17));
         var normal = a.Advance(3.15, false, null);
         Check(normal.Pose == Pose.At(3.15) && !a.Resting, "ordinary 1.2 second pause retains existing walk rhythm");
         var extras = new HashSet<Frame>();
@@ -143,7 +148,8 @@ internal static partial class Checks
             distinct |= (sa.Extra == null) != (sb.Extra == null);
             anchored &= sa.Pose.Progress == normal.Pose.Progress && sa.Pose.Right == normal.Pose.Right;
         }
-        Check(anchored && distinct && extras.Count == 5, "independent rest variations with stationary feet and every expression");
+        Check(anchored && distinct && extras.Count==5 && extras.Contains(set.SeatedSlot(Greeting.Smile)!.Frame!) &&
+            !extras.Contains(set.Expressions[3].Frame!), "seated faces vary independently with stationary feet");
         var waking = a.Advance(.06, false, set);
         for (int i = 0; i < 12; i++) a.Advance(.06, false, set);
         Check(waking.Pose.Progress == normal.Pose.Progress && waking.Extra == null &&

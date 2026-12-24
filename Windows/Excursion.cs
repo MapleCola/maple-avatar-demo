@@ -155,24 +155,51 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         if (reset) { clearFloor = false; untilSkip = null; hops = 0; descending = watched = moved = false; lastFront = null; }
     }
 
-    private Ascent? Select(Scene scene, DesktopArea home, Walker actor, Ground from, bool solo, DesktopArea? offered = null)
+    // Inspect the same visible edges and rail constraints as a real trip.
+    // Do not spend a random choice, reserve a support or request poses.
+    public bool? HasDestination(Scene scene, DesktopArea home, Walker actor, Ground from, bool solo, bool waiting)
+    {
+        using var survey=scene.Survey(home.Floor,waiting || !scene.HasWindowInventory);
+        if (!scene.HasWindowInventory) return null;
+        if (scene.NoCandidates) return false;
+        if (actor.CanJump && Select(scene,home,actor,from,solo,inspect:true)!=null) return true;
+        if (!actor.CanClimb) return false;
+        var rails=actor.Rails;
+        bool ladder=rails.Enabled(false),rope=rails.Enabled(true);
+        if (!ladder && !rope) return false;
+        var body=WalkTrack.Place(home.Floor,bounds,lane,out _,solo,SizePercent);
+        foreach (var route in FrameRoute.Routes(scene,home,bounds,lane,SizePercent,from,false,sideOnly:true))
+        {
+            // A peer's temporary reservation blocks this launch, not the
+            // return to ordinary walking. Pick still checks the live booking.
+            if (actor.Space.Avoids(route.Area.Target) || Passage.StopAtPeer(actor,route.X)!=route.X) continue;
+            if (ladder && (!rails.Loaded(false) || rails.Fit(route,body.Scale)!=null) ||
+                rope && (!rails.Loaded(true) || rails.Fit(route with { Rope=true },body.Scale)!=null)) return true;
+        }
+        return false;
+    }
+
+    private Ascent? Select(Scene scene, DesktopArea home, Walker actor, Ground from, bool solo, DesktopArea? offered = null,
+        bool inspect=false)
     {
         RoutePicker picker = default;
         Ascent? initialLow = null;
         foreach (var edge in VisibleEdges.All(scene,home.Floor,bounds,lane,solo,SizePercent))
         {
-            if (offered.HasValue && edge.Area != offered) continue;
+            if (offered.HasValue && edge.Area != offered || actor.Space.Avoids(edge.Area.Target)) continue;
             var candidate = !actor.CanWalk ? Activity.FromHere(actor,from,edge,last,older) :
                 WalkPolicy.Approach(actor.X,actor.FacingRight,from,edge.Part,
                 edge.Path.TravelScale,edge.Ceiling,home.Work.Height,actor.Options.HighJump,
                 last,older,offered.HasValue);
             if (candidate is not { } step || Passage.StopAtPeer(actor,step.Launch)!=step.Launch ||
-                !Passage.CanUse(actor,edge.Part,step.Land,edge.Radius)) continue;
+                !inspect && !Passage.CanUse(actor,edge.Part,step.Land,edge.Radius)) continue;
             var choice = new Ascent(edge.Area,edge.Part,step);
+            if (inspect) return choice;
             if (last == 0 && step.Limit == 0 && (initialLow == null || step.Score < initialLow.Value.Step.Score))
                 initialLow = choice;
             picker.Consider(choice,last,older,offered.HasValue,rng,recent);
         }
+        if (inspect) return null;
         var chosen = initialLow ?? picker.Choose(rng, jumping==Intensity.Auto ? actor.Life.Needs.Exploration : .5);
         if (!offered.HasValue) clearFloor = from.Id == 0 && !chosen.HasValue;
         return chosen;
@@ -224,6 +251,10 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         descend = false;
         Sync(actor);
         if (!actor.CanJump && !actor.CanClimb) return null;
+        // A peer can be pulled down or the target can take focus while
+        // approaching. Neither case permits a stale reservation to launch.
+        if (pending is { } jump && (scene.IsActive(jump.Area.Target) || actor.Space.Avoids(jump.Area.Target)) ||
+            climbing is { } climb && (scene.IsActive(climb.Area.Target) || actor.Space.Avoids(climb.Area.Target))) Cancel(actor);
         if (ground.Id == 0) { descending = false; hops = 0; }
         if (actor.CanJump && Settled(scene,home,actor,now) is { } target && hops < 3 &&
             Select(scene,home,actor,ground,solo,target) is { } priority)

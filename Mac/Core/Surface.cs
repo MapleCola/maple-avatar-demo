@@ -4,21 +4,55 @@ using System.Runtime.CompilerServices;
 namespace Avatar;
 
 // The coordinate space is the macOS global desktop, in logical points, y downward.
-// Only display/window IDs, dimensions and z-order cross this boundary.
-internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource
+// The optional policy revision invalidates old surfaces without sending app names.
+internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource, IPopupObservationSource
 {
     public static WindowsSource Live = null!;
     public WindowsSource() => Live=this;
     readonly List<DesktopArea> screens=new(), windows=new();
-    nint gallery;
+    nint gallery,active;
+    public nint ActiveWindow(double _) => active;
+    public bool HasWindowInventory {get;private set;}
     uint idle;
+    public int SurfaceRevision {get;private set;}
+    internal static unsafe delegate* unmanaged[Cdecl]<uint,int> ProbeOwner;
+    public unsafe uint? WindowOwner(nint handle)
+    {
+        if (ProbeOwner==null || handle<=0 || (nuint)handle>uint.MaxValue) return null;
+        int pid=ProbeOwner((uint)handle);
+        return pid<0 ? null : (uint)pid;
+    }
     bool mouseDown;
     public bool IsMoving(nint handle)=>mouseDown;
     ScreenBlock block;
+    private PopupObservation popup;
+    public PopupObservation ObservePopup(double now,ScreenBlock _) =>
+        now>=popup.Time && now-popup.Time<=.2 ? popup : default;
+
+    // An ordinary scan carries an optional trailer. During the short rise
+    // only the selected panel is sampled, without rebuilding the desktop.
+    public void SyncPopup(ReadOnlySpan<double> d)
+    {
+        popup=default;
+        if (d.Length!=7 || d[0]<=0 || d[3]<=0 || d[4]<=0)
+        {
+            if (block.PopupId!=0) block=default;
+            return;
+        }
+        nint id=(nint)d[0];
+        var rect=new Rect(d[1],d[2],d[3],d[4]);
+        if (block.Present && block.PopupId!=id && block.Bounds!=rect) return;
+        block=new ScreenBlock(true,rect){PopupId=id};
+        if (d[6]==1) popup=new(id,rect,d[5]);
+    }
     public void RegisterGallery(nint id)=>gallery=id;
     public bool IsGallery(nint id)=>id!=0 && id==gallery;
     public void Sync(ReadOnlySpan<double> d)
     {
+        // No packet means a failed scan. Keep the last valid geometry but
+        // never interpret an unobserved desktop as an empty one.
+        HasWindowInventory=false;
+        if (d.Length<8) return;
         idle=(uint)Math.Clamp(d[0],0,uint.MaxValue);
         gallery=(nint)d[1];
         int n=(int)d[2], m=(int)d[3];
@@ -27,14 +61,26 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         int end=8+8*n+6*m;
         mouseDown=d.Length>end && d[end]!=0;
         bool hasDisplays=d.Length>=end+1+n;
+        SurfaceRevision=d.Length>=end+2+n ? (int)d[end+1+n] : 0;
+        // The optional active ID follows either the revision alone or the
+        // existing seven-value popup. Older packets have no active window.
+        active=0;
+        if (d.Length==end+3+n || d.Length==end+10+n) {
+            active=(nint)d[^1];
+            d=d[..^1];
+        }
+        popup=default;
+        if (d.Length==end+9+n) SyncPopup(d[(end+2+n)..]);
         int k=8;
         screens.Clear(); windows.Clear();
         for (int i=0;i<n;i++,k+=8)
             screens.Add(new(new(d[k],d[k+1],d[k+2],d[k+3]),1,
                 Monitor:new(d[k+4],d[k+5],d[k+6],d[k+7]),
                 DisplayId:hasDisplays ? (uint)d[end+1+i] : 0));
+        HasWindowInventory=screens.TrueForAll(s=>s.Work.Width>0 && s.Work.Height>0 && s.Monitor.Contains(s.Work));
         for (int i=0;i<m;i++,k+=6) {
-            int a=(int)d[k+1];if(a<0 || a>=screens.Count)continue;
+            int a=(int)d[k+1];
+            if(a<0 || a>=screens.Count) { HasWindowInventory=false;continue; }
             windows.Add(screens[a] with {Target=(nint)d[k],Frame=new(d[k+2],d[k+3],d[k+4],d[k+5])});
         }
     }
@@ -89,7 +135,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     public static WalkWindow? Get(int index) => active[index];
     readonly WalkMotion driver=new(Frame.Union(frames),lane);
     readonly WalkCycle cycle=new(lane);
-    readonly DirectDrag drag=new();
+    readonly DirectDrag drag=new(scene);
     readonly int[] alpha=new int[1];
     RestFrames rest=null!;
     Slot air=null!;
@@ -97,7 +143,24 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     Walker pet=null!;
     double last,scale;
     SpriteLayout draw;
+    private bool presented;
     public double InkTop=>draw.Ink.Top;
+    internal void WriteCover(Span<double> data) {
+        var bounds=data.Slice(78+lane*4,4);
+        var ink=draw.Ink;
+        bounds[0]=ink.X;bounds[1]=ink.Y;bounds[2]=ink.Width;bounds[3]=ink.Height;
+        if(data.Length<94)return;
+        int edge=88+lane*2;
+        data[edge]=data[edge+1]=double.NaN;
+        if(pet is {Ready:true,InTransit:false}) {
+            var route=pet.Route;
+            double radius=Math.Max(draw.Center-ink.Left,ink.Right-draw.Center);
+            data[edge]=route.Clamp(route.Left)+radius;
+            data[edge+1]=route.Clamp(route.Right)-radius;
+        }
+        // While climbing, the rail is the support even before the feet land.
+        data[92+lane]=pet.Rail is {} rail ? rail.Area.Target : data[lane*24+21];
+    }
     internal double WalkFps=>pet.Tempo.Fps;
 #if PET_QA
     internal int HomeCue => pet.Home.Reading ? 0 : pet.Home.Celebrating ? 2 : pet.Home.Busy ? 1 : 0;
@@ -123,7 +186,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         }
         if(op==7)return scale>0 && drag.Press(pet,p,draw,scale,pose,1,now,alpha);
         if(op==8 && drag.Track(pet,driver,p,now))return true;
-        if(op==9)drag.Finish(pet,driver,p,now);
+        if(op==9)drag.Finish(pet,driver,scene,p,now);
         else drag.End(pet,driver);
         return false;
     }
@@ -135,7 +198,12 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         d[3]=pet.Life.Needs.Curiosity;
         d[4]=pet.Life.Needs.Fatigue;
     }
-    public void Tick(double now,Span<double> data) {
+    public void Tick(double now,Span<double> data,bool passingBehind=false,nint partialCover=0) {
+        // A new overlay can occupy an old lane between frames. Never inherit
+        // a previous character's cover or a stale signal after a hidden frame.
+        pet.PassingBehind=presented && passingBehind && !drag.Pressed;
+        pet.PartialCover=pet.PassingBehind ? partialCover : 0;
+        presented=false;
         scene.Update(now);
         if(scene.Area is not {} area)return;
         bool idle=scene.Resting, returned=!idle && cycle.Resting;
@@ -144,7 +212,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var dt=last==0?0:MotionV4.Delta(now-last);
         last=now;
         if(drag.Pressed&&!drag.Valid(pet,now))drag.End(pet,driver);
-        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest,pet.Tempo.Scale,pet.Options.Lifestyle),idle,returned,dt,now);
+        var r=driver.Advance(scene,area,pet,cycle.Advance(dt,idle,rest,pet.Tempo.Scale,pet.Options.Lifestyle,scene.Dozing,pet.LastSitting),idle,returned,dt,now);
         setAir(r.AirFrame);
         pose=r.Action.Pose;
         scale=r.Path.Scale;
@@ -152,13 +220,15 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var stage=driver.DisplayArea;
         draw=SpriteLayout.Plan(stage,r,frames[pose.Index],r.Picture(air.Frame),useBottomReserve:false);
         // A popup on a neighbouring display can share an edge without covering a pixel.
-        pet.Occluded=Occlusion.For(scene.Block,draw.Ink).BodyHit;
+        // A known Dock panel is clipped to its actual rectangle in Swift.
+        pet.Occluded=!r.OnPopup && scene.Block.PopupId==0 && Occlusion.For(scene.Block,draw.Ink).BodyHit;
         if(pet.Occluded){ driver.ForgetDrawing();return;}
         var host=GuideLayout.View(r.Climbing,draw.Box,driver.DisplayArea.Work,scale);
         var guide=GuideLayout.Plan(r.Climbing,host,scale);
         driver.RecordDrawing(draw.Center,draw.ContactY);
         var bmp=!idle && pet.ReuseImages ? pet.Images.Show(draw.Image) : draw.Image.Image;
         data[0]=Mac.Hold(lane,draw.Image,bmp);
+        presented=true;
         data[1]=draw.Center; data[2]=draw.ContactY; data[3]=scale; data[4]=pose.Right?1:0;
         data[5]=host.X;data[6]=host.Y;data[7]=host.Width;data[8]=host.Height;
         data[9]=DirectDrag.CanPress(pet)||drag.Pressed ? 1:0;

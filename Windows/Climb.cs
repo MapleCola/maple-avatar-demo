@@ -58,6 +58,7 @@ internal static class Passage
 
     public static bool Free(Walker actor,FrameRoute route)
     {
+        if (actor.Space.Avoids(route.Area.Target)) return false;
         var peer=actor.Space.Other(actor);
         if (peer is not {Ready:true}) return true;
         double space=actor.Route.Radius+peer.Route.Radius;
@@ -143,6 +144,7 @@ internal readonly record struct ClimbDrawing(FrameRoute Route, RailPose Pose);
 internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground ground,WalkTrack track)
 {
     public FrameRoute Route => route;
+    public Point? DrawnFoot { get; set; }
     public WalkTrack Track => track;
     public RailPose Pose { get; private set; }=route.At(0);
     private double elapsed,check,handPhase;
@@ -166,7 +168,7 @@ internal sealed class ClimbRun(FrameRoute route,FrameRoute surveyed,Ground groun
     {
         bool jump=Pose.Phase is RailPhase.Catch or RailPhase.Crest;
         var routeFloor=Corridor.For(route.Area.Floor,track,false);
-        actor.Place(routeFloor,Pose.X,true);
+        actor.Place(routeFloor,Pose.X,true,Pose.Y<ground.Y ? route.Area.Target : ground.Id);
         var action=new Performance(Pose.X,0,new Pose(0,jump && route.LandX>route.X,0),
             jump ? actor.Rails.Jump : actor.Rails.Frame(Pose.Frame));
         return new(track,action,new TransitPoint(ground,Pose.X,Pose.Y,TravelMode.Climb,elapsed*1000),

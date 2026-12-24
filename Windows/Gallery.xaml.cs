@@ -57,6 +57,9 @@ public partial class Gallery : Window
         group.Changed += OnPetChanged;
         group.DetailRequested += OpenDetails;
         group.Space.ModeChanged += UpdateCards;
+        group.Presence.Changed += UpdateGame;
+        group.Presence.Replacing += BeforeReplacement;
+        group.Presence.Replaced += AfterReplacement;
         BuildCards();
         var work = SystemParameters.WorkArea;
         Width = Math.Min(Width, work.Width);
@@ -129,6 +132,9 @@ public partial class Gallery : Window
             group.Changed -= OnPetChanged;
             group.DetailRequested -= OpenDetails;
             group.Space.ModeChanged -= UpdateCards;
+            group.Presence.Changed -= UpdateGame;
+            group.Presence.Replacing -= BeforeReplacement;
+            group.Presence.Replaced -= AfterReplacement;
             LeavePage();
             roster = null;
             tray?.Dispose();
@@ -306,11 +312,12 @@ public partial class Gallery : Window
             if (!show) continue;
             var pet = group.Pets[i];
             var error = pet.WalkError ?? pet.Failure;
-            var state = pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
-            var command = pet.Walking ? "산책 중지" : pet.WantsWalk ? "준비 취소" : error != null ? "다시 시도" : "산책 시작";
+            bool waiting = pet.BlockedByPresence && pet.WantsWalk;
+            var state = waiting ? "플레이 중 · 산책 대기" : pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
+            var command = pet.Walking || waiting ? "산책 중지" : pet.WantsWalk ? "준비 취소" : error != null ? "다시 시도" : "산책 시작";
             names[i].Text = pet.Spec.Name;
             names[i].FontWeight = Active == pet ? FontWeights.SemiBold : FontWeights.Normal;
-            states[i].Text = "●  " + SocialText.Traits[(int)pet.Actor.Trait] + " · " + state;
+            states[i].Text = "●  " + (waiting ? state : SocialText.Traits[(int)pet.Actor.Trait] + " · " + state);
             states[i].Foreground = !pet.Walking && error != null ? Brushes.Firebrick : pet.Lane == 0 ? Accent : Violet;
             rows[i].Background = Active == pet ? (Brush)FindResource("Tint") : Brushes.Transparent;
             labels[i].ToolTip = error ?? pet.Spec.Caption;
@@ -341,11 +348,12 @@ public partial class Gallery : Window
         }
         try
         {
-            group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length == 2);
+            group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length == 2, roster:roster);
             if (selectFirst) group.Focus(group.Pets[0]);
         }
         finally { configuring = false; }
         // A paused solo session can now start without ever opening the viewer.
+        UpdateGame();
         if (!onlyWalk && page != StudioPage.Motions && !startWalk && choices.Length == 1) group.Settings.Save();
         last = time.Elapsed.TotalSeconds;
         SettingsPage.Bind(group);

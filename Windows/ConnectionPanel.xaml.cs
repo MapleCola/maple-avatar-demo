@@ -59,12 +59,14 @@ public partial class ConnectionPanel : UserControl
         CancelLookup();
         api.Dispose();
         Secret.Clear();
+        ReleasePresence();
         Confirmed = null;
     }
 
     private void FocusStep()
     {
         if (Roster == null) Secret.Focus();
+        else if (PresenceBox.Visibility == Visibility.Visible) FocusPresence();
         else Members.Focus();
     }
 
@@ -272,6 +274,12 @@ public partial class ConnectionPanel : UserControl
     internal void ReturnToEntry()
     {
         CancelLookup();
+        if (presenceGroup?.Presence.Available==true)
+        {
+            InvalidatePrevious=true;
+            presenceGroup.Presence.Reset();
+            ReleasePresence();
+        }
         Roster = null;
         Secret.Clear();
         Remember.IsChecked = false;
@@ -305,7 +313,9 @@ public partial class ConnectionPanel : UserControl
         Summary.Text = over ? "최대 2명까지 선택 가능" :
             $"선택 {count} / 2";
         Confirm.IsEnabled = count is 1 or 2;
-        Confirm.Content = "선택한 캐릭터로 산책";
+        Confirm.Content = KeepsPresence ? "내 캐릭터로 돌아가기" : "선택한 캐릭터로 산책";
+        if (!over && presenceGroup?.Presence.ManualIndex>=0 && !KeepsPresence)
+            Summary.Text += "  ·  선택을 바꾸면 플레이 중인 캐릭터 제외를 해제합니다.";
     }
 
     private void DoubleClickRow(object sender, MouseButtonEventArgs args)

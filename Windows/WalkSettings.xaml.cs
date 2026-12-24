@@ -24,6 +24,11 @@ public partial class WalkSettings : UserControl
             list.SelectionChanged += ChoiceChanged;
         High.Click += (_, _) => Apply();
         MoveButton.Click += (_, _) => group?.Space.SetDirectDrag(MoveButton.IsChecked == true);
+        WindowRulesButton.Click += (_, _) =>
+        {
+            FinishDrag();
+            new WindowRuleDialog(WindowRules.Current) { Owner=Window.GetWindow(this) }.ShowDialog();
+        };
         foreach (var slider in new[] { Speed, PetSize })
         {
             slider.ValueChanged += (_, _) => { if (!binding) Apply(); };

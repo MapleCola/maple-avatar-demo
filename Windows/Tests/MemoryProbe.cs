@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,6 +9,60 @@ namespace Avatar;
 
 internal static partial class Checks
 {
+    private readonly record struct ImageUsage(int PackedFrames,long PackedBytes,int Decoded,long Pixels);
+    private static IEnumerable<Slot> SeatedSlots(PetSession pet) =>
+        Enum.GetValues<Greeting>().Select(pet.Rest.SeatedSlot).OfType<Slot>();
+    private static IEnumerable<Slot> MemorySlots(PetSession pet) =>
+        pet.Library.Groups.SelectMany(g=>g).Concat(pet.Rest.Expressions).Concat(pet.Greetings.Slots)
+            .Concat(pet.Actor.Faces.Slots).Concat(SeatedSlots(pet));
+
+    // Slots can alias one another. Count the retained frame and bitmap objects,
+    // and never request .Image just to find out whether it is resident.
+    private static ImageUsage ReadUsage(IEnumerable<Slot> slots,byte[] pixels)
+    {
+        var frames=slots.Select(s=>s.Frame).OfType<Frame>()
+            .Distinct<Frame>(ReferenceEqualityComparer.Instance).ToArray();
+        var bitmaps=frames.Select(f=>f.Resident).OfType<BitmapSource>()
+            .Distinct<BitmapSource>(ReferenceEqualityComparer.Instance).ToArray();
+        long copied=0;
+        foreach(var image in bitmaps)
+        {
+            int stride=image.PixelWidth*4; // Frame always exposes Pbgra32.
+            image.CopyPixels(pixels,stride,0);
+            copied+=stride*image.PixelHeight;
+        }
+        return new(frames.Count(f=>f.StoredBytes>0),frames.Sum(f=>(long)f.StoredBytes),bitmaps.Length,copied);
+    }
+
+    private static async Task MeasureSeatedFaces(PetGroup group,byte[] pixels,Func<string,ImageUsage> report)
+    {
+        // Load the four optional faces through the usual sample queue. Only
+        // this last stress step deliberately opens them all at the same time.
+        foreach(var kind in Enum.GetValues<Greeting>())
+        {
+            foreach(var pet in group.Pets)
+                if(pet.Rest.SeatedSlot(kind)!=null) pet.Rest.SeatedFace(kind);
+            await Until(()=>group.Pets.All(p=>!p.Loading));
+        }
+        foreach(var pet in group.Pets)pet.Rest.ReleaseSeatedFace();
+        var faces=group.Pets.SelectMany(SeatedSlots).ToArray();
+        if(faces.Length!=8 || faces.Any(s=>s.Frame is not { Art:7, StoredBytes:>0, Resident:null }))
+            throw new Exception("missing or already decoded seated sample");
+        var all=group.Pets.SelectMany(MemorySlots);
+        var baseline=ReadUsage(all.Except(faces),pixels);
+        var packed=report("seated-packed");
+        if(packed!=baseline with { PackedFrames=baseline.PackedFrames+faces.Length,
+            PackedBytes=baseline.PackedBytes+faces.Sum(s=>(long)s.Frame!.StoredBytes) })
+            throw new Exception("seated storage count");
+        foreach(var slot in faces)_=slot.Frame!.Image;
+        var decoded=report("seated-decoded");
+        if(decoded!=packed with { Decoded=packed.Decoded+faces.Length, Pixels=packed.Pixels+faces.Length*360_000L } ||
+            decoded!=ReadUsage(all.Concat(faces),pixels))
+            throw new Exception("seated bitmap count or duplicate alias");
+        foreach(var slot in faces)slot.Frame!.ReleaseImage();
+        if(report("seated-released")!=packed)throw new Exception("seated bitmap retained after release");
+    }
+
     // Run in a fresh test process. Do not force collection or show a window.
     private static async Task MeasureMemory()
     {
@@ -19,22 +74,14 @@ internal static partial class Checks
         }, encounters:new GreetingRoll(0));
         var gallery = new Gallery(group, (_, _) => new TrayProbe());
         var pixels = new byte[360000];
-        void Report(string stage)
+        ImageUsage Report(string stage)
         {
             if (group.Pets.Any(p => p.Homework.Scheduled))
                 throw new Exception("scheduler ran without a home page or open menu");
-            var frames = group.Pets.SelectMany(p => p.Library.Groups.SelectMany(g => g).Concat(p.Rest.Expressions).Concat(p.Greetings.Slots).Concat(p.Actor.Faces.Slots))
-                .Select(s => s.Frame).OfType<Frame>().Distinct().ToArray();
-            var bitmaps = frames.Select(f => f.Resident).OfType<BitmapSource>().Distinct().ToArray();
-            long copied = 0;
-            foreach (var image in bitmaps)
-            {
-                int stride = (image.PixelWidth * image.Format.BitsPerPixel + 7) / 8;
-                image.CopyPixels(pixels, stride, 0);
-                copied += stride * image.PixelHeight;
-            }
+            var usage=ReadUsage(group.Pets.SelectMany(MemorySlots),pixels);
             proc.Refresh();
-            Console.WriteLine($"MEM {stage} unique={bitmaps.Length} pixels={copied} packed={frames.Sum(f => f.StoredBytes)} private={proc.PrivateMemorySize64}");
+            Console.WriteLine($"MEM {stage} unique={usage.Decoded} pixels={usage.Pixels} packed={usage.PackedBytes} private={proc.PrivateMemorySize64} packedFrames={usage.PackedFrames}");
+            return usage;
         }
         try
         {
@@ -120,6 +167,7 @@ internal static partial class Checks
                 if (group.Space.Registered != 2) throw new Exception("extra actor");
                 if (i is 0 or 11 or 23) Report("swap-" + (i+1));
             }
+            await MeasureSeatedFaces(group,pixels,Report);
         }
         finally { gallery.SetAll(false); gallery.Close(); }
     }

@@ -10,6 +10,9 @@ final class Inspection {
     var movie:AnyObject?
     var homeProbe=HomeProbe()
     var platform:PlatformCheck?
+    var windowCheck=WindowRuleCheck()
+    var gameCoverCheck:GameCoverCheck?
+    var activeCheck:ActiveWindowCheck?
     var modes=[Set<Int>(),Set<Int>()]
     var rests=[Set<Int>(),Set<Int>()]
     var seats=[0,0]
@@ -18,6 +21,8 @@ final class Inspection {
     init(_ a:WalkApp) {self.a=a;dest=URL(fileURLWithPath:CommandLine.arguments.last!)}
     func setup(){
         setbuf(stdout,nil)
+        if args.contains("--check-rising") {RisingCheck(a).run()}
+        if args.contains("--check-rhythm") {RhythmCheck(a).run()}
         if args.contains("--tray-check") || args.contains("--update-check") || args.contains("--badge-check") || args.contains("--checklist") {
             a.panel.animationBehavior = .none
             if args.contains("--checklist") {
@@ -32,7 +37,10 @@ final class Inspection {
         let sky=Painted();sky.sky=true;wall.contentView=sky;wall.isReleasedWhenClosed=false
         wall.animationBehavior = .none;wall.orderFrontRegardless()
         a.desktop.wall=wall.windowNumber;a.desktop.qaIdle=0
-        let dual=args.contains("--two"), story=args.contains("--story")
+        gameCoverCheck=GameCoverCheck(args)
+        if args.contains("--active-window") {activeCheck=ActiveWindowCheck()}
+        let dual=args.contains("--two") || gameCoverCheck?.needsSecondWindow==true || activeCheck != nil
+        let story=args.contains("--story")
         let f=dual ? CGRect(x:work.minX+work.width*0.08,y:work.minY+32,width:work.width*0.40,height:work.height*(story ? 0.32:0.40)).integral :
             CGRect(x:work.minX+work.width*0.24,y:work.minY+18,width:work.width*0.52,height:work.height*0.335).integral
         lake=NSWindow(contentRect:f,styleMask:[.titled,.resizable,.closable,.miniaturizable],backing:.buffered,defer:false)
@@ -75,6 +83,8 @@ final class Inspection {
             platform=PlatformCheck()
             platform?.setup(self)
         }
+        gameCoverCheck?.setup(self)
+        activeCheck?.setup(self)
         if args.contains("--record"),#available(macOS 15.0,*) {
             let recorder=Movie();movie=recorder
             DispatchQueue.main.asyncAfter(deadline:.now()+0.65){Task{@MainActor in await recorder.start(self.dest.appendingPathExtension("mp4"))}}
@@ -127,6 +137,61 @@ final class Inspection {
         print("tempo-stage",name,state)
     }
     var pointer:CGPoint?
+    private var pulledLane:Int?
+    private var pulledAt=0.0
+    private var landedAt:Double?
+    // Send events to an actual climbing sprite. Only the sample windows are involved.
+    private func pullDown(_ t:Double) {
+        let work=NSScreen.screens[0].visibleFrame
+        let floor=topY()-work.minY
+        let d=a.data
+        if last<0 {
+            last=0
+            a.conceal()
+            for i in [1,0] {
+                a.model.select(i)
+                a.model.edit { p in p.walk=5; p.jump=0; p.climb=5; p.life=0 }
+            }
+            lake.setFrame(CGRect(x:work.minX+work.width*0.22,y:work.minY+24,
+                width:work.width*0.56,height:work.height*0.62).integral,display:true)
+            lake.orderFrontRegardless()
+            a.desktop.nextRead=0
+            return
+        }
+        guard let lane=pulledLane else {
+            for i in 0..<2 {
+                let k=i*24
+                guard d[k+18]==8, d[k+10]>0, d[k+2]<floor-150 else {continue}
+                let p=CGPoint(x:d[k+1],y:d[k+2]-32*d[k+3])
+                mouse(.leftMouseDown,p,lane:i)
+                guard a.layers[i].sprite.held else{continue}
+                let target=CGPoint(x:p.x,y:floor-56-32*d[k+3])
+                mouse(.leftMouseDragged,target,lane:i)
+                pointer=target;pulledLane=i;pulledAt=t
+                print("pull started",i,"guide",d[k+10],"feet",d[k+2])
+                break
+            }
+            return
+        }
+        let k=lane*24
+        if let target=pointer {
+            guard t-pulledAt>0.2 else{return}
+            print("pull held",a.layers[lane].sprite.held && d[k+18]==6 && d[k+10]==0 &&
+                abs(d[k+2]-floor+56)<1.1)
+            mouse(.leftMouseUp,target,lane:lane)
+            pointer=nil
+        } else if landedAt==nil {
+            if d[k+18]==0 && d[k+21]==0 && abs(d[k+2]-floor)<1.1 {
+                landedAt=t
+                print("pull landed",!a.layers[lane].sprite.held && d[k+19]==0)
+            }
+        } else if d[18]==8 || d[42]==8 || d[21] != 0 || d[45] != 0 {
+            print("pull unexpected return",t)
+        } else if last==0 && t-(landedAt ?? t)>5 {
+            last=1
+            print("pull resumed",d[0]>0 && d[24]>0 && d[57]==0)
+        }
+    }
     var phase=0.0
     var process=0.0
     var reads=0
@@ -333,6 +398,8 @@ final class Inspection {
         if began==0 {began=now;cpu=clock()}
         let t=now-began
         ticks+=1
+        if let gameCoverCheck {gameCoverCheck.run(self,t);return}
+        if let activeCheck {activeCheck.run(self,t);return}
         if args.contains("--badge-check"){
             if last == -1 && (a.model.info.availableUpdate != nil || t>10) {
                 last=0
@@ -411,6 +478,12 @@ final class Inspection {
             return
         }
         if let platform {platform.run(self,t);return}
+        if args.contains("--pull-down") {pullDown(t);return}
+        if args.contains("--window-check") {windowCheck.run(self,t);return}
+        if args.contains("--presence-check") {
+            if last != Int(t) {last=Int(t);checkPresence(last)}
+            return
+        }
         if args.contains("--home-check") {homeFrame(t)}
         if args.contains("--home-switches") {selectionFrame(t);return}
         if args.contains("--profile") || args.contains("--drag") {drag(t)}

@@ -6,6 +6,7 @@ namespace Avatar;
 internal readonly record struct WalkResult(WalkTrack Path, Performance Action, TransitPoint Foot,
     bool AirFrame, bool Sitting, ClimbDrawing? Climbing = null)
 {
+    public bool OnPopup { get; init; }
     public Frame? Picture(Frame? air)
     {
         var fallback = air?.Walkable == true ? air : null;
@@ -19,7 +20,7 @@ internal readonly record struct WalkResult(WalkTrack Path, Performance Action, T
 
 // Position the original (150,200) contact in physical units. Both live and simulated walkers
 // use this adapter. Scene reference coordinates are never consulted by desktop placement.
-internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
+internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random = null)
 {
     private readonly Transit transit = new();
     private ClimbRun? ascentRun;
@@ -41,11 +42,37 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
     public DesktopArea DisplayArea { get; private set; }
     public void Grab(Point pointer, SpriteLayout drawing, double scale, Pose pose)
     {
+        // The hand replaces flight immediately, even on a press/up between ticks.
+        LeavePopup();
+        ascentRun = null;
+        takeoff = null;
         fromX = drawing.Center;
         grip = new Grip(pointer, drawing.Center, drawing.ContactY, scale, pose);
     }
     public void Move(Point pointer) => grip?.Move(pointer);
     public void Release() => grip?.Release();
+
+    private (DesktopArea Monitor, WalkTrack Path, Point Feet) DragPosition(Scene scene, Grip held)
+    {
+        var monitor = scene.At(held.Cursor, DisplayArea);
+        var path = Pad(WalkTrack.Place(monitor, bounds, lane, out _,solo,size), monitor.Work);
+        return (monitor,path,held.Feet(monitor,path));
+    }
+
+    public Ground Drop(Scene scene, Walker actor, double now)
+    {
+        // A popup may have opened since the last shared desktop sample.
+        scene.Update(now,force:true);
+        placement=scene.Placement;
+        var (monitor,_,point)=DragPosition(scene,grip!);
+        var site=DropPlacement.Choose(scene,monitor,point,bounds,lane,solo:solo,size:size,actor:actor);
+        Pin(site,point,now);
+        excursion.Cancel(actor,true);
+        actor.NewPath(fromX);
+        actor.X=point.X;
+        grip=null;
+        return site.Ground;
+    }
 
     private void Pin(DropSite site, Point foot, double now)
     {
@@ -78,7 +105,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             observedMonitor=scene.Area?.Floor;
             followAt=0;
         }
-        if (!arriving && !preparing && now < followAt) return attached;
+        if (!arriving && !preparing && now < followAt && !scene.IsActive(attached.Target)) return attached;
         followAt = now + .16;
         var point = new Point(actor.X, transit.Point.Y);
         if (attached.Target == 0)
@@ -130,8 +157,17 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         Restrict(site.Area.Target == 0 ? null : site.Ground);
         return site.Area;
     }
-    public void ForgetDrawing() => transit.ForgetDrawing();
-    public void RecordDrawing(double center, double baseline) => transit.RecordDrawing(center, baseline);
+    public void ForgetDrawing()
+    {
+        transit.ForgetDrawing();
+        if (ascentRun!=null) ascentRun.DrawnFoot=null;
+    }
+    public void RecordDrawing(double center, double baseline)
+    {
+        transit.RecordDrawing(center,baseline);
+        if (ascentRun!=null) ascentRun.DrawnFoot=new(center,baseline);
+        if (onPopup) popupContact=new(center,baseline);
+    }
     private DesktopArea? previous;
     private Corridor heldRoute;
     private WalkTrack heldTrack;
@@ -152,7 +188,19 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
     public WalkResult Advance(Scene scene, DesktopArea area, Walker actor, WalkStep step, bool idle, bool returned,
         double dt, double now)
     {
-        actor.Space.Expire(now);
+        // Input may arrive between ticks, including on the first blink or the
+        // last frame before a swing. The pose actually chosen wins over a plan.
+        var result=NextFrame(scene,area,actor,step,idle,returned,dt,now);
+        actor.LastSitting=result.Sitting && result.Action.Extra is { Walkable:true };
+        return result;
+    }
+
+    private WalkResult NextFrame(Scene scene, DesktopArea area, Walker actor, WalkStep step, bool idle, bool returned,
+        double dt, double now)
+    {
+        actor.Space.Expire(now,scene);
+        actor.Pace=scene.Pace;
+        actor.Dozing=idle && scene.Dozing && actor.Options.Lifestyle!=Intensity.Off;
         if (actor.Options.Lifestyle==Intensity.Off && idle)
             step=step with {Pose=step.Pose with {Index=0},Extra=null,Seated=false};
         actor.Life.Needs.Advance(MotionV4.Delta(dt),actor.Walked,actor.Trait,idle,
@@ -166,7 +214,9 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         placement=scene.Placement;
         if (ascentRun is { } run)
         {
-            bool activeTrip = actor.CanClimb && !actor.Checking && !actor.AwaitingLanding && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
+            bool focused=scene.IsActive(run.Route.Area.Target);
+            bool activeTrip = !focused && !actor.Space.Avoids(run.Route.Area.Target) &&
+                actor.CanClimb && !actor.Checking && !actor.AwaitingLanding && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
                 !actor.Occluded && (!actor.Space.Moving || actor.Space.Dragging && !actor.Space.IsHeld(actor)) && !actor.Space.Reacting && actor.Rails.Ready &&
                 actor.SizePercent==size && run.Tick(scene,excursion.Climber,actor,size,now,dt);
             if (activeTrip && !run.Pose.Finished)
@@ -174,7 +224,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
 
             // Only a verified crest can transfer directly onto a window. A
             // released grip or interruption falls from the last foot position.
-            var foot=new Point(run.Pose.X,run.Pose.Y);
+            var foot=focused && run.DrawnFoot is { } drawn ? drawn : new Point(run.Pose.X,run.Pose.Y);
             var site=activeTrip && run.Route.Exit is { } exit
                 ? new DropSite(run.Route.Area,exit,true)
                 : DropPlacement.Choose(scene,scene.SupportFloor(foot,run.Route.Area),foot,bounds,lane,
@@ -206,11 +256,9 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         if (grip is { } held)
         {
             excursion.Cancel(actor);
-            var monitor = scene.At(held.Cursor, area);
-            var dragPath = Pad(WalkTrack.Place(monitor, bounds, lane, out _,solo,size), monitor.Work);
-            var point = held.Feet(monitor, dragPath);
             if (!held.Released && actor.Space.IsHeld(actor) && !idle)
             {
+                var (monitor,dragPath,point)=DragPosition(scene,held);
                 DisplayArea = monitor;
                 var dragRoute = Corridor.For(monitor,dragPath,false);
                 actor.Place(dragRoute,point.X,true);
@@ -218,20 +266,14 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
                     new TransitPoint(Ground.Of(dragRoute),point.X,point.Y,TravelMode.Held,0),true,false);
             }
             if (actor.Space.IsHeld(actor)) actor.Space.SetMove(false,now);
-            // A popup may have opened since the last shared desktop sample.
-            scene.Update(now,force:true);
-            placement=scene.Placement;
-            Pin(DropPlacement.Choose(scene,monitor,point,bounds,lane,solo:solo,size:size,actor:actor),point,now);
-            excursion.Cancel(actor,true);
-            actor.NewPath(fromX);
-            takeoff = null;
-            actor.X = point.X;
-            grip = null;
+            Drop(scene,actor,now);
             dt = 0;
         }
-        else if (placed && started && pinned is { } baseArea && scene.PlacedWindow is { } moved &&
+        else if (!onPopup && placed && started && pinned is { } baseArea && scene.PlacedWindow is { } moved &&
+            !scene.IsActive(moved.Target) && !scene.IsActive(baseArea.Target) && !actor.Space.Avoids(moved.Target) &&
             moved.Target!=baseArea.Target && moved.Floor==baseArea.Floor && !actor.Space.Moving &&
-            !actor.Space.Reacting && !actor.Occluded && !idle && !returned && !step.Waking &&
+            !actor.Space.Reacting && !actor.Occluded && (!actor.PassingBehind || actor.PartialCover==moved.Target) &&
+            !idle && !returned && !step.Waking &&
             !resized && transit.Point.Mode==TravelMode.Walking && moved.Frame.Left<=actor.X &&
             actor.X<=moved.Frame.Right && moved.Frame.Top>=transit.Point.Y-DropPlacement.TitleDepth*moved.Dpi &&
             moved.Frame.Top<=transit.Point.Y+DropPlacement.SnapGap*moved.Dpi)
@@ -240,7 +282,10 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             // along just because a window is sliding past or has gained focus.
             var foot=new Point(actor.X,transit.Point.Y);
             var site=DropPlacement.Choose(scene,moved.Floor,foot,bounds,lane,solo:solo,size:size,actor:actor);
-            if (site.Near && site.Area==moved)
+            // The same title strip can be the reason the feet were clipped.
+            // Require a fresh, exposed contact on this exact moved window.
+            if (site.Near && site.Area==moved && (!actor.PassingBehind ||
+                VisibleEdges.At(scene,moved,foot.X,bounds,lane,solo,size,manual:true)==site.Ground))
             {
                 excursion.Cancel(actor,true);
                 actor.NewPath();
@@ -254,24 +299,34 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             if (carried) dt = 0;
             pinned = area;
         }
+        UpdatePopup(scene,actor,ref area,ref dt,now,idle || step.Waking || returned);
         var block = scene.Block;
         bool interrupted = idle || step.Waking || returned || block.BlocksTravel(area.Work) || actor.Space.IsHeld(actor) || actor.Occluded;
         if(interrupted && actor.Life.Current.HasValue) actor.Life.End();
         actor.Life.Notice(scene.Front,actor);
-        bool deferTrip = actor.Touching || actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging;
+        bool deferTrip = actor.Touching || actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging ||
+            actor.PassingBehind && transit.Point.Mode==TravelMode.Walking;
         // A schedule result may defer the next launch, but must not turn a
         // jump already in flight into a fall. Recheck geometry as usual.
         bool cancelLaunch = deferTrip && !(actor.Home.Busy && transit.Point.Mode==TravelMode.Jump);
-        if (takeoff != null && (interrupted || cancelLaunch || !actor.Options.HighJump && highFlight ||
+        if (takeoff != null && (actor.Space.Avoids(area.Target) || interrupted || cancelLaunch || !actor.Options.HighJump && highFlight ||
             !actor.CanJump && transit.Point.Mode==TravelMode.Prepare))
         {
             pinned = area = area.Floor;
             Restrict(null);
             interrupted = true;
         }
+        // Only the actual floor is eligible. A voluntary skip between two
+        // surveys is part of the same walk, not a new desktop or a placement.
+        bool onFloor=started && area==previous && area.Target==0 && scene.CanExplore &&
+            !onPopup && !block.BlocksTravel(area.Work) && transit.Point.Ground.Id==0;
+        bool corner=onFloor && !actor.Corner.Active && transit.Point.Mode is TravelMode.Skip or TravelMode.Land
+            ? false
+            : actor.Corner.Update(excursion,scene,area,actor,transit.Point.Ground,solo,
+                onFloor && transit.Point.Mode==TravelMode.Walking,idle || step.Waking || returned,dt,now);
         double? plannedX = null;
         double highLimit = 0;
-        if ((!actor.CanJump && !actor.CanClimb) || interrupted || deferTrip || area != previous || transit.Point.Mode != TravelMode.Walking)
+        if (corner || (!actor.CanJump && !actor.CanClimb) || interrupted || deferTrip || area != previous || transit.Point.Mode != TravelMode.Walking)
             excursion.Cancel(actor);
         else if (started && scene.CanExplore && area.Target == transit.Point.Ground.Id)
         {
@@ -359,7 +414,7 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
         }
         nint verify = transit.LaunchWindow;
         if (verify == 0 && transit.Point.Ground.Id != primary.Id) verify = transit.Point.Ground.Id;
-        if (probeId != verify || now >= checkAt)
+        if (probeId != verify || now >= checkAt || scene.IsActive(verify))
         {
             launchAlive = verify == 0 || scene.Available(verify);
             probeId = verify;
@@ -415,7 +470,15 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             route = heldRoute;
             track = heldTrack;
         }
-        actor.Place(route, contact.X, contact.Hold);
+        if (onPopup) route=route with { Platform = route.Platform with { Window=observedPopup.Id, Floor=observedPopup.Bounds.Top } };
+        actor.Place(route, contact.X, contact.Hold, contact.Mode switch
+        {
+            // Until the feet leave the launch surface, the booked window is
+            // only a plan. A floor drag here must not pause that window.
+            TravelMode.Jump when contact.Ms==0 => transit.LaunchWindow,
+            TravelMode.Prepare or TravelMode.Jump or TravelMode.Land or TravelMode.Riding => contact.Ground.Id,
+            _ => null
+        });
         double before = actor.Walked;
         var action = actor.Advance(route, track, step, idle, dt, now, !interrupted && !deferTrip);
         if (!interrupted && !deferTrip && !contact.Hold && !actor.Space.Reacting &&
@@ -431,6 +494,23 @@ internal sealed class WalkMotion(Rect bounds, int lane, Random? random = null)
             action = new(contact.X, 0, new Pose(MotionV4.Stand(contact.Ms), right, 0), null);
         }
         else transit.Record(actor.X);
+        if (onPopup)
+        {
+            var top=observedPopup.Bounds.Top;
+            var support=new Ground(observedPopup.Id,observedPopup.Bounds.Left,observedPopup.Bounds.Right,top,area.Dpi);
+            popupContact=new(action.Center,top);
+            if (!support.Supports(action.Center))
+            {
+                // Walking can cross the edge during this very frame.
+                DisplayArea=DropFromPopup(scene,actor,now);
+                actor.Place(floor,transit.Point.X,true);
+                return new(track,new Performance(transit.Point.X,0,new Pose(0,actor.FacingRight,0),null),
+                    transit.Point,true,false);
+            }
+            return new WalkResult(track, action with { Rise=0 },
+                new TransitPoint(support,action.Center,top,TravelMode.Riding,0),false,false) { OnPopup=true };
+        }
+        if (contact.Mode==TravelMode.Walking && atBottom && actor.Walked>before) lastFloorStep=now;
         return new(track, action, contact with { X = action.Center },
             contact.Mode == TravelMode.Prepare || contact.Flying,
             (action.Perched || (!contact.Hold || ridingIdle) && step.Seated) && action.Extra != null);

@@ -216,6 +216,9 @@ private struct TaskInfo:View {
     @ObservedObject var m:Studio
     let p:Pet
     private var copied:Bool {m.copiedTicket==p.ticket}
+    private var hasNickname:Bool {
+        !p.sample && !p.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+    }
     var body:some View {
         HStack(spacing:18) {
             ZStack {
@@ -232,7 +235,7 @@ private struct TaskInfo:View {
                 HStack(spacing:6){
                     Text(p.name).font(.system(size:19,weight:.bold)).lineLimit(1)
                         .minimumScaleFactor(0.78).help(p.name).textSelection(.enabled)
-                    if !p.sample {
+                    if hasNickname {
                         Button{
                             let board=NSPasteboard.general
                             board.clearContents()
@@ -261,12 +264,7 @@ private struct TaskInfo:View {
                     Text(["활발","조용","느긋"][p.trait])
                 }.font(.callout).foregroundStyle(.secondary).padding(.top,3)
             }
-            Spacer(minLength:0)
-            Button {
-                if !m.test,let url=URL(string:"https://maplescouter.com/") {NSWorkspace.shared.open(url)}
-            } label:{Label("환산주스탯",systemImage:"arrow.up.right.square")}
-                .disabled(m.test).help("기본 브라우저에서 환산주스탯 검색 열기")
-        }
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
 }
 

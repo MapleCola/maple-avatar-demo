@@ -57,23 +57,26 @@ internal static partial class Checks
         var rest=new RestFrames(new Library());
         rest.Seat.Frame=Sample.Make(rest.Seat);
         foreach(var s in rest.Expressions)s.Frame=Sample.Make(s);
+        var seatedSmile=rest.SeatedSlot(Greeting.Smile)!;
+        rest.Store(seatedSmile,Sample.Make(seatedSmile));
         var first=new HashSet<int>();var patterns=new HashSet<string>();
         int all=0;
         for(int seed=0;seed<128;seed++){
             var cycle=new WalkCycle(0,new Random(seed));
             var times=new List<int>();var frames=new HashSet<Frame>();
-            bool sitting=false;
+            Frame? lastFace=null;
             for(int i=1;i<=690;i++){
                 var w=cycle.Advance(.06,true,rest);
                 if(w.Extra is {} frame)frames.Add(frame);
-                if(sitting!=w.Seated)times.Add(i);
-                sitting=w.Seated;
+                if(lastFace!=null && !w.Seated)throw new Exception("stood up during a seated expression");
+                if(lastFace!=w.Extra)times.Add(i);
+                lastFace=w.Extra;
             }
-            if(frames.Count==5)all++;
+            if(frames.Count==5 && frames.Contains(seatedSmile.Frame!))all++;
             first.Add(times[0]);patterns.Add(string.Join(",",times));
         }
         Check(all==128,"all expressions reached in 128 independent rest schedules");
-        Check(first.Count>28 && patterns.Count>=125,"rest entry and subsequent postures vary across matched trials");
+        Check(first.Count>28 && patterns.Count>=125,"rest entry and seated expressions vary across matched trials");
         var l=new LocalLife(new Random(521));var f=new GreetingFrames(rest);
         foreach(var s in f.Slots)s.Frame=Sample.Make(s);
         var reactions=Enumerable.Range(0,50).Select(_=>l.Hello(Greeting.Smile,f,Bond.Friend)).ToArray();

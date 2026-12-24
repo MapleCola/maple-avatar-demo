@@ -23,16 +23,8 @@
      <TextBlock x:Name="NameText" FontSize="19" FontWeight="Bold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
      <TextBlock x:Name="CharacterInfo" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,4,0,0" FontSize="13"/>
      <TextBlock x:Name="Temperament" FontSize="13" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
-     <WrapPanel Margin="0,10,0,0">
-      <Button x:Name="CopyName" Content="닉네임 복사" Click="CopyClick" FontSize="13" Padding="11,4" Margin="0,0,7,4"/>
-      <Button x:Name="Scouter" Click="ScouterClick" FontSize="13" Padding="11,4" Margin="0,0,0,4"
-       ToolTip="브라우저에서 메이플스카우터 열기" AutomationProperties.Name="환산 사이트 열기">
-       <StackPanel Orientation="Horizontal">
-        <TextBlock Text="환산주스탯"/>
-        <Path Data="M1 1L9 1 9 9 M9 1L0 10" Stroke="#006F62" StrokeThickness="1.5" Margin="8,3,0,0"/>
-       </StackPanel>
-      </Button>
-     </WrapPanel>
+     <Button x:Name="CopyName" Content="닉네임 복사" Click="CopyClick" FontSize="13" Padding="11,4"
+      HorizontalAlignment="Left" Margin="0,10,0,4" Visibility="Collapsed"/>
      <TextBlock Name="Feedback" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
     </StackPanel>
    </Grid>

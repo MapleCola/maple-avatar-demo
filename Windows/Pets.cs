@@ -72,6 +72,7 @@ internal interface IWalkSurface
 internal sealed class PetSession : IDisposable
 {
     private readonly IPetFeed feed;
+    private readonly Preferences settings;
     private readonly Func<Frame[], int, IWalkSurface> makeWindow;
     private CancellationTokenSource? load;
     private IWalkSurface? surface;
@@ -85,7 +86,7 @@ internal sealed class PetSession : IDisposable
         if (disposed || showingDetail==visible) return;
         showingDetail=visible;
         Homework.Edit(visible);
-        if (!WantsWalk && !viewing) Schedule(finishInFlight:!visible);
+        if (!NeedWalk && !viewing) Schedule(finishInFlight:!visible);
     }
 
     // The UI keeps a reference to the exact session, never the selected row
@@ -141,6 +142,9 @@ internal sealed class PetSession : IDisposable
     public string? ExpressionError => Rest.RetryMessage ?? optionalProblem;
     private bool resumeWalkOnRetry;
     public bool WantsWalk { get; private set; }
+    public bool BlockedByPresence { get; private set; }
+    internal bool ResumeOriginal => WantsWalk || resumeWalkOnRetry;
+    private bool NeedWalk => WantsWalk && !BlockedByPresence;
     public bool Walking => surface != null;
     public bool Loading => load != null;
     public event Action<PetSession>? Changed;
@@ -148,13 +152,15 @@ internal sealed class PetSession : IDisposable
     public PetSession(PetSpec spec, int lane, IPetFeed feed, Func<Frame[], int, IWalkSurface> makeWindow,
         MeetingSpace space, Preferences preferences, IScheduleSource schedule, TimeProvider? clock)
     {
-        Rest = new RestFrames(Library, clock);
+        Rest = new RestFrames(Library, clock, () => Schedule());
+        settings = preferences;
         ProfileId = preferences.Identity(spec);
         Homework = new(schedule, spec.Character == null, clock);
         Homework.Completed += OnCompleted;
         Homework.Changed += CheckResponse;
         Greetings = new GreetingFrames(Rest);
         Actor = new Walker(lane, space, Greetings, () => Schedule()) {
+            Refuge = preferences.Refuge(ProfileId),
             Trait = preferences.Personality(ProfileId), SpeedPercent = preferences.Speed(ProfileId),
             SizePercent = preferences.Size(ProfileId), Options = preferences.Options(ProfileId)
         };
@@ -213,6 +219,16 @@ internal sealed class PetSession : IDisposable
         Changed?.Invoke(this);
     }
 
+    // Keep user intent separate from an automatic pause. A tray command can
+    // still cancel a deferred walk when there is no eligible substitute.
+    internal void BlockWalk(bool blocked)
+    {
+        if (disposed || BlockedByPresence == blocked) return;
+        BlockedByPresence = blocked;
+        if (blocked) Detach();
+        Schedule();
+    }
+
     public void Retry()
     {
         if (disposed) return;
@@ -245,8 +261,8 @@ internal sealed class PetSession : IDisposable
     private void Schedule(bool finishInFlight = false)
     {
         if (disposed) return;
-        if (WantsWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
-        if (!viewing && !NeedPortrait && (!WantsWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Ambient()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
+        if (NeedWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
+        if (!viewing && !NeedPortrait && (!NeedWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Ambient()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
         {
             if (finishInFlight || readingSeat && Walking) return;
             // Do not allow even a late result from a non-cooperative request into the next run.
@@ -321,7 +337,7 @@ internal sealed class PetSession : IDisposable
 
     private Slot? Next()
     {
-        if (WantsWalk && !Walking)
+        if (NeedWalk && !Walking)
             return Library.WalkSlots.FirstOrDefault(s => s.Pending);
         if (NeedPortrait) return Library.Groups[0][0];
         if (Walking && NeedAir) return Air;
@@ -370,7 +386,11 @@ internal sealed class PetSession : IDisposable
                     ct.ThrowIfCancellationRequested();
                     if (grip) Actor.Faces.Complete(slot, version, frame);
                     else if (slot.Emotion != "E00") Greetings.Store(slot, frame);
-                    else Library.Store(slot, frame);
+                    else
+                    {
+                        Library.Store(slot, frame);
+                        Rest.CheckPose(slot);
+                    }
                     consecutive = 0;
                 }
                 catch (LoadError error) when (optional && !grip && slot.Emotion != "E00" &&
@@ -421,7 +441,7 @@ internal sealed class PetSession : IDisposable
                     Library.Fail(slot, error.Message);
                 }
                 readingSeat=false;
-                if (WantsWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
+                if (NeedWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
                 Changed?.Invoke(this);
                 if (feed.DelayMs > 0 && Next() != null) await Task.Delay(feed.DelayMs, ct);
             }
@@ -430,7 +450,7 @@ internal sealed class PetSession : IDisposable
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             Failure = error is LoadError known ? known.Message : "캐릭터를 불러올 수 없습니다.";
-            if (!Walking && WantsWalk)
+            if (!Walking && NeedWalk)
             {
                 resumeWalkOnRetry = true;
                 WantsWalk = false;
@@ -480,6 +500,7 @@ internal sealed class PetSession : IDisposable
         SetAirborne(false);
         CloseMenu(false);
         Actor.Space.Detach(Actor);
+        settings.SaveRefuge(Actor.Refuge);
         Rest.SetActive(false);
         surface!.Closed -= OnClosed;
         surface = null;
@@ -490,6 +511,7 @@ internal sealed class PetSession : IDisposable
 
     private void Detach()
     {
+        settings.SaveRefuge(Actor.Refuge);
         if (surface == null) return;
         SetAirborne(false);
         CloseMenu(false);
@@ -546,12 +568,17 @@ internal sealed class PetGroup : IDisposable
     }
     public MeetingSpace Space { get; }
     public Preferences Settings { get; }
+    public PlayPresence Presence { get; }
+    private PetSession? restingOriginal;
+    private int restingSlot;
+    private bool switching;
 
     public PetGroup(Func<PetSpec, IPetFeed>? feeds = null, Func<Frame[], int, IWalkSurface>? windows = null,
         Preferences? preferences = null, Func<PetSpec, IScheduleSource>? scheduleFactory = null, TimeProvider? time = null,
         Random? encounters = null)
     {
         Space = new MeetingSpace(encounters);
+        Presence = new PlayPresence(this);
         Settings = preferences ?? new Preferences();
         Space.MotionFps=Settings.MotionFps;
         schedules = scheduleFactory ?? (spec => new SchedulerSource(spec));
@@ -561,11 +588,21 @@ internal sealed class PetGroup : IDisposable
         makeWindow = windows ?? ((frames, lane) => new WalkWindow(frames, lane, scene));
     }
 
-    public void Configure(PetSpec[] specs, bool showViewer, bool startWalk)
+    private PetSession Create(PetSpec spec, int lane)
+    {
+        var pet = new PetSession(spec, lane, open(spec), makeWindow, Space, Settings, schedules(spec), clock);
+        pet.Changed += Report;
+        pet.DetailRequested += Reveal;
+        return pet;
+    }
+
+    public void Configure(PetSpec[] specs, bool showViewer, bool startWalk, Roster? roster = null)
     {
         if (specs.Length is < 1 or > 2 || specs.Length == 2 &&
             (specs[0].Matches(specs[1]) || (specs[0].Character is { } first && first.Id == specs[1].Character?.Id)))
             throw new ArgumentException("서로 다른 캐릭터를 한 명 또는 두 명 선택하세요.");
+        restingOriginal?.Dispose();
+        restingOriginal = null;
         var previous = Pets;
         var kept = previous.Where(p => specs.Any(p.Spec.Matches)).ToList();
         var slots = new List<PetSession>();
@@ -575,9 +612,7 @@ internal sealed class PetGroup : IDisposable
             if (pet == null)
             {
                 int lane = kept.Concat(slots).Any(p => p.Lane == 0) ? 1 : 0;
-                pet = new PetSession(spec, lane, open(spec), makeWindow, Space, Settings, schedules(spec), clock);
-                pet.Changed += Report;
-                pet.DetailRequested += Reveal;
+                pet = Create(spec,lane);
             }
             else
             {
@@ -593,18 +628,64 @@ internal sealed class PetGroup : IDisposable
         foreach (var removed in previous.Except(kept)) removed.Dispose();
         Pets = slots;
         if (!kept.Contains(Current)) Current = slots[0];
-        if (slots.Count == 2)
-        {
-            Space.Relationship = Settings.Relation(slots[0].ProfileId, slots[1].ProfileId);
-            Space.Range = Settings.Distance(slots[0].ProfileId, slots[1].ProfileId);
-        }
+        Presence.Bind(roster,specs);
+        RefreshPair();
         if (showViewer || startWalk) Settings.Save();
         viewer = showViewer;
         foreach (var pet in Pets)
         {
+            pet.BlockWalk(false);
             if (startWalk) pet.SetWalk(true);
             pet.View(viewer && pet == Current);
         }
+    }
+
+    private void RefreshPair()
+    {
+        if (Pets.Count != 2) return;
+        Space.Relationship = Settings.Relation(Pets[0].ProfileId, Pets[1].ProfileId);
+        Space.Range = Settings.Distance(Pets[0].ProfileId, Pets[1].ProfileId);
+    }
+
+    // Only one character is being played. Park that exact session so that
+    // restoring the user's selection also restores its cached art and settings.
+    internal void Substitute(int slot, PetSpec? replacement)
+    {
+        var slots = Pets.ToArray();
+        int focus = Array.IndexOf(slots,Current);
+        switching = true;
+        try
+        {
+            if (restingOriginal != null)
+            {
+                var outgoing = slots[restingSlot];
+                restingOriginal.SetWalk(outgoing.ResumeOriginal);
+                outgoing.Dispose();
+                slots[restingSlot] = restingOriginal;
+                restingOriginal = null;
+            }
+            if (replacement != null)
+            {
+                restingOriginal = slots[slot];
+                restingSlot = slot;
+                restingOriginal.Detail(false);
+                restingOriginal.View(false);
+                restingOriginal.BlockWalk(true);
+                slots[slot] = Create(replacement,restingOriginal.Lane);
+            }
+            Pets = slots;
+            Current = slots[focus];
+            RefreshPair();
+            for (int i=0;i<slots.Length;i++)
+            {
+                var pet = slots[i];
+                pet.BlockWalk(i==slot && replacement==null);
+                if (i==slot && restingOriginal!=null) pet.SetWalk(restingOriginal.WantsWalk);
+                pet.View(viewer && pet==Current);
+            }
+            Settings.Save();
+        }
+        finally { switching = false; }
     }
 
     // Both present and future members of this space use the same reference.
@@ -655,7 +736,10 @@ internal sealed class PetGroup : IDisposable
         Report(Current);
     }
 
-    private void Report(PetSession pet) => Changed?.Invoke(pet);
+    private void Report(PetSession pet)
+    {
+        if (!switching && pet!=restingOriginal) Changed?.Invoke(pet);
+    }
 
     public void SetViewer(bool visible)
     {
@@ -674,6 +758,9 @@ internal sealed class PetGroup : IDisposable
     public void Dispose()
     {
         RegisterGallery(0);
+        Presence.Dispose();
+        restingOriginal?.Dispose();
+        restingOriginal = null;
         DetailRequested = null;
         Changed = null;
         foreach (var pet in Pets) pet.Dispose();

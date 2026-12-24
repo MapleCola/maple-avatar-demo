@@ -3,7 +3,7 @@ using System;
 namespace Avatar;
 
 // One local input track per pet. A menu is a hold, not a drag or a social
-// encounter. It never changes the other pet's timer or requests more pictures.
+// encounter. Only seated expressions can request an extra picture on demand.
 internal sealed class HomeResponse
 {
     private enum Cue { None, Pending, Finished }
@@ -11,6 +11,7 @@ internal sealed class HomeResponse
     private double started = double.NaN, nextLook, speed;
     private Temper trait;
     private bool turn, hop;
+    private GreetingFrames? seatedFaces;
     public bool Reading { get; private set; }
     public bool Busy => Reading || cue!=Cue.None;
     public bool Celebrating => cue==Cue.Finished;
@@ -36,6 +37,8 @@ internal sealed class HomeResponse
     }
     public void Cancel()
     {
+        seatedFaces?.ReleaseSeatedFace();
+        seatedFaces=null;
         cue=Cue.None;
         started=double.NaN;
     }
@@ -47,7 +50,8 @@ internal sealed class HomeResponse
     }
     public Performance? Show(Walker pet, WalkTrack track, bool right, GreetingFrames kit, Random rng, double now)
     {
-        if (Reading) return new Performance(pet.X,0,new Pose(0,right,0),null);
+        var seat=pet.SeatedResponse ? kit.Seat:null;
+        if (Reading) return new Performance(pet.X,0,new Pose(0,right,0),seat,seat!=null);
         if (cue==Cue.None) return null;
         var route=pet.Route;
         bool room=track.Top-route.Platform.Work.Top>=26*route.Dpi &&
@@ -59,15 +63,13 @@ internal sealed class HomeResponse
             speed=Math.Clamp(pet.Tempo.Scale,.88,1.12)*(.93+.14*rng.NextDouble());
             turn=rng.Next(2)==0;
             trait=pet.Trait;
-            hop=trait==Temper.Lively && room && pet.CanJump;
+            hop=seat==null && trait==Temper.Lively && room && pet.CanJump;
         }
         double t=(now-started)*speed;
         bool done=cue==Cue.Finished;
         double length=done ? trait==Temper.Steady ? 2.10 : 1.74 : trait==Temper.Steady ? 1.30 : 1.03;
         if (t>=length || t<0) { Cancel();return null; }
-        var smile=kit.Slots[(int)Greeting.Smile].Frame;
-        var wink=kit.Slots[(int)Greeting.Wink].Frame;
-        Frame? face=null;
+        Greeting? mood=null;
         double up=0;
         bool look=right;
         if (!done)
@@ -79,14 +81,14 @@ internal sealed class HomeResponse
             };
             look=right!=glance;
             if (trait!=Temper.Steady && t is >.18 and <.52)
-                face=kit.Slots[(int)Greeting.Flustered].Frame;
+                mood=Greeting.Flustered;
         }
         else
         {
-            if (t>.13 && t<length-.20) face=smile ?? wink;
+            if (t>.13 && t<length-.20) mood=Greeting.Smile;
             if (trait==Temper.Lively)
             {
-                if (t is >=.20 and <.84) face=wink ?? smile;
+                if (t is >=.20 and <.84) mood=Greeting.Wink;
                 hop &= pet.CanJump && room;
                 if (hop)
                 {
@@ -95,8 +97,21 @@ internal sealed class HomeResponse
                 }
             }
             else if (trait==Temper.Calm && t>(turn ? .75 : .95) && t<1.46) look=!right;
-            else if (trait==Temper.Steady && t<.32) face=null;
+            else if (trait==Temper.Steady && t<.32) mood=null;
         }
-        return new Performance(pet.X,up,new Pose(MotionV4.Stand(t*1000),look,0),face,Gesture:true);
+        var pose=new Pose(MotionV4.Stand(t*1000),look,0);
+        if (seat!=null)
+        {
+            if (mood is {} kind)
+            {
+                seatedFaces=kit;
+                seat=kit.SeatedFace(kind) ?? seat;
+            }
+            return new Performance(pet.X,0,pose,seat,Perched:true,Gesture:true);
+        }
+        var face=mood is {} emotion ? kit.Slots[(int)emotion].Frame:null;
+        if (face==null && mood is Greeting.Smile or Greeting.Wink)
+            face=kit.Slots[(int)(mood==Greeting.Smile ? Greeting.Wink:Greeting.Smile)].Frame;
+        return new Performance(pet.X,up,pose,face,Gesture:true);
     }
 }

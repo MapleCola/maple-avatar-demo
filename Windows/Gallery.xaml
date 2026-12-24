@@ -53,6 +53,8 @@
       <TextBlock Text="캐릭터" Style="{StaticResource Note}" Margin="8,0,0,6"/>
       <StackPanel x:Name="PetCards"/>
       <Button x:Name="WalkButton" Margin="6,9,6,3" Click="ToggleWalk" FontSize="13"/>
+      <Button x:Name="GameShortcut" Margin="6,4,6,0" Click="ManageGame" Visibility="Collapsed" FontSize="12"
+        Content="플레이 캐릭터 지정됨" Foreground="{StaticResource Green}" Padding="5,3"/>
      </StackPanel>
     </ScrollViewer>
    </DockPanel>

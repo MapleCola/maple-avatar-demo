@@ -20,6 +20,8 @@ final class Studio:ObservableObject {
     @Published var reconnect=false
     @Published var keyNote=""
     @Published var choices=Set<Int>()
+    private(set) var confirmedChoices=Set<Int>()
+    @Published var gameNote=""
     var showViewer=false
     private var showingDetail=false
     private var portraitKey=0
@@ -40,8 +42,12 @@ final class Studio:ObservableObject {
     }
     var pet:Pet {info.people[min(info.people.count-1,focus)]}
     func refresh() {
-        guard let s=engine.snapshot() else{return}
-        if focus>=s.people.count {focus=0}
+        guard let s=engine.snapshot(), !s.people.isEmpty else{return}
+        let current=s.people.firstIndex(where:{$0.current}) ?? 0
+        if focus != current {focus=current}
+        if !info.people.indices.contains(current) || info.people[current].ticket != s.people[current].ticket {
+            expanded=nil;copiedTicket=nil;texture=nil;frameID=0
+        }
         if info != s {info=s}
         let key=s.portrait.first ?? 0
         if key != portraitKey {
@@ -112,6 +118,7 @@ final class Studio:ObservableObject {
         if (d[51]>0) != playing {playing=d[51]>0}
     }
     func samples(_ n:Int) {
+        clearGameSelection()
         cancel();editing(false);choices=[];pending=nil;focus=0
         engine.clear();engine.send(11,[Double(-n)])
         if !test {UserDefaults.standard.set(n,forKey:"robots")}
@@ -134,6 +141,7 @@ final class Studio:ObservableObject {
     }
     func forgetKey(){
         guard !test else{return}
+        clearGameSelection()
         pending=nil;fields.key="";choices=[]
         engine.send(21);automatic(false);refresh()
         keyNote=SecureKey.forget() ? "저장한 키와 연결 목록을 지웠어요. 현재 산책은 유지돼요." :
@@ -159,6 +167,7 @@ final class Studio:ObservableObject {
     }
     func roster(_ key:String,_ remember:Bool){
         guard !test,!key.isEmpty else{return}
+        clearGameSelection()
         choices=[];keyNote="";pending=remember ? key:nil
         guard engine.send(10,[],key)>0 else {
             pending=nil;keyNote="목록 조회를 시작하지 못했어요.";return
@@ -167,19 +176,50 @@ final class Studio:ObservableObject {
     }
     func useRoster(){
         guard (1...2).contains(choices.count) else{return}
+        if keepingGameSelection {page=0;return}
+        gameNote=""
         editing(false);engine.clear()
-        if engine.send(11,choices.sorted().map(Double.init))>0 {select(0);page=0}
+        if engine.send(11,choices.sorted().map(Double.init))>0 {
+            confirmedChoices=choices
+            select(0);page=0
+        }
     }
+    var keepingGameSelection:Bool {info.presence?.active==true && confirmedChoices==choices}
+
+    private func clearGameSelection() {
+        gameNote="";confirmedChoices=[]
+    }
+    func setPlayed(_ index:Int) {
+        guard let state=info.presence,state.available,
+              index == -1 || state.names.indices.contains(index) else{return}
+        gameNote=""
+        let result=engine.send(36,[Double(index)])
+        if result<=0 {gameNote="현재 산책 목록을 다시 확인해 주세요."}
+        refresh()
+    }
+    #if QA
+    func loadPresenceFixture(_ scenario:Int) {
+        guard test else{return}
+        clearGameSelection()
+        guard engine.send(38,[Double(scenario)])>0 else{return}
+        refresh()
+        choices=Set(info.names.indices.suffix(2))
+        confirmedChoices=choices
+        page=3
+    }
+    #endif
     func motionSpeed(_ fps:Int) {
         if engine.send(23,[Double(fps)])>0 {refresh()}
     }
-    func edit(_ apply:(inout Pet)->Void){
+    func edit(ticket:Int?=nil,_ apply:(inout Pet)->Void){
+        if let ticket, pet.ticket != ticket {return}
         var p=pet;apply(&p)
         let vals=[focus,p.trait,p.speed,p.size,p.fps,p.high ? 1:0,p.walk,p.jump,info.bond,info.range,0,p.life,p.climb]
         engine.send(6,vals.map(Double.init));refresh()
     }
     func field<T>(_ path:WritableKeyPath<Pet,T>)->Binding<T> {
-        Binding(get:{self.pet[keyPath:path]},set:{v in self.edit{$0[keyPath:path]=v}})
+        let ticket=pet.ticket
+        return Binding(get:{self.pet[keyPath:path]},set:{v in self.edit(ticket:ticket){$0[keyPath:path]=v}})
     }
     func all(_ walking:Bool) {
         for i in info.people.indices where info.people[i].walking != walking {engine.send(16,[Double(i),walking ? 1:0])}

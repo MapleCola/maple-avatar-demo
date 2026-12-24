@@ -52,6 +52,7 @@ final class Runtime {
         else {throw LaunchError.entry}
         call=unsafeBitCast(fn,to:Call.self)
         _=call(20,nil,0,unsafeBitCast(readPNG,to:UnsafeMutablePointer<UInt8>.self),0)
+        _=call(40,nil,0,unsafeBitCast(WindowExclusions.probeOwner,to:UnsafeMutablePointer<UInt8>.self),0)
         textures.countLimit=22; textures.totalCostLimit=22*360000
         let path=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!.appendingPathComponent("MapleAvatarMac/social-v1.json")
         let n = test ? 2 : UserDefaults.standard.integer(forKey:"robots")==1 ? 1:2
@@ -134,6 +135,15 @@ struct Pet:Decodable,Equatable {
     let status:String
     let refreshing,refreshable,complete:Bool
     let rows:[ProgressLine]
+    var blocked:Bool?=nil
+    var waitingForGame:Bool {walking && blocked==true}
+}
+struct PlayerPresence:Decodable,Equatable {
+    let available:Bool
+    let manual:Int
+    let status:String
+    let names:[String]
+    var active:Bool {available && names.indices.contains(manual)}
 }
 struct Snapshot:Decodable,Equatable {
     let availableUpdate:String?
@@ -143,4 +153,5 @@ struct Snapshot:Decodable,Equatable {
     let drag,trayNotice,rememberNewKey,saved,busy:Bool
     let message:String
     let names,motions:[String],counts:[Int]
+    var presence:PlayerPresence?=nil
 }

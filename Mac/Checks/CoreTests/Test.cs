@@ -1,15 +1,30 @@
 namespace Avatar;
 internal static partial class Checks {
   static int passed;
-  static void Check(bool ok,string msg) { if(!ok)throw new Exception(msg);passed++;Console.WriteLine("PASS "+msg); }
+  internal static void Check(bool ok,string msg) { if(!ok)throw new Exception(msg);passed++;Console.WriteLine("PASS "+msg); }
   public static void Run(){
      var cases=new Dictionary<string,Action>{
+         ["window-policy"]=CheckWindowPolicy,
+         ["corner-meeting"]=CheckCornerMeeting,
+         ["corner-rest"]=CornerRestChecks.Run,
          ["surface-occlusion"]=CheckSurfaceOcclusion,
+         ["popup-lift"]=CheckPopupLift,
+         ["pull-down"]=CheckPullDown,
+         ["active-window"]=CheckActiveWindow,
+         ["game-mask"]=CheckGameMask,
+         ["user-pace"]=CheckUserPace,
          ["display-retention"]=CheckDisplayRetention,
          ["frame-visibility"]=CheckFrameVisibility,
          ["tap-gate"]=CheckTapGate,["tap-variety"]=CheckTapVariety,
+         ["seated-faces"]=CheckSeatedFaces,
+         ["seated-expressions"]=CheckSeatedExpressions,
          ["dream-supply"]=CheckDreamSupply,["dream-fallback"]=CheckDreamFallback,
          ["load-recovery"]=CheckLoadRecovery,
+         ["favorite-place"]=CheckFavoritePlace,
+         ["refuge-arrival"]=CheckRefugeArrival,
+         ["refuge-seat"]=CheckRefugeSeat,
+         ["nap-spacing"]=CheckNapSpacing,
+         ["presence"]=CheckPresence,
          ["checklist"]=CheckChecklist,
          ["scheduler"]=CheckScheduler,["home-gestures"]=CheckHomeGestures,["key-default"]=CheckKeyDefault,["update"]=CheckUpdate,["tray-notice"]=CheckTrayNotice,["drop"]=CheckRelease,["window-drop"]=CheckMovedWindow,["tempo"]=CheckTempo,["stories"]=CheckStories,["pair-timing"]=CheckPairTiming,["motivation"]=CheckMotivation,["life-frequency"]=CheckLifeFrequency,
          ["distance"]=CheckDistantWalk,["encounters"]=CheckEncounters,["cooldown"]=CheckGreetingCooldown,["storage"]=CheckDistanceStorage,["pass"]=CheckPassing,["life"]=CheckLifeRelations,["roam"]=CheckPairRoam,["skips"]=CheckSkips,

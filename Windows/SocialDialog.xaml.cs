@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -7,10 +8,12 @@ namespace Avatar;
 public partial class SocialDialog : Window
 {
     private readonly PetGroup group;
+    private readonly PetSession[] editing;
     internal SocialDialog(PetGroup group)
     {
         InitializeComponent();
         this.group = group;
+        editing = group.Pets.ToArray();
         MaxHeight = SystemParameters.WorkArea.Height - 12;
         void Fill(int i, TextBlock label, ComboBox chooser)
         {
@@ -94,6 +97,13 @@ public partial class SocialDialog : Window
 
     private void Apply(object sender, RoutedEventArgs e)
     {
+        if (!editing.SequenceEqual(group.Pets))
+        {
+            Warning.Text = "산책 캐릭터가 바뀌었습니다. 창을 닫고 다시 설정해 주세요.";
+            Warning.Visibility = Visibility.Visible;
+            ApplyButton.IsEnabled = false;
+            return;
+        }
         SaveChoices();
         if (group.Settings.Saved || Warning.IsVisible) DialogResult = true;
         else

@@ -11,6 +11,7 @@ internal static partial class Checks
     // Offline WPF harness. Exercise the same controls as the sidebar and tray.
     private static async Task CheckStudio()
     {
+        CheckPresencePanel();
         using var group = new PetGroup(windows: (f,i) => new Surface(f,i));
         TrayCommands? tray = null;
         int restores = 0;
@@ -114,5 +115,61 @@ internal static partial class Checks
                 "a stale menu for a removed pet never opens a replacement");
         }
         finally { studio.ExitApp(); }
+    }
+
+    private static void CheckPresencePanel()
+    {
+        using var group = new PetGroup(_ => new SampleFeed(false), (f,i) => new Surface(f,i),
+            scheduleFactory: _ => new SchedulerSource(new PetSpec(null)));
+        Character[] characters = [
+            new("a","파란달","테스트","아델",284), new("b","한라별","테스트","아크",290),
+            new("c","여울","테스트","아크메이지",263), new("d","하늘빛","테스트","팔라딘",259)
+        ];
+        var roster = new Roster("offline",characters);
+        var selected = characters.Skip(2).Select(roster.Choose).ToArray();
+        group.Configure(selected.Select(c => new PetSpec(c)).ToArray(), false, true, roster);
+        var panel = new ConnectionPanel(roster,selected:selected);
+        group.Presence.Changed += panel.RefreshPresence;
+        try
+        {
+            panel.BindPresence(group);
+            panel.Measure(new Size(438,338));
+            panel.Arrange(new Rect(0,0,438,338));
+            panel.UpdateLayout();
+            Check(panel.PresenceBox.Visibility==Visibility.Visible && panel.GameRoles.Items.Count==5 &&
+                  !panel.GameAssign.IsEnabled && panel.GameRoles.ActualWidth>130 && !panel.KeepsPresence,
+                "presence is opt-in and manual selection fits the narrow panel");
+            panel.GameRoles.SelectedIndex=3;
+            var editing=new SocialDialog(group);
+            panel.GameAssign.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(group.Presence.ManualIndex==2 && group.Pets[0].Spec.Name=="한라별" &&
+                  panel.GameReset.Visibility==Visibility.Visible && panel.KeepsPresence &&
+                  panel.SelectedPets().Select(p=>p.Name).SequenceEqual(["여울","하늘빛"]),
+                "manual exclusion chooses the highest level while preserving original checks");
+            editing.ApplyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!editing.ApplyButton.IsEnabled && editing.Warning.Visibility==Visibility.Visible,
+                "an edit started on the original pet cannot overwrite a replacement");
+            editing.Close();
+            panel.GameReset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!panel.KeepsPresence && group.Pets[0].Spec.Name=="여울" &&
+                  panel.GameRoles.SelectedIndex==0 && !panel.GameAssign.IsEnabled,
+                "manual clear restores original walker and selection control");
+            panel.GameRoles.SelectedIndex=4;
+            panel.GameAssign.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(group.Presence.ManualIndex==3 && panel.KeepsPresence &&
+                  group.Pets[0].Spec.Name=="여울" && group.Pets[1].Spec.Name=="한라별" &&
+                  panel.GameStatus.Text.Contains("하늘빛"),
+                "the other manual choice updates its own slot and status");
+            panel.ReturnToEntry();
+            Check(!group.Presence.Available && group.Presence.ManualIndex==-1 &&
+                  group.Pets[0].Spec.Name=="여울" && group.Pets[1].Spec.Name=="하늘빛" &&
+                  panel.GameRoles.ItemsSource==null && panel.InvalidatePrevious,
+                "new credentials clear the presence roster and restore the original walker");
+        }
+        finally
+        {
+            group.Presence.Changed -= panel.RefreshPresence;
+            panel.Close();
+        }
     }
 }

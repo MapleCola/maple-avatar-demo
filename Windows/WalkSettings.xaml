@@ -159,7 +159,10 @@
     </DockPanel>
    </StackPanel>
    <Border Height="1" Margin="0,13" Background="{StaticResource Line}"/>
-   <TextBlock Text="앱 전체" Style="{StaticResource Section}" Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
+   <DockPanel Margin="0,0,0,9">
+    <Button Name="WindowRulesButton" DockPanel.Dock="Right" Content="창 블랙리스트…" FontSize="13" MinHeight="28" Padding="10,4"/>
+    <TextBlock Text="앱 전체" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
+   </DockPanel>
    <DockPanel>
     <Label Content="모션 속도" Target="{Binding ElementName=Rate}"/>
     <ListBox Name="Rate" AutomationProperties.Name="전체 캐릭터 모션 속도"/>

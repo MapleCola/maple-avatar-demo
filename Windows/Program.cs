@@ -17,6 +17,7 @@ internal static class Program
         }
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         bool isolated = args.Contains("--sample") && args.Contains("--sample-check");
+        WindowRules.Start(args.Contains("--sample") || args.Contains("--sample-check") || args.Contains("--verify"));
         var preferences = isolated
             ? new Preferences(System.IO.Path.Combine(AppContext.BaseDirectory, "sample-check.json"))
             : args.Contains("--verify") ? null : Preferences.Local();
@@ -33,7 +34,6 @@ internal static class Program
             timeout.Start();
         }
         window.UpdateButton.IsEnabled = !isolated && !args.Contains("--verify");
-        window.HomePage.Scouter.IsEnabled = window.UpdateButton.IsEnabled;
         app.MainWindow = window;
         window.Loaded += Start;
         app.Run(window);

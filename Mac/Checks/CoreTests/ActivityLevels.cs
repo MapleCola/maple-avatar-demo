@@ -13,13 +13,14 @@ internal static partial class Checks
                 Intensity.Off,climbing?Intensity.High:Intensity.Off);
             h.Wait(()=>climbing ? h.At.Climbing?.Pose.Phase is RailPhase.Rope or RailPhase.Ladder :
                 h.At.Foot.Mode==TravelMode.Jump);
-            Check(DirectDrag.CanPress(h.Actor) && !DirectDrag.Available(h.Actor),
-                $"in transit accepts taps only, climbing={climbing}");
-            h.Actor.Tap(h.Actor.X,h.Time);
+            Check(DirectDrag.CanPress(h.Actor) && DirectDrag.Available(h.Actor),
+                $"window ascent accepts both taps and drags, climbing={climbing}");
+            var (press,p)=PressBody(h);
+            press.Finish(h.Actor,h.Motion,h.Scene,new(p.X+2,p.Y+2),h.Time);
             h.Wait(()=>h.At.Action.Gesture,140);
             Check(h.At.Foot.Mode==TravelMode.Walking && !h.Actor.AwaitingLanding && !h.At.Climbing.HasValue &&
-                !h.Actor.Rails.Active && !h.Actor.Booking.HasValue,
-                $"safe landing before responding to airborne click, climbing={climbing}");
+                !h.Actor.Rails.Active && !h.Actor.Booking.HasValue && !h.Space.Avoids(w.Windows[0].Target),
+                $"airborne tap reacts after safe landing without blocking the window, climbing={climbing}");
             h.Wait(()=>!h.Actor.Touching,70);
         }
         var area=new DesktopArea(new Rect(0,0,1600,830),1);
@@ -84,6 +85,8 @@ internal static partial class Checks
         var rest=new RestFrames(cache);
         rest.Store(rest.Seat,Sample.Make(rest.Seat));
         rest.Store(rest.Expressions[3],Sample.Make(rest.Expressions[3]));
+        var seatedSmile=rest.SeatedSlot(Greeting.Smile)!;
+        rest.Store(seatedSmile,Sample.Make(seatedSmile));
         int prior=-1;
         for(int level=0;level<=5;level++) {
             var cycle=new WalkCycle(0,new Random(72));
@@ -94,7 +97,7 @@ internal static partial class Checks
                 if(step.Extra!=previousPosture) changes++;
                 previousPosture=step.Extra;
             }
-            Check(level==0 ? changes==0 : changes>prior,$"idle posture frequency at level {level}");
+            Check(level==0 ? changes==0 : changes>prior,$"idle expression frequency at level {level}");
             prior=changes;
         }
         foreach(int id in new[]{6,8,9})

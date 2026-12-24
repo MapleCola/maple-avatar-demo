@@ -129,8 +129,10 @@ public partial class Gallery
     {
         if (picker != null) return;
         group.Space.SetMove(false, 0);
-        var selected = group.Pets.Select(p => p.Spec.Character).OfType<Selection>().ToArray();
+        var selected = group.Presence.Available ? group.Presence.Originals.Select(p => p.Character).OfType<Selection>().ToArray() :
+            group.Pets.Select(p => p.Spec.Character).OfType<Selection>().ToArray();
         picker = new ConnectionPanel(roster, selected: selected, saved: savedKey, automatic: automaticLookup, settings: group.Settings);
+        if (roster!=null && group.Presence.Available) picker.BindPresence(group);
         automaticLookup = false;
         picker.Confirmed += AcceptSelection;
         ConnectHost.Content = picker;
@@ -139,6 +141,7 @@ public partial class Gallery
     private void AcceptSelection()
     {
         if (picker == null || picker.Choices.Length == 0) return;
+        if (picker.Roster!=null && picker.KeepsPresence) { Navigate(StudioPage.Home); return; }
         var choices = picker.Choices;
         var next = picker.Roster;
         bool onlyWalk = walkAfterLookup;
