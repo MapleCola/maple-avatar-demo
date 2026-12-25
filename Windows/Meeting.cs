@@ -8,6 +8,7 @@ internal enum Greeting { Smile, Wink, Cheer, Glare, Flustered }
 
 internal sealed class GreetingFrames(RestFrames rest)
 {
+    internal RestFrames Rest=>rest;
     public ClimbFrames Rails => rest.Rails;
     public Frame? Seat=>rest.Sitting;
     public Slot? SeatedSlot(Greeting kind)=>rest.SeatedSlot(kind);
@@ -93,6 +94,8 @@ internal readonly record struct Platform(nint Window, Rect Work, double Floor)
 }
 internal readonly record struct Corridor(Platform Platform, double Left, double Right, double Radius, double Dpi)
 {
+    public Rect Monitor {get;init;}
+    internal DesktopArea FloorArea=>new(Platform.Work,Dpi,Monitor:Monitor);
     public double Center => (Left + Right) * .5;
     public double Clamp(double x) => Right - Left >= 2 * Radius
         ? Math.Clamp(x, Left + Radius, Right - Radius) : Center;
@@ -104,7 +107,7 @@ internal readonly record struct Corridor(Platform Platform, double Left, double 
         double left = ledge ? Math.Max(work.Left, frame.Left) : work.Left;
         double right = ledge ? Math.Min(work.Right, frame.Right) : work.Right;
         return new(new(ledge ? desktop.Target : 0, work, path.Top + path.AnchorY), left, right,
-            Math.Min(path.Width / 2 + 3 * desktop.Dpi, (right - left) * .5), desktop.Dpi);
+            Math.Min(path.Width / 2 + 3 * desktop.Dpi, (right - left) * .5), desktop.Dpi) {Monitor=desktop.Monitor};
     }
 }
 
@@ -114,41 +117,102 @@ internal enum NoticeRange { Close, Normal, Wide }
 
 internal sealed partial class MeetingSpace(Random? chance = null)
 {
-    // One decision per entry, shared by both walkers and independent of drawing speed.
+    internal const int MaxPets=6;
+    private const double QuietSeconds=30;
     private readonly Random encounters = chance ?? new Random();
-    private double nextGreeting;
-    private const double QuietSeconds = 30;
-    // Freeze eligibility at entry. If the deadline passes while still together,
-    // even a separate rest animation must wait for a fresh approach.
-    private double? enteredAt;
-    internal bool QuietEncounter(double now) => (enteredAt ?? now) < nextGreeting;
+    private readonly Walker?[] actors = new Walker?[MaxPets];
+    private readonly Walker?[] partners = new Walker?[MaxPets];
+
+    // Slots can be sparse after a re-selection. Keep pair history separate
+    // from the active partner so two unrelated greetings never block each other.
+    private struct Encounter
+    {
+        public double? Entered;
+        public double Began, Next, NextCorner;
+        public int Greetings, CornerTurns;
+        public bool InCorner;
+        public Bond CornerBond;
+        public MapleMeeting? Meeting;
+    }
+    private readonly Encounter[] history=new Encounter[MaxPets*MaxPets];
+    private readonly (Bond Bond, NoticeRange Range)?[] preferences=new (Bond,NoticeRange)?[MaxPets*MaxPets];
+    private static int PairIndex(int a,int b) => a<b ? a*MaxPets+b : b*MaxPets+a;
+    private ref Encounter Pair(Walker a,Walker b) => ref history[PairIndex(a.Lane,b.Lane)];
+    public Walker? At(int lane) => (uint)lane<MaxPets ? actors[lane] : null;
+    public void SetPair(int laneA,int laneB,Bond bond,NoticeRange range)
+    {
+        if ((uint)laneA>=MaxPets || (uint)laneB>=MaxPets || laneA==laneB)
+            throw new ArgumentException("서로 다른 두 캐릭터를 선택하세요.");
+        preferences[PairIndex(laneA,laneB)]=(bond,range);
+    }
+    internal Bond RelationFor(Walker a,Walker b) =>
+        Plan.Automatic ? Pair(a,b).Meeting?.Bond ?? Bond.Friend :
+            preferences[PairIndex(a.Lane,b.Lane)]?.Bond ?? Relationship;
+    internal NoticeRange RangeFor(Walker a,Walker b) =>
+        Plan.Automatic ? NoticeRange.Normal : preferences[PairIndex(a.Lane,b.Lane)]?.Range ?? Range;
+    internal bool QuietEncounter(Walker a, Walker b, double now)
+    {
+        ref var pair=ref Pair(a,b);
+        return (pair.Entered ?? now)<pair.Next;
+    }
     public int MotionFps {get; internal set;}=MotionTempo.Default;
     public NoticeRange Range { get; set; } = NoticeRange.Normal;
     public int Encounters { get; private set; }
     public int Rolls { get; private set; }
     public double NoticeDistance(Walker a, Walker b) =>
-        Threshold(a,b) * (Range switch { NoticeRange.Close => 1, NoticeRange.Wide => 2, _ => 1.5 });
+        Threshold(a,b) * (RangeFor(a,b) switch { NoticeRange.Close => 1, NoticeRange.Wide => 2, _ => 1.5 });
 
-    private readonly Walker?[] actors = new Walker?[2];
-    // A pull-down belongs to the window, not to either walker, its frame or its app.
-    // Releases share the motion clock and have equal duration, so expiry is FIFO.
-    private readonly List<(nint Window,double Until,uint? Owner)> pausedWindows = new();
-    private double nextOwnerCheck;
+    // Only the ten-minute histories expire in release order. A newer first
+    // pull can unlock long before an older fourth pull on another window.
+    private const int PullMemory=600;
+    private readonly record struct WindowPull(nint Window,uint? Owner,double Released,int Count)
+    {
+        internal double Until=>Released+(Count switch {1=>60,2=>180,3=>300,_=>600});
+    }
+    private readonly List<WindowPull> pulls=new();
+    private double pullClock,nextOwnerCheck;
+
+    private void AdvancePullClock(double now)
+    {
+        pullClock=pulls.Count==0 ? now : Math.Max(now,pullClock);
+        int expired=0;
+        while (expired<pulls.Count && pullClock>=pulls[expired].Released+PullMemory)expired++;
+        if(expired>0)pulls.RemoveRange(0,expired);
+    }
     public bool Avoids(nint window)
     {
-        foreach (var entry in pausedWindows)
-            if (entry.Window==window) return true;
+        if(Plan.Protects(window))return true;
+        foreach(var entry in pulls)
+            if(entry.Window==window)return pullClock<entry.Until;
         return false;
     }
     public void PulledDown(nint window,double now,Scene scene,uint? atGrip)
     {
-        if (window==0 || atGrip==0) return;
+        if(window==0 || atGrip==0 || !double.IsFinite(now))return;
+        AdvancePullClock(now);
         var current=scene.WindowOwner(window);
-        if (current==0 || current.HasValue && atGrip.HasValue && current!=atGrip) return;
-        for (int i=0;i<pausedWindows.Count;i++)
-            if (pausedWindows[i].Window==window) { pausedWindows.RemoveAt(i); break; }
-        if (pausedWindows.Count==0) nextOwnerCheck=now+1;
-        pausedWindows.Add((window,now+300,atGrip??current));
+        bool invalid=current==0 || current.HasValue && atGrip.HasValue && current!=atGrip;
+        uint? owner=current??atGrip;
+        int count=1;
+        for(int i=0;i<pulls.Count;i++)
+        {
+            var last=pulls[i];
+            if(last.Window!=window)continue;
+            // Keep a known owner across a transient missing observation.
+            // A confirmed replacement never inherits even a dormant history.
+            bool replaced=owner.HasValue && last.Owner.HasValue && owner!=last.Owner;
+            if(invalid && current!=0 && !replaced)return;
+            if(!replaced)
+            {
+                count=Math.Min(4,last.Count+1);
+                owner??=last.Owner;
+            }
+            pulls.RemoveAt(i);
+            break;
+        }
+        if(invalid)return;
+        if(pulls.Count==0)nextOwnerCheck=pullClock+1;
+        pulls.Add(new(window,owner,pullClock,count));
         foreach (var pet in actors)
         {
             if (pet==null || (pet.Rail?.Area.Target!=window && pet.Booking?.Id!=window)) continue;
@@ -157,7 +221,7 @@ internal sealed partial class MeetingSpace(Random? chance = null)
         }
     }
 
-    private double began, expires;
+    private double expires;
     private Walker? drag;
     private double grabOffset;
     public Bond Relationship { get; set; }
@@ -175,7 +239,7 @@ internal sealed partial class MeetingSpace(Random? chance = null)
     {
         if (!DirectDrag || Moving || actors[actor.Lane]!=actor ||
             actor is not { Ready:true, Idle:false, Occluded:false, DragWindow:not null }) return false;
-        EndGreeting(now);
+        EndGreeting(actor,now);
         Moving=true;
         expires=now+20;
         if (!Grab(actor,x,now)) { SetMove(false,now); return false; }
@@ -188,52 +252,59 @@ internal sealed partial class MeetingSpace(Random? chance = null)
     public bool IsHeld(Walker actor) => drag == actor;
     public void Expire(double now,Scene? scene=null)
     {
-        while (pausedWindows.Count>0 && now>=pausedWindows[0].Until) pausedWindows.RemoveAt(0);
-        // Both walkers share a single poll. Query just the selected handles,
-        // independent of the on-screen list, frame geometry and z-order.
-        if (scene!=null && pausedWindows.Count>0 && now>=nextOwnerCheck)
+        if(pulls.Count>0)AdvancePullClock(now);
+        // All walkers share the owner check, including the interval when
+        // climbing is allowed again but a subsequent pull still counts.
+        if (scene!=null && pulls.Count>0 && pullClock>=nextOwnerCheck)
         {
-            nextOwnerCheck=now+1;
-            for (int i=pausedWindows.Count-1;i>=0;i--)
+            nextOwnerCheck=pullClock+1;
+            for (int i=pulls.Count-1;i>=0;i--)
             {
-                var item=pausedWindows[i];
+                var item=pulls[i];
                 if (scene.WindowOwner(item.Window) is not { } owner) continue;
-                if (owner==0 || item.Owner.HasValue && item.Owner!=owner) pausedWindows.RemoveAt(i);
-                else if (!item.Owner.HasValue) pausedWindows[i]=(item.Window,item.Until,owner);
+                if (owner==0 || item.Owner.HasValue && item.Owner!=owner) pulls.RemoveAt(i);
+                else if (!item.Owner.HasValue) pulls[i]=item with {Owner=owner};
             }
         }
         if (Moving && now >= expires) SetMove(false, now);
     }
-    public bool Reacting { get; private set; }
+    private int activePairs;
+    public bool Reacting => activePairs>0;
+    public bool IsReacting(Walker actor) => At(actor.Lane)==actor && partners[actor.Lane]!=null;
     public int Count { get; private set; }
-    public int Registered => (actors[0] == null ? 0 : 1) + (actors[1] == null ? 0 : 1);
+    public int Registered { get; private set; }
     public event Action? ModeChanged;
     public static double Clock => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
 
     public void Attach(Walker actor)
     {
-        actors[actor.Lane] = actor;
+        if ((uint)actor.Lane>=MaxPets || actor.Space!=this) throw new ArgumentException(nameof(actor));
+        if (actors[actor.Lane] is {} previous)
+        {
+            if (previous==actor) return;
+            Detach(previous);
+        }
+        actors[actor.Lane]=actor;
+        Registered++;
         actor.Reset();
     }
     public void Detach(Walker actor)
     {
-        if (actors[actor.Lane] != actor) return;
-        SetMove(false, 0);
-        EndGreeting(0);
-        actors[actor.Lane] = null;
+        if (At(actor.Lane)!=actor) return;
+        if (drag==null || drag==actor) SetMove(false,0);
+        EndGreeting(actor,0);
+        actors[actor.Lane]=null;
+        Registered--;
         actor.Reset();
-        enteredAt = null;
-        Count = Encounters = Rolls = 0;
-        nextGreeting = 0;
-        CornerGreetings=0;
-        nextCornerGreeting=0;
+        for(int i=0;i<MaxPets;i++) history[PairIndex(actor.Lane,i)]=default;
+        if(Registered<2) Count=Encounters=Rolls=CornerGreetings=0;
     }
 
     public void SetMove(bool value, double now)
     {
         value &= Registered > 0;
         if (Moving == value) return;
-        if (value) EndGreeting(now);
+        if (value) foreach(var pet in actors) if(pet!=null) EndGreeting(pet,now);
         drag?.Faces.End();
         drag = null;
         Moving = value;
@@ -248,7 +319,7 @@ internal sealed partial class MeetingSpace(Random? chance = null)
             return false;
         drag = actor;
         actor.StartGrip();
-        Other(actor)?.SetInteractive(false);
+        foreach (var pet in actors) if(pet!=null && pet!=actor) pet.SetInteractive(false);
         grabOffset = x - actor.X;
         return true;
     }
@@ -256,8 +327,9 @@ internal sealed partial class MeetingSpace(Random? chance = null)
     {
         if (drag != actor || !double.IsFinite(x)) return;
         actor.X = actor.Route.Clamp(x - grabOffset);
-        if (Other(actor) is { Ready: true } peer && actor.Route.Aligned(peer.Route) &&
-            Math.Abs(actor.X - peer.X) > ReleaseDistance(actor, peer)) enteredAt = null;
+        foreach (var peer in actors)
+            if (peer is {Ready:true} && peer!=actor && actor.Route.Aligned(peer.Route) &&
+                Math.Abs(actor.X-peer.X)>ReleaseDistance(actor,peer)) Pair(actor,peer).Entered=null;
     }
     public void Drop(Walker actor, double x, double now)
     {
@@ -267,7 +339,21 @@ internal sealed partial class MeetingSpace(Random? chance = null)
         Evaluate(actor, now);
     }
 
-    public Walker? Other(Walker actor) => actors[1 - actor.Lane];
+    public Walker? Other(Walker actor)
+    {
+        if (IsReacting(actor)) return partners[actor.Lane];
+        Walker? nearest=null;
+        double best=double.PositiveInfinity;
+        foreach(var peer in actors)
+        {
+            if (peer==null || peer==actor || peer.InHome) continue;
+            if (Registered==2) return peer;
+            if (!peer.Ready || !actor.Route.Aligned(peer.Route)) continue;
+            double distance=Math.Abs(actor.X-peer.X);
+            if(distance<best) { nearest=peer;best=distance; }
+        }
+        return nearest;
+    }
     public static double Threshold(Walker a, Walker b) => (a.Route.Radius + b.Route.Radius) * .92;
     // A short recoil during a shy greeting is still part of the same encounter.
     private double ReleaseDistance(Walker a, Walker b)
@@ -276,93 +362,162 @@ internal sealed partial class MeetingSpace(Random? chance = null)
         double span = a.Route.Right - a.Route.Left - a.Route.Radius - b.Route.Radius;
         return near + Math.Min(72 * a.Route.Dpi, Math.Max(0, span - near) * .65);
     }
-    internal void EndGreeting(double now)
+    private void BeginGreeting(Walker a, Walker b, double now, bool corner)
     {
-        if (!Reacting) return;
-        Reacting = false;
-        if (CornerGreeting)
+        partners[a.Lane]=b;
+        partners[b.Lane]=a;
+        activePairs++;
+        ref var pair=ref Pair(a,b);
+        pair.Began=now;
+        pair.InCorner=corner;
+        pair.Meeting=Plan.Automatic ? DrawMeeting(a,b,corner) : null;
+        if (corner) cornerPairs++;
+    }
+
+    // A neighbour can displace both partners in the same direction. Keep
+    // the pair together, but give them their full reply after the last step.
+    internal void GreetingStep(Walker actor,double now)
+    {
+        if (!IsReacting(actor) || partners[actor.Lane] is not {} peer) return;
+        Pair(actor,peer).Began=now;
+        actor.WaitToReply(now);
+        peer.WaitToReply(now);
+    }
+
+    internal void EndGreeting(Walker actor,double now)
+    {
+        if (At(actor.Lane)!=actor || partners[actor.Lane] is not {} peer) return;
+        ref var pair=ref Pair(actor,peer);
+        partners[actor.Lane]=partners[peer.Lane]=null;
+        activePairs--;
+        if (pair.InCorner)
         {
-            CornerGreeting=false;
-            nextCornerGreeting=now+CornerPause;
+            cornerPairs--;
+            pair.InCorner=false;
+            pair.NextCorner=now+CornerPause(pair);
         }
-        nextGreeting = now + QuietSeconds;
-        foreach (var actor in actors) actor?.Leave();
+        pair.Next=now+QuietSeconds;
+        pair.CornerBond=default;
+        pair.Meeting=null;
+        actor.Leave();
+        peer.Leave();
     }
 
     public void Evaluate(Walker actor, double now)
     {
         Expire(now);
-        if (drag == actor && actor.Idle) SetMove(false, now);
-        var peer = Other(actor);
-        if (peer == null || !actor.Ready || !peer.Ready)
+        if (drag==actor && actor.Idle) SetMove(false,now);
+        if (!actor.Ready || At(actor.Lane)!=actor) return;
+        // Finish an existing exchange with its original partner. A third
+        // passerby can neither take the partner's place nor end the exchange.
+        if (partners[actor.Lane] is {} partner)
         {
-            if (CornerGreeting) EndGreeting(now);
+            EvaluatePair(actor,partner,now);
             return;
         }
-        if (peer.Route.Platform != actor.Route.Platform)
+        if (Registered<2 || Moving || actor.InHome) return;
+        Walker? nearest=null;
+        double best=double.PositiveInfinity;
+        foreach (var peer in actors)
         {
-            if (!actor.InTransit && !peer.InTransit && !Moving) enteredAt = null;
-            EndGreeting(now);
+            if (peer is not {Ready:true,InHome:false} || peer==actor) continue;
+            ref var pair=ref Pair(actor,peer);
+            if (peer.Route.Platform!=actor.Route.Platform)
+            {
+                if(!actor.InTransit && !peer.InTransit) pair.Entered=null;
+                continue;
+            }
+            if (!actor.Route.Aligned(peer.Route)) continue;
+            double distance=Math.Abs(actor.X-peer.X);
+            if (pair.Entered.HasValue && distance>ReleaseDistance(actor,peer)) pair.Entered=null;
+            if (partners[peer.Lane]!=null) continue;
+            if (actor.Corner.PartnerLane>=0 && actor.Corner.PartnerLane!=peer.Lane) continue;
+            if (distance<best) { nearest=peer; best=distance; }
+        }
+        if (nearest!=null) EvaluatePair(actor,nearest,now);
+    }
+
+    private void EvaluatePair(Walker actor, Walker peer, double now)
+    {
+        ref var pair=ref Pair(actor,peer);
+        if (!peer.Ready || peer.Route.Platform!=actor.Route.Platform)
+        {
+            if (!actor.InTransit && !peer.InTransit && !Moving) pair.Entered=null;
+            EndGreeting(actor,now);
             return;
         }
         // The two callbacks may see different revisions of one window for a tick.
         if (!actor.Route.Aligned(peer.Route))
         {
-            if (CornerGreeting) EndGreeting(now);
+            if (pair.InCorner || pair.Meeting.HasValue) EndGreeting(actor,now);
             return;
         }
-        double distance = Math.Abs(actor.X - peer.X);
-        double near = Threshold(actor, peer);
-        if (Moving || actor.Touching || peer.Touching || actor.Options.Lifestyle==Intensity.Off ||
-            peer.Options.Lifestyle==Intensity.Off || actor.Idle || peer.Idle || actor.InTransit || peer.InTransit ||
+        double distance=Math.Abs(actor.X-peer.X);
+        double near=Threshold(actor,peer);
+        if ((Moving && (!Dragging || drag==actor || drag==peer)) || actor.Touching || peer.Touching ||
+            actor.Options.Lifestyle==Intensity.Off || peer.Options.Lifestyle==Intensity.Off ||
+            actor.Idle || peer.Idle || actor.InTransit || peer.InTransit ||
             actor.Occluded || peer.Occluded || actor.PassingBehind || peer.PassingBehind ||
-            actor.Dozing || peer.Dozing)
+            actor.Dozing || peer.Dozing || !AllowsMeeting(actor,peer,now,pair.Meeting))
         {
-            EndGreeting(now);
+            EndGreeting(actor,now);
             return;
         }
-        if (EvaluateCorner(actor,peer,distance,now)) return;
-        if (Reacting)
+        if (EvaluateCorner(actor,peer,distance,now,ref pair)) return;
+        if (IsReacting(actor))
         {
-            if (now - began >= 2.05) EndGreeting(now);
+            if (now-pair.Began>=(pair.Meeting?.Duration ?? 2.05)) EndGreeting(actor,now);
             return;
         }
-        if (enteredAt.HasValue)
+        if (pair.Entered.HasValue || distance>NoticeDistance(actor,peer)) return;
+        var left = actor.X<peer.X || actor.X==peer.X && actor.Lane>peer.Lane ? actor : peer;
+        var right = left==actor ? peer : actor;
+        // Only restore minimum clearance after an overlap, leaving room for
+        // stationary neighbours on either side of this pair.
+        double lower=left.Route.Left+left.Route.Radius+near/2;
+        double upper=right.Route.Right-right.Route.Radius-near/2;
+        if (Plan.Automatic && Plan.Target is {Target:not 0} target)
         {
-            if (distance > ReleaseDistance(actor, peer)) enteredAt = null;
-            return;
+            BoundCentre(left,target,-near/2,ref lower,ref upper);
+            BoundCentre(right,target,near/2,ref lower,ref upper);
         }
-        if (distance > NoticeDistance(actor, peer)) return;
-        var left = actor.X < peer.X || actor.X == peer.X && actor.Lane == 1 ? actor : peer;
-        var right = left == actor ? peer : actor;
-        // Do not pull them to a shared target. Only restore minimum clearance
-        // when a landing or a manual drop has already put them too close.
-        double lower = left.Route.Left + left.Route.Radius + near / 2;
-        double upper = right.Route.Right - right.Route.Radius - near / 2;
-        if (lower > upper) return;
-        enteredAt = now;
+        if (Registered>2)
+        {
+            foreach(var other in actors)
+            {
+                if (other is not { Ready:true, InTransit:false } || other==left || other==right ||
+                    !left.Route.Aligned(other.Route)) continue;
+                if (other.X<=left.X) lower=Math.Max(lower,other.X+Threshold(left,other)+near/2);
+                else if (other.X>=right.X) upper=Math.Min(upper,other.X-Threshold(right,other)-near/2);
+                else return;
+            }
+        }
+        if (lower>upper) return;
+        pair.Entered=now;
         Encounters++;
-        if (QuietEncounter(now) || left.Life.Busy || right.Life.Busy ||
+        if (QuietEncounter(actor,peer,now) || left.Life.Busy || right.Life.Busy ||
             left.Approach.HasValue || right.Approach.HasValue ||
             left.Booking.HasValue || right.Booking.HasValue) return;
         Rolls++;
-        if (encounters.Next(3) != 0) return;
-        if (distance < near)
+        if (encounters.Next(Plan.Automatic && Plan.Mode==DayMode.Hunt ? 2 : 3)!=0) return;
+        if (distance<near)
         {
-            double center = Math.Clamp((left.X + right.X) / 2, lower, upper);
-            left.MakeRoom(center - near / 2);
-            right.MakeRoom(center + near / 2);
+            double center=Math.Clamp((left.X+right.X)/2,lower,upper);
+            left.MakeRoom(center-near/2);
+            right.MakeRoom(center+near/2);
         }
-        Reacting = true;
-        began = now;
+        BeginGreeting(left,right,now,false);
         Count++;
-        left.Greet(true, now, Count, Relationship);
-        right.Greet(false, now, Count, Relationship);
+        pair.Greetings++;
+        var bond=RelationFor(left,right);
+        left.Greet(true,now,pair.Greetings,bond);
+        right.Greet(false,now,pair.Greetings,bond);
     }
 }
 
 internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrames frames, Action schedule, Random? random = null)
 {
+    internal Thought Thought { get; } = new(frames);
     public WalkImageCache Images {get;} = new();
     internal MotionTempo Tempo {get;}=new(space);
     public LocalLife Life { get; } = new(random);
@@ -387,7 +542,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     // or borrow its 30-second cooldown to time a user-initiated expression.
     private bool pressing;
     internal bool LastSitting { get; set; }
-    internal bool SeatedResponse => LastSitting && !InTransit && options.Lifestyle!=Intensity.Off &&
+    internal bool SeatedResponse => (LastSitting || InHome && GroupSeated) && !InTransit && options.Lifestyle!=Intensity.Off &&
         frames.Seat is {Walkable:true};
     private bool tapSeated;
     // A direct press can start in midair when normal tap feedback is inactive.
@@ -409,7 +564,8 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     public bool Checking => Home.Reading;
     public void BeginMenu()
     {
-        space.EndGreeting(lastNow);
+        WakeIndoor();
+        space.EndGreeting(this,lastNow);
         CancelTouch();
         if (!SeatedResponse) Life.End();
         Home.Begin();
@@ -427,7 +583,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     {
         if (!Ready || Idle || Occluded || space.Moving || DirectTouch || AwaitingLanding ||
             options.Lifestyle==Intensity.Off) return;
-        space.EndGreeting(lastNow);
+        space.EndGreeting(this,lastNow);
         if (!SeatedResponse) Life.End();
         Home.Complete();
     }
@@ -437,8 +593,9 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     public void Press(double now)
     {
         if(TapBusy(now))return;
+        WakeIndoor();
         Home.Cancel();
-        space.EndGreeting(now);
+        space.EndGreeting(this,now);
         CancelTouch();
         tapSeated=SeatedResponse;
         pressing=true;
@@ -447,10 +604,11 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     public void Tap(double x,double now)
     {
         if(TapBusy(now))return;
+        WakeIndoor();
         CancelTouch();
         Home.Cancel();
         if (InTransit) { tapOnLanding=x; return; }
-        space.EndGreeting(now);
+        space.EndGreeting(this,now);
         tapSeated=SeatedResponse;
         if (!tapSeated) Life.End();
         tappedAt=now;
@@ -501,6 +659,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     }
     public void StartGrip()
     {
+        ClearRoom();
         Corner.Clear();
         LastSitting=false;
         Unbook();
@@ -513,6 +672,21 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     }
 
     private readonly WalkGoals goals = new(random ?? Random.Shared);
+    private int planRevision;
+    internal void SyncActivity(double now)
+    {
+        if(planRevision==space.Plan.Revision)return;
+        planRevision=space.Plan.Revision;
+        // The other pet may already have opened a new exchange on this
+        // same tick. Only retire a greeting belonging to the old plan.
+        if(space.MeetingFor(this)?.Revision!=planRevision)space.EndGreeting(this,now);
+        Corner.Clear();
+        ResetGroupRest();
+        Thought.Reset();
+        NewPath();
+        Remaining=bout=0;
+        Life.Reschedule();
+    }
     internal FavoritePlace Refuge { get; set; }=new();
     public double? Approach => goals.Approach;
     public void Aim(double? x)
@@ -529,6 +703,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         Life.End();
         goals.Reset(from);
         pause = standing = 0;
+        followRate = 1;
     }
     private bool right, facing;
     private double pause, standing, since, sway, retreat, bout, expressionScale;
@@ -591,6 +766,12 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     private Bond encounter;
     private bool seatedGreeting;
     public int Lane => lane;
+    internal void ChangeDetachedLane(int target)
+    {
+        if((uint)target>=MeetingSpace.MaxPets || space.At(lane)==this || Ready)
+            throw new InvalidOperationException("산책 중인 캐릭터의 자리를 바꿀 수 없습니다.");
+        lane=target;
+    }
     public MeetingSpace Space => space;
     public Temper Trait { get; set; }
     private double StartDelay => Life.Needs.StartDelay(Trait);
@@ -607,6 +788,10 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
 
     public void Reset()
     {
+        planRevision=space.Plan.Revision;
+        ClearRoom();
+        ResetGroupRest();
+        Thought.Reset();
         Home.Reset();
         CancelTouch();
         LastSitting=seatedGreeting=false;
@@ -615,11 +800,13 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         Life.Reset();
         Tempo.Reset();
         Corner.Clear();
+        Ledge=default;
         Images.Clear();
         Ready = Idle = false;
-        right = lane == 1;
-        pause = standing = bout = 0;
+        right = (lane & 1) != 0;
+        pause = standing = bout = adjustment = retreat = 0;
         lastStep = double.NegativeInfinity;
+        followRate = 1;
         InTransit = Occluded = PassingBehind = false;
         Pace=UserPace.Neutral;
         Dozing=false;
@@ -633,15 +820,52 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     }
 
     private double responseDelay, responseSpeed, adjustment;
+    private bool shortAdjustment;
     private double lastStep = double.NegativeInfinity;
+    private double followRate=1, followTime=double.NegativeInfinity;
+    private bool followRight;
+
+    // A social neighbour may be behind us. Check every body ahead on this
+    // support, including the one that just stopped, but allow head-on passes.
+    private double Follow(double speed,double dt,double now)
+    {
+        if (space.Registered<2 || space.Moving) return followRate=1;
+        double room=double.PositiveInfinity;
+        foreach (var other in new Passage.Neighbours(this))
+        {
+            if (other.InTransit || other.Idle || other.InHome ||
+                other.Occluded || other.PassingBehind || !other.CanWalk ||
+                !Route.Aligned(other.Route)) continue;
+            // An explicit destination may have changed before this frame's
+            // first callback. Do not depend on which slot gets to move first.
+            bool heading=other.Approach is double end && Math.Abs(end-other.X)>.0001
+                ? end>other.X : other.FacingRight;
+            if (heading!=right) continue;
+            double ahead=right ? other.X-X : X-other.X;
+            if (ahead<0 || ahead==0 && lane<other.Lane) continue;
+            room=Math.Min(room,ahead-MeetingSpace.Threshold(this,other));
+        }
+        // Braking distance scales with speed squared. Cap even a long tick at
+        // the clear space, then ease back into step when the way opens.
+        double limit=room<=.0001 ? 0 : Math.Min(1,Math.Sqrt(room/(speed*.125)));
+        if (dt>0 && room>0) limit=Math.Min(limit,room/(speed*dt));
+        if (followRight==right && now>=followTime && now-followTime<=dt+.001)
+            limit=Math.Min(limit,followRate+dt/.20);
+        followTime=now;
+        followRight=right;
+        return followRate=limit;
+    }
     public void MakeRoom(double goal)
     {
-        if(!CanWalk || SeatedResponse) { adjustment=0; return; }
-        double delta = goal-X;
-        double immediate = Math.Clamp(delta,-4*Route.Dpi,4*Route.Dpi);
-        X+=immediate;
-        adjustment=delta-immediate;
+        adjustment=CanWalk && !SeatedResponse ? Route.Clamp(goal)-X : 0;
+        // A tiny half-step backwards should not turn the whole character
+        // away and back in two ticks. Decide once, not on the last few pixels.
+        shortAdjustment=Math.Abs(adjustment)<=MotionV4.Step*.5*Route.Dpi;
     }
+
+    internal void WaitToReply(double now)=>since=now;
+    private bool FindingSpace => adjustment!=0 ||
+        space.IsReacting(this) && space.Other(this) is {} partner && partner.adjustment!=0;
 
     public void Greet(bool faceRight, double now, int count, Bond bond)
     {
@@ -651,6 +875,14 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         retreat = 0;
         pause = standing = 0;
         encounter = bond;
+        listening=false;
+        var meeting=space.MeetingFor(this);
+        if(meeting is { Turns:>0 } outdoors)
+        {
+            if(!seatedGreeting) Life.End();
+            BeginOutside(outdoors);
+            return;
+        }
         var rng = random ?? Random.Shared;
         expressionScale=Math.Clamp(Tempo.Scale,.65,1.55);
         responseDelay=.02+.185*rng.NextDouble();
@@ -661,7 +893,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         {
             Bond.Rival => Greeting.Glare,
             Bond.Shy => Greeting.Flustered,
-            _ when !seatedGreeting && CanJump && Trait == Temper.Lively &&
+            _ when meeting?.Mode!=DayMode.Game && !seatedGreeting && CanJump && Trait == Temper.Lively &&
                 (count==1 || rng.NextDouble()<.23+.55*Life.Needs.Exploration) => Greeting.Cheer,
             _ when count>1 && rng.NextDouble()<.45 => Greeting.Wink,
             _ => Greeting.Smile
@@ -676,6 +908,8 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
     {
         if (Reaction == null) return;
         Reaction = null;
+        listening=false;
+        encounter=default;
         adjustment = 0;
         if (cornerTurn>=0)
         {
@@ -692,12 +926,32 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         frames.Release();
     }
 
-    private Performance React(double now,double dt)
+    private Performance React(double now,double dt,WalkTrack path)
     {
         if (cornerTurn>=0) return CornerReply(now);
-        double step = Math.Clamp(adjustment,-220*Route.Dpi*dt,220*Route.Dpi*dt);
-        X=Route.Clamp(X+step);
-        adjustment-=step;
+        // A greeting can begin at the end of an ordinary step. Don't spend
+        // that tick twice or switch to a standing face while feet still move.
+        if (FindingSpace)
+        {
+            if (adjustment!=0 && lastStep!=now)
+            {
+                double start=X,goal=Route.Clamp(X+adjustment);
+                X=stride.Walk(start,goal,path.TravelScale,dt,Tempo.Fps);
+                adjustment=goal-X;
+                if (X!=start)
+                {
+                    right=shortAdjustment ? facing : X>start;
+                    lastStep=now;
+                    space.GreetingStep(this,now);
+                }
+            }
+            if (lastStep==now)
+                return new(X,0,new Pose(3+stride.Index,right,0),
+                    Life.WalkingFrame(stride.Index,stride.Distance,options.Lifestyle));
+            return new(X,0,new Pose(0,facing,0),seatedGreeting ? frames.Seat:null,seatedGreeting);
+        }
+        var meeting=space.MeetingFor(this);
+        if(meeting is { Turns:>0 } outdoors) return OutsideReply(outdoors,now,path);
         double t = Math.Clamp((now - since - responseDelay)*responseSpeed, 0, 2.05);
         double direction = facing ? 1 : -1;
         bool look = facing;
@@ -719,8 +973,8 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             retreat = dx * Route.Dpi;
         }
         var image = frames.Current;
-        if (seatedGreeting || !CanWalk) dx=retreat=0;
-        if (seatedGreeting || !CanJump) up=0;
+        if (seatedGreeting || !CanWalk || meeting?.Mode==DayMode.Game) dx=retreat=0;
+        if (seatedGreeting || !CanJump || meeting?.Mode==DayMode.Game) up=0;
         if (now-since<responseDelay || Reaction != Greeting.Cheer && t>1.84/expressionScale || Reaction == Greeting.Cheer && (!CanJump || t < .26 || t > .89)) image = null;
         if (seatedGreeting) image??=frames.Seat;
         return new(Route.Clamp(X + dx * Route.Dpi), up * Route.Dpi,
@@ -739,10 +993,13 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
 
     public Performance Advance(Corridor route, WalkTrack path, WalkStep step, bool idle, double dt, double now, bool allowLife=true)
     {
+        SyncActivity(now);
+        AboveFloor=path.AnchorY;
+        if(space.Plan.StayOnFloor || InHome)allowLife=false;
         dt = MotionV4.Delta(dt);
         if (!Ready)
         {
-            X = route.Clamp(path.Left + path.Width / 2 + path.Distance * (lane == 0 ? 1 : 0));
+            X = path.Start(this,route);
             right = X < route.Center;
             pause = StartDelay;
             Ready = true;
@@ -753,6 +1010,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             X = route.Clamp(X + route.Left - Route.Left);
         }
         Route = route;
+        if(InHome)FollowRoom();
         if(idle && !Idle)
         {
             Images.Clear();
@@ -762,6 +1020,14 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         }
         Idle = idle || step.Waking;
         lastNow=now;
+        // The menu may hold a real bench, but never an empty patch of
+        // desktop left by a hidden or relocated room.
+        if(InHome && Touching && RoomLost)
+        {
+            LoseMenuSupport();
+            Home.Cancel();
+            CancelTouch();
+        }
         if (DirectTouch || AwaitingLanding)
         {
             if (Idle || Occluded || space.IsHeld(this) || !space.DirectDrag) CancelTouch();
@@ -777,7 +1043,8 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         goals.Observe(this,allowLife,dt,pause);
         if (DirectTouch) return Respond(now);
         if (InTransit) return new(X, 0, new Pose(0, right, 0), null);
-        if ((PassingBehind || Occluded) && CanWalk && !Idle && !Home.Reading && !space.IsHeld(this))
+        if (RestOnLedge(now) is {} pauseOnLedge) return pauseOnLedge;
+        if (!space.Plan.StayOnFloor && !InHome && (PassingBehind || Occluded) && CanWalk && !Idle && !Home.Reading && !space.IsHeld(this))
         {
             // Keep the current heading and normal step clock, even while no
             // pixels are visible. Reverse only at a real end of the support.
@@ -801,8 +1068,9 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             if (Idle || Occluded || space.IsHeld(this)) Home.Cancel();
             if (Home.Show(this,path,right,frames,random ?? Random.Shared,now) is {} feedback) return feedback;
         }
-        if (Reaction != null) return React(now,dt);
+        if (Reaction != null) return React(now,dt,path);
         if (space.IsHeld(this)) return new(X, 0, new Pose(0, right, 0), null);
+        if (GroupAct(path,step,idle,dt,now) is {} arranged) return arranged;
         var nap=step.Waking ? null : NapBoundary(idle,allowLife);
         if (nap is {} napEdge && SettleBeside(napEdge,path,dt,now) is {} settling) return settling;
         if (Idle)
@@ -818,7 +1086,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             !space.Moving && route.Aligned(peer.Route);
         double clearance = sharing ? MeetingSpace.Threshold(this,peer!) : 0;
         double offset = sharing ? peer!.X - X : 0;
-        var room = CanWalk ? Passage.KeepClear(this,peer) : null;
+        var room = CanWalk ? Passage.KeepClear(this) : null;
         // Keep moving through a pass. Prefer the next natural halt when
         // we're already close to our destination.
         bool passing=sharing && Math.Abs(offset)<clearance;
@@ -842,7 +1110,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             standing=(standing+dt*Tempo.Scale)%1.2;
             return new(X,0,new Pose(MotionV4.Stand(standing*1000),right,0),null);
         }
-        if (room.HasValue && peer!=null && Math.Abs(peer.X-X)<Math.Abs(peer.X-room.Value)) pause=0;
+        if (room is {} spaceNeeded && spaceNeeded.Clamp(X)!=X) pause=0;
         if (pause > 0)
         {
             double part = Math.Min(pause, dt);
@@ -851,21 +1119,26 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
             dt -= part;
             if (pause > 0) return Life.Still(X,right,standing,pause);
         }
-        double target = goals.Destination(Ground.Of(route), X, right, Trait, Life.Needs.Exploration,this);
-        double reachable=Passage.StopAtPeer(this,target);
-        if (nap is {} boundary) reachable=boundary.Stop(reachable);
+        double Destination()=>goals.Destination(Ground.Of(route), X, right, Trait, Life.Needs.Exploration,this);
+        double Reach(double end)
+        {
+            double stop=Passage.StopAtPeer(this,end);
+            return nap is {} boundary ? boundary.Stop(stop) : stop;
+        }
+        double target=Destination();
+        double reachable=Reach(target);
         if (reachable!=target && Math.Abs(reachable-X)<.0001 && Approach==null)
         {
-            right=peer!.X<X;
+            right=target<X;
             goals.Separate();
             standing=bout=0;
             pause=RestDelay;
             return new(X,0,new Pose(0,right,0),null);
         }
         target=reachable;
-        if (room is double limit && peer!=null)
+        if (room is {} safeRoom)
         {
-            target = limit<peer.X ? Math.Min(target,limit) : Math.Max(target,limit);
+            target=safeRoom.Clamp(target);
             if (Math.Abs(target-X)<.0001)
                 return new(X,0,new Pose(0,right,0),null);
         }
@@ -883,9 +1156,14 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
                     // A dead end must not trap both pets at the same edge.
                     if (Math.Max(leftRoom,rightRoom) >= clearance * .8)
                     {
+                        bool previous=right;
                         right = leftRoom < clearance * .8 || rightRoom >= clearance * .8 &&
-                            (offset < 0 || offset == 0 && lane == 0);
+                            (offset < 0 || offset == 0 && lane < peer.Lane);
                         goals.Separate();
+                        // A pass through our old destination needs no rest.
+                        // Continue this stride when the way ahead stays clear.
+                        if (right==previous && now-lastStep<=dt+.001 && !room.HasValue)
+                            target=Reach(Destination());
                     }
                     else pause = RestDelay;
                 }
@@ -894,25 +1172,24 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
                 else pause = returnedHome && Life.TryRestAtRefuge(this,frames,right) ? 0 : rest;
             }
             standing = 0;
-            return new(X, 0, new Pose(0, right, 0), null);
+            if (Math.Abs(target-X)<.0001) return new(X,0,new Pose(0,right,0),null);
         }
         right = target > X;
-        // A head-on pass must keep moving. Only the trailing walker yields
-        // when it would otherwise hide behind one moving in the same direction.
-        if (sharing && peer!.FacingRight == right && now-peer.lastStep is >=0 and <=.16 &&
-            Math.Abs(offset)<clearance*.89 && (offset==0 ? lane==1 : (offset>0)==right))
-        {
-            standing += dt*Tempo.Scale;
-            return new(X,0,new Pose(MotionV4.Stand(standing*1000),right,0),null);
-        }
         // Leave approach, take-off and peer clearance on the normal walking
         // clock. Only an uncommitted stroll follows the user's activity.
         double pace=Approach.HasValue || room.HasValue || passing || Booking!=null || Rail!=null
             ? UserPace.Neutral : Pace;
         double budget=UserPace.Bout(options.Walking,pace);
         double rate=UserPace.StrideScale(pace);
+        double flow=room.HasValue ? 1 : Follow(MotionV4.Rate(SpeedPercent)*path.TravelScale*rate,dt,now);
+        // Preserve the last step for a single pose interval on a brief hold.
+        if (flow==0 && now-lastStep>1d/Tempo.Fps+.0001)
+        {
+            standing+=dt*Tempo.Scale;
+            return new(X,0,new Pose(MotionV4.Stand(standing*1000),right,0),null);
+        }
         double before=stride.Distance;
-        X = stride.Walk(X, target, path.TravelScale, rate*Math.Min(dt,Math.Max(0,budget-bout)),Tempo.Fps);
+        X = stride.Walk(X, target, path.TravelScale, rate*flow*Math.Min(dt,Math.Max(0,budget-bout)),Tempo.Fps);
         if (stride.Distance > before) lastStep = now;
         if(double.IsFinite(budget))
         {
@@ -925,7 +1202,7 @@ internal sealed partial class Walker(int lane, MeetingSpace space, GreetingFrame
         }
         Remaining = Math.Abs(target-X);
         space.Evaluate(this, now);
-        if (Reaction != null) return React(now,dt);
+        if (Reaction != null) return React(now,dt,path);
         return new(X, 0, new Pose(3 + stride.Index, right, 0),
             Life.WalkingFrame(stride.Index,stride.Distance,options.Lifestyle));
     }

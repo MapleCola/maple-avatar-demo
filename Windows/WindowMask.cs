@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -13,7 +14,7 @@ internal sealed class WindowMask
     private readonly GeometryGroup clipCuts=new() { FillRule=FillRule.Nonzero };
     private CombinedGeometry? visiblePart;
 
-    public void Apply(Canvas canvas,Occlusion mask,Rect host,double device,Rect[] windowCuts)
+    public void Apply(Canvas canvas,Occlusion mask,Rect host,double device,ReadOnlySpan<Rect> windowCuts)
     {
         bool hidden=mask.Full;
         // A full display covers the entire overlay, including the guide.

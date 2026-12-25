@@ -67,8 +67,10 @@ internal sealed class FavoritePlace
         double x=ground.Clamp(work.Left+work.Width*(slot%Bands+.5)/Bands);
         if(Band(route,x)!=slot || Math.Abs(x-actor.X)<(ground.Right-ground.Left)*.12 ||
             Passage.StopAtPeer(actor,x)!=x || !Passage.CanUse(actor,ground,x,route.Radius)) return null;
-        if(actor.Space.Other(actor) is { Ready:true } peer && peer.Route.Platform==route.Platform &&
-            Math.Abs(x-peer.X)<actor.Space.NoticeDistance(actor,peer)) return null;
+        // The closest walker at departure may be nowhere near the seat.
+        foreach(var peer in new Passage.Neighbours(actor))
+            if(peer.Route.Platform==route.Platform && Math.Abs(x-peer.X)<actor.Space.NoticeDistance(actor,peer))
+                return null;
         if(rng.NextDouble()>=.26) return null;
         return x;
     }

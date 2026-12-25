@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Forms = System.Windows.Forms;
 
 namespace Avatar;
@@ -16,7 +17,9 @@ internal sealed class WalkTray : IDisposable
         custom = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         menu.Items.Add("내 캐릭터 · 숙제", null, (_, _) => commands.Open(StudioPage.Home));
         menu.Items.Add("동작 보기 열기", null, (_, _) => commands.Open(StudioPage.Motions));
-        var edit = menu.Items.Add("산책 설정 · 크기와 동작", null, (_, _) => commands.Open(StudioPage.Walk));
+        menu.Items.Add("산책 설정 · 속도와 크기", null, (_, _) => commands.Open(StudioPage.Walk));
+        var reset = menu.Items.Add("평소대로 돌아가기", null, (_, _) =>
+            DesktopActivities.TryChoose(group.Space.Plan, DayMode.Free, out _));
         var presence = menu.Items.Add("플레이 중인 캐릭터", null, (_, _) => commands.Open(StudioPage.Connect));
         var move = new Forms.ToolStripMenuItem("클릭과 드래그");
         move.Click += (_, _) => group.Space.SetDirectDrag(!group.Space.DirectDrag);
@@ -25,7 +28,7 @@ internal sealed class WalkTray : IDisposable
         alerts.Click += (_, _) => commands.ToggleTrayNotice();
         menu.Items.Add(alerts);
         menu.Items.Add(new Forms.ToolStripSeparator());
-        var items = new Forms.ToolStripMenuItem[2];
+        var items = new Forms.ToolStripMenuItem[MeetingSpace.MaxPets];
         for (int i = 0; i < items.Length; i++)
         {
             int index = i;
@@ -44,27 +47,34 @@ internal sealed class WalkTray : IDisposable
         menu.Items.Add("앱 종료", null, (_, _) => commands.Exit());
         menu.Opening += (_, _) =>
         {
-            bool pair = group.Pets.Count == 2;
-            stop.Enabled = group.Pets[0].WantsWalk || pair && group.Pets[1].WantsWalk;
-            edit.Text = pair ? "산책 설정 · 크기와 동작  ·  " + SocialText.Bonds[(int)group.Space.Relationship] : "산책 설정 · 크기와 동작";
+            var plan = group.Space.Plan;
+            reset.Enabled = plan.Mode != DayMode.Free;
+            stop.Enabled = group.Pets.Any(p=>p.WantsWalk);
             presence.Visible = group.Presence.Available;
             presence.Text = group.Presence.ManualIndex>=0 ? "플레이 중인 캐릭터 변경 · 해제" : "플레이 중인 캐릭터 지정";
             move.Checked = group.Space.DirectDrag;
             alerts.Checked = group.Settings.ShowTrayNotice;
             for (int i = 0; i < items.Length; i++)
             {
-                items[i].Visible = pair;
-                if (!pair) continue;
+                bool present=group.Pets.Count>1 && i<group.Pets.Count;
+                items[i].Visible = present;
+                if (!present)
+                {
+                    items[i].Tag=null;
+                    items[i].Text=string.Empty;
+                    continue;
+                }
                 var p = group.Pets[i];
                 items[i].Tag=new WeakReference<PetSession>(p);
                 items[i].Text = p.Spec.Caption.Replace("&", "&&") + "   ·   " +
-                    (p.WantsWalk ? "산책 중지" : p.Failure != null || p.WalkError != null ? "다시 시도" : "산책 시작");
+                    (p.BlockedByPresence && p.WantsWalk ? "산책 대기 취소" : p.WantsWalk ? "산책 중지" :
+                        p.Failure != null || p.WalkError != null ? "다시 시도" : "산책 시작");
             }
         };
         icon = new Forms.NotifyIcon
         {
             Icon = custom ?? System.Drawing.SystemIcons.Application,
-            Text = "메이플 펫",
+            Text = "메이플 파트너",
             ContextMenuStrip = menu,
             Visible = true
         };

@@ -11,6 +11,7 @@ internal static partial class Checks
     private static async Task CheckDirect()
     {
         int before=passed;
+        CheckPetOrder();
         CheckWindowRules();
         CheckWindowRuleView();
         CheckNativeBudget();

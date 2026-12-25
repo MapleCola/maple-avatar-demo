@@ -9,11 +9,63 @@ using System.Windows;
 
 namespace Avatar;
 
+// The launch check, preference clicks and job completion all run on the
+// dispatcher. Capture consent once. A later opt-in applies on the next launch.
+internal sealed class WindowsUpdateGate
+{
+    private enum State { Idle, Automatic, Manual, Cancelling, Installing }
+    private State state;
+    private bool checkedLaunch, permitted;
+    internal bool Cancelling => state==State.Cancelling;
+
+    internal bool CheckLaunch(string[] args,bool enabled)
+    {
+        if(checkedLaunch)return false;
+        checkedLaunch=true;
+        if(Program.SkipSavedKey(args) || args.Contains("--pair") || args.Contains("--maple-install") ||
+            args.Contains("--update-receipt") || args.Contains("--update-reverted"))return false;
+        permitted=enabled;
+        return true;
+    }
+
+    internal bool Begin(bool automatic,bool enabled,string? available)
+    {
+        if(state!=State.Idle)return false;
+        checkedLaunch=true;
+        bool allowed=permitted;
+        permitted=false;
+        if(automatic && (!allowed || !enabled || string.IsNullOrEmpty(available)))return false;
+        state=automatic ? State.Automatic : State.Manual;
+        return true;
+    }
+
+    // Opting out also revokes a pending launch, without interrupting a
+    // manual download. Neither operation can recall an installer handoff.
+    internal bool Cancel(bool automaticOnly=false)
+    {
+        permitted=false;
+        if(state!=State.Automatic && (automaticOnly || state!=State.Manual))return false;
+        state=State.Cancelling;
+        return true;
+    }
+
+    internal bool Install(bool stopping,bool enabled)
+    {
+        if(stopping || !(state==State.Manual || state==State.Automatic && enabled))return false;
+        state=State.Installing;
+        return true;
+    }
+
+    internal void Finish() => state=State.Idle;
+}
+
 public partial class Gallery
 {
     private readonly PetUpdate.StartupNotice updateNotice = new();
+    private readonly WindowsUpdateGate updateGate = new();
     private PetUpdate? updateJob;
     private bool quitAfterDownload;
+    private bool UpdateStopping => closed || exiting || quitAfterDownload || Dispatcher.HasShutdownStarted;
 
     private static Version InstalledVersion()
     {
@@ -21,7 +73,25 @@ public partial class Gallery
         return new Version(version.Major, version.Minor, version.Build);
     }
 
-    internal void CheckForUpdatesOnLaunch() => _ = updateNotice.CheckOnce(InstalledVersion(), RefreshUpdateBadge);
+    internal void CheckForUpdatesOnLaunch(string[] args)
+    {
+        if(UpdateStopping || !updateGate.CheckLaunch(args,group.Settings.AutoUpdate))return;
+        _=updateNotice.CheckOnce(InstalledVersion(),() =>
+        {
+            if(UpdateStopping)return;
+            RefreshUpdateBadge();
+            StartUpdate(automatic:true);
+        });
+    }
+
+    private void ToggleAutoUpdate()
+    {
+        bool enabled=SettingsPage.AutoUpdate.IsChecked==true;
+        if(!enabled)CancelUpdate(automaticOnly:true);
+        group.Settings.SetAutoUpdate(enabled);
+        SettingsPage.AutoUpdate.IsChecked=group.Settings.AutoUpdate;
+        UpdateCards();
+    }
 
     private void RefreshUpdateBadge()
     {
@@ -39,40 +109,48 @@ public partial class Gallery
         UpdateNote.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void UpdateClick(object sender, RoutedEventArgs e)
+    private void CancelUpdate(bool automaticOnly=false)
     {
-        if (closed || exiting) return;
-        if (updateJob is { } pending)
-        {
-            pending.Cancel();
-            UpdateButton.IsEnabled = false;
-            UpdateLabel.Text = "취소 중";
-            return;
-        }
+        if(!updateGate.Cancel(automaticOnly))return;
+        updateJob?.Cancel();
+        UpdateButton.IsEnabled = false;
+        UpdateLabel.Text = "취소 중";
+    }
 
+    private void UpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (UpdateStopping || !UpdateButton.IsEnabled) return;
+        if (updateJob!=null) CancelUpdate();
+        else StartUpdate(automatic:false);
+    }
+
+    private async void StartUpdate(bool automatic)
+    {
+        if (UpdateStopping || !updateGate.Begin(automatic,group.Settings.AutoUpdate,updateNotice.Available)) return;
+        updateNotice.Cancel();
         if (Environment.ProcessPath is not string exe ||
-            !string.Equals(Path.GetFileName(exe), PetUpdate.Product, StringComparison.OrdinalIgnoreCase) ||
-            Path.GetDirectoryName(exe) is not string parent)
+            Path.GetDirectoryName(exe) is not string parent ||
+            WindowsInstall.InstalledFile(parent,exe)==null)
         {
-            UpdateStatus("배포용 메이플 펫.exe에서 실행해 주세요.");
+            updateGate.Finish();
+            UpdateStatus($"배포용 {PetUpdate.Product}에서 실행해 주세요.");
             return;
         }
         UpdateStatus("");
-        updateNotice.Cancel();
         var job = updateJob = new PetUpdate(InstalledVersion(), parent);
         RefreshUpdateBadge();
         while (!job.Completion.IsCompleted)
         {
-            if (UpdateButton.IsEnabled) UpdateLabel.Text = job.Progress.Text + "  ×";
+            if (!updateGate.Cancelling) UpdateLabel.Text = job.Progress.Text + "  ×";
             await Task.WhenAny(job.Completion, Task.Delay(180));
         }
         var result = job.Progress;
-        bool cancelled = !UpdateButton.IsEnabled || quitAfterDownload || closed || exiting;
         if (result.State == "ready")
         {
-            if (!cancelled)
+            if (updateGate.Install(UpdateStopping,group.Settings.AutoUpdate))
             {
                 UpdateButton.IsEnabled = false;
+                SettingsPage.AutoUpdate.IsEnabled = false;
                 UpdateLabel.Text = "설치 준비 중";
                 if (await Task.Run(() => WindowsInstall.Begin(exe, result)))
                 {
@@ -80,12 +158,14 @@ public partial class Gallery
                     ExitApp();
                     return;
                 }
+                SettingsPage.AutoUpdate.IsEnabled = true;
                 UpdateStatus("설치 준비 실패");
             }
             PetUpdate.Discard(result.Stage);
         }
-        else if (!cancelled) UpdateStatus(result.Text);
+        else if (!updateGate.Cancelling && !UpdateStopping) UpdateStatus(result.Text);
         updateJob = null;
+        updateGate.Finish();
         UpdateLabel.Text = "업데이트";
         updateNotice.Observe(result);
         RefreshUpdateBadge();
@@ -114,6 +194,19 @@ internal static class WindowsInstall
     private const string Worker = "Apply.exe";
     private const string Prefix = ".maple-pet-";
     private static string Signal(Guid id, string step) => $@"Local\MaplePet-{id:N}-{step}";
+
+    // An upgrade delivered by an older installer keeps its original shortcut.
+    // If both editions are present, replace only the running adjacent file.
+    internal static string? InstalledFile(string directory, string? running)
+    {
+        if (string.IsNullOrEmpty(running)) return null;
+        var leaf = Path.GetFileName(running);
+        if (!string.Equals(leaf, PetUpdate.Product, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(leaf, PetUpdate.LegacyProduct, StringComparison.OrdinalIgnoreCase)) return null;
+        var target = Path.Combine(directory, leaf);
+        return string.Equals(target, running, StringComparison.OrdinalIgnoreCase) ? target : null;
+    }
+
     private static string Hash(string path)
     {
         using var input = File.OpenRead(path);
@@ -137,7 +230,8 @@ internal static class WindowsInstall
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, Signal(id,"worker"), out bool created);
             if (!created) return false;
             using var worker = Start(copy, "--maple-install", Environment.ProcessId.ToString(), id.ToString("N"),
-                update.Version, Hash(next), Environment.GetCommandLineArgs().Contains("--sample") ? "sample" : "normal");
+                update.Version, Hash(next), Program.SampleArguments(Environment.GetCommandLineArgs()).Contains("--sample") ? "sample" : "normal",
+                update.Legacy ? PetUpdate.LegacyTitle : PetUpdate.Title);
             return ready.WaitOne(TimeSpan.FromSeconds(12)) && !worker.HasExited;
         }
         catch (Exception) { return false; }
@@ -145,11 +239,12 @@ internal static class WindowsInstall
 
     public static void Apply(string[] args)
     {
-        if (args.Length != 6 || !int.TryParse(args[1], out int pid) || !Guid.TryParseExact(args[2],"N",out var id) ||
+        if (args.Length != 7 || args[6] is not (PetUpdate.Title or PetUpdate.LegacyTitle) ||
+            !int.TryParse(args[1], out int pid) || !Guid.TryParseExact(args[2],"N",out var id) ||
             !Version.TryParse(args[3],out var version) || Environment.ProcessPath is not string me ||
             Path.GetFileName(me) != Worker || Directory.GetParent(me) is not { Parent: { } folder } stage ||
             stage.Name != Prefix + id.ToString("N")) return;
-        string target = Path.Combine(folder.FullName, PetUpdate.Product);
+        string? target = null;
         string next = Path.Combine(stage.FullName, PetUpdate.Product);
         string backup = Path.Combine(stage.FullName, "previous.exe");
         bool released = false, swapped = false;
@@ -157,11 +252,12 @@ internal static class WindowsInstall
         try
         {
             using var parent = Process.GetProcessById(pid);
-            if (!string.Equals(parent.MainModule?.FileName, target, StringComparison.OrdinalIgnoreCase) ||
+            target = InstalledFile(folder.FullName, parent.MainModule?.FileName);
+            if (target == null ||
                 stage.Attributes.HasFlag(FileAttributes.ReparsePoint) || Hash(me) != Hash(target) ||
                 File.GetAttributes(next).HasFlag(FileAttributes.ReparsePoint)) return;
             var info = FileVersionInfo.GetVersionInfo(next);
-            if (info.ProductName != "메이플 펫" || new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) != version ||
+            if (info.ProductName != args[6] || new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) != version ||
                 version <= typeof(WindowsInstall).Assembly.GetName().Version! || Hash(next) != args[4]) return;
 
             using var ready = EventWaitHandle.OpenExisting(Signal(id, "worker"));
@@ -189,12 +285,12 @@ internal static class WindowsInstall
         {
             try
             {
-                if (!released) return;
+                if (!released || target == null) return;
                 if (swapped) File.Replace(backup, target, null);
                 else if (!File.Exists(target) && File.Exists(backup)) File.Move(backup, target);
                 using var restored = Start(target, ["--update-reverted", .. options]);
             }
-            catch (Exception) { MessageBox.Show("자동 복구에 실패했습니다. 설치 폴더를 확인해 주세요.", "메이플 펫"); }
+            catch (Exception) { MessageBox.Show("자동 복구에 실패했습니다. 설치 폴더를 확인해 주세요.", PetUpdate.Title); }
         }
     }
 

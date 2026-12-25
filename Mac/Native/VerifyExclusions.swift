@@ -61,7 +61,8 @@ final class WindowRuleCheck {
         case 1:
             expect(role=="support" && rules.blockMaple && rules.count==0,"support and game default")
             if let view=app.panel.contentView {q.shot(view,"settings")}
-            q.clickView(app.panel,730,429)
+            // Center of the window blacklist button in the global settings row.
+            q.clickView(app.panel,726,360)
         case 2:
             expect(rules.presented && rules.choices.count==5,"open from settings")
             expect(rules.behindWithoutExit,"ordinary windows without an exit cover by default")

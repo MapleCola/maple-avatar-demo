@@ -253,9 +253,9 @@ internal static partial class Checks
         WaitForSwap(0);
         Check(!group.Space.Dragging && group.Pets[1]==peer, "cancelled drag releases the deferred replacement of the held pet");
         p.SetManual(-1);
-        group.Space.Expire(released+299.99);
-        Check(group.Space.Avoids(6), "the original five-minute window pause survives both substitutions");
-        group.Space.Expire(released+300);
+        group.Space.Expire(released+59.99);
+        Check(group.Space.Avoids(6), "the original one-minute window pause survives both substitutions");
+        group.Space.Expire(released+60);
         Check(!group.Space.Avoids(6), "neither a cancelled grip nor a restored walker extends the window pause");
     }
 }

@@ -14,7 +14,7 @@ internal static class CornerRestChecks
         public DesktopArea Floor=new(new Rect(-1800,0,1800,1000),1,Monitor:new Rect(-1800,0,1800,1060));
         public DesktopArea[] Windows=[];
         public nint Focus;
-        public uint Idle;
+        public uint? Idle=0;
         public int Reads;
         public nint ActiveWindow(double now)=>Focus;
         // A newly exposed background ledge need not change the frontmost item.
@@ -118,6 +118,122 @@ internal static class CornerRestChecks
         PairAndIdle();
         ColdStart();
         WakeWithLedge();
+        ResumeAfterRest();
+    }
+
+    private static void ResumeAfterRest()
+    {
+        static Runway Waiting(uint idle,bool pair=false)
+        {
+            var t=new Runway(pair);
+            t.Desk.Windows=[t.Desk.Edge(41)];
+            t.Desk.Focus=41;
+            t.Until(()=>t.One.Actor.Corner.Seated && (!pair || t.Two!.Actor.Corner.Seated),48);
+            if(pair) t.Until(()=>t.Pair.CornerGreeting,70);
+            t.Desk.Idle=idle;
+            t.For(3);
+            if(!t.Scene.Resting || !t.One.Actor.Corner.Waiting) throw new Exception("corner rest not established");
+            return t;
+        }
+
+        var one=Waiting(Scene.RestAfter);
+        var pet=one.One.Actor;
+        var start=pet.X;
+        one.Desk.Idle=0;
+        one.For(3);
+        Check(pet.Corner.Seated && pet.X==start,"a returning user does not instantly dislodge a resting pet");
+        one.For(4);
+        Check(!pet.Corner.Active && Math.Abs(pet.X-start)>5 && !pet.InTransit,
+            "steady activity after a long rest restarts a floor walk even with only an active window");
+        one.For(7);
+        Check(!pet.Corner.Active,"the walk after rest receives a full new grace period");
+        one.Until(()=>pet.Corner.Seated,46);
+        var since=pet.Corner.Since;
+        one.For(35);
+        Check(pet.Corner.Seated && pet.Corner.Since==since,
+            "one return offers just one walk even when activity stays high");
+
+        var brief=Waiting(UserPace.DozeAfter);
+        var quiet=brief.One.Actor;
+        var before=quiet.Refuge.Snapshot;
+        var position=quiet.X;
+        for(int i=0;i<40*18;i++) {
+            brief.Desk.Idle=(uint)(25*i);
+            brief.Tick();
+        }
+        Check(!quiet.Dozing && !quiet.Idle && quiet.Corner.Seated && quiet.X==position &&
+            quiet.Refuge.Snapshot==before,"a single input wakes the pet in place without teaching the corner");
+
+        var missing=Waiting(UserPace.DozeAfter);
+        var seat=missing.One.Actor.Corner.Since;
+        missing.Desk.Idle=null;
+        missing.For(4);
+        missing.Desk.Idle=0;
+        missing.For(18);
+        Check(missing.One.Actor.Corner.Since==seat && missing.One.Actor.Corner.Waiting,
+            "a lost idle reading followed by recovery cannot imitate a return");
+
+        var duo=Waiting(UserPace.DozeAfter,true);
+        var a=duo.One.Actor;var b=duo.Two!.Actor;
+        double xa=a.X,xb=b.X;
+        duo.Desk.Idle=0;
+        duo.For(3);
+        Check(a.Corner.Seated && b.Corner.Seated && a.X==xa && b.X==xb,
+            "a waking pair keeps both seats while activity builds");
+        bool aInside=(xa-xb)*a.Corner.Side<0;
+        double startA=0,startB=0;
+        bool movedA=false,movedB=false;
+        for(int i=0;i<40*15;i++) {
+            duo.Tick();
+            if (startA==0 && !a.Corner.Active) startA=duo.Now;
+            if (startB==0 && !b.Corner.Active) startB=duo.Now;
+            movedA|=!a.Corner.Active && Math.Abs(a.X-xa)>5;
+            movedB|=!b.Corner.Active && Math.Abs(b.X-xb)>5;
+        }
+        Check(movedA && movedB,"two neighbours each take a real walk after sustained input");
+        var delay=aInside ? startB-startA : startA-startB;
+        Check(startA>0 && startB>0 && Math.Abs(delay-3)<.051,
+            "the neighbour closer to the open floor gets a three second head start");
+        int greetings=duo.Pair.CornerGreetings;
+        duo.Until(()=>duo.Pair.CornerGreetings>greetings,125);
+        Check(a.Corner.Seated && b.Corner.Seated,"the pair can settle and greet again on an empty desktop");
+
+        // Drive a second goal observer with the real departing walker's
+        // stride clock. Vary only the distance beyond the partner's radius.
+        bool LearnedAfter(int distance)
+        {
+            var t=Waiting(UserPace.DozeAfter,true);
+            var first=t.One.Actor;var other=t.Two!.Actor;
+            if((first.X-other.X)*first.Corner.Side>0) (first,other)=(other,first);
+            var leg=new WalkGoals(new Random(42));
+            leg.Observe(first,true,.025,0);
+            t.Desk.Idle=0;
+            t.Until(()=>!first.Corner.Active,15);
+            bool Near()=>Math.Abs(first.X-other.X)<=t.Pair.NoticeDistance(first,other);
+            if(!Near() || !other.Corner.Waiting) throw new Exception("expected shared starting point");
+            leg.Observe(first,true,.025,0);
+            var goal=leg.Destination(Ground.Of(first.Route),first.X,first.FacingRight,first.Trait,actor:first);
+            for(int i=0;Near() && i<80;i++) {
+                t.Tick();
+                leg.Observe(first,true,.025,0);
+            }
+            if(Near() || !other.Corner.Waiting) throw new Exception("walker did not clear partner");
+            var startDistance=first.Walked;
+            for(int i=0;i<distance;i++) {
+                t.Tick(1.0/MotionV4.Rate(first.SpeedPercent));
+                leg.Observe(first,true,.01,0);
+            }
+            if(Math.Abs(first.Walked-startDistance-distance)>.001)
+                throw new Exception("independent stride did not reach the test distance");
+            // Present the same isolated, peaceful arrival in both cases.
+            first.X=goal;
+            var original=first.Refuge.Snapshot;
+            leg.Arrive(first,1,out _);
+            for(int i=0;i<30;i++) leg.Observe(first,true,.025,1);
+            return first.Refuge.Snapshot!=original;
+        }
+        Check(!LearnedAfter(23),"the stride crossing a seated partner's radius cannot complete 24 solo units");
+        Check(LearnedAfter(24),"a peaceful stop after 24 independent units can teach a refuge");
     }
 
     private static void ColdStart()
@@ -227,14 +343,15 @@ internal static class CornerRestChecks
 
     private static void Occupancy()
     {
-        foreach (var mode in new[]{"jump","rail","focus","hidden","excluded","pulled","off","no-life","no-walk","missing-seat"}) {
+        foreach (var mode in new[]{"jump","rail","no-headroom","focus","hidden","excluded","pulled","off","no-life","no-walk","missing-seat"}) {
             var t=new Runway(seat:mode!="missing-seat");
             var a=t.One.Actor;
             var item=t.Desk.Edge(31);
             var opt=a.Options;
             switch (mode) {
                 case "jump": t.Desk.Windows=[item];a.Options=opt with {Climbing=Intensity.Off};break;
-                case "rail": t.Desk.Windows=[t.Desk.Edge(31,60)];a.Options=opt with {Jumping=Intensity.Off};break;
+                case "rail": t.Desk.Windows=[t.Desk.Edge(31,306)];a.Options=opt with {Jumping=Intensity.Off};break;
+                case "no-headroom": t.Desk.Windows=[t.Desk.Edge(31,60)];a.Options=opt with {Jumping=Intensity.Off};break;
                 case "focus": t.Desk.Windows=[item];t.Desk.Focus=item.Target;break;
                 case "hidden": t.Desk.Windows=[item with {Target=0},item];break;
                 case "excluded": t.Desk.Windows=[item with {Target=0}];break;
@@ -254,8 +371,8 @@ internal static class CornerRestChecks
                 Check(mode=="missing-seat" ? !t.One.Frame.Sitting : t.One.Frame.Sitting,
                     $"a confirmed unavailable route ({mode}) supports only a real seated picture");
                 if(mode=="pulled") {
-                    t.For(299.9-t.Now);
-                    Check(t.Pair.Avoids(31) && a.Corner.Seated,"the five-minute exclusion is not forgotten while seated");
+                    t.For(59.9-t.Now);
+                    Check(t.Pair.Avoids(31) && a.Corner.Seated,"the first minute of exclusion is not forgotten while seated");
                     t.Until(()=>!a.Corner.Active,2.25);
                     Check(!t.Pair.Avoids(31),"the route is reconsidered after the shared exclusion expires");
                 }

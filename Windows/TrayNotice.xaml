@@ -1,9 +1,9 @@
 <Window x:ClassModifier="internal" x:Class="Avatar.TrayNotice" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="메이플 펫" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
+ Title="메이플 파트너" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
  Topmost="True" Width="346" SizeToContent="Height" UseLayoutRounding="True"
  FontFamily="Segoe UI, Malgun Gothic" FontSize="14" Background="White"
- AutomationProperties.Name="메이플 펫 트레이 모드" PreviewKeyDown="KeyPress">
+ AutomationProperties.Name="메이플 파트너 트레이 모드" PreviewKeyDown="KeyPress">
  <Window.Resources><ResourceDictionary Source="StudioStyles.xaml"/></Window.Resources>
  <Border BorderBrush="#B8CEC9" BorderThickness="1" Padding="18,16">
   <StackPanel>
@@ -14,7 +14,7 @@
       Data="M12 2 V13 M7 8 L12 13 17 8 M3 13 V18 Q3 20 5 20 H19 Q21 20 21 18 V13"/>
     </Border>
     <StackPanel VerticalAlignment="Center">
-     <TextBlock Text="메이플 펫" Foreground="{StaticResource Green}" FontWeight="SemiBold" FontSize="12"/>
+     <TextBlock Text="메이플 파트너" Foreground="{StaticResource Green}" FontWeight="SemiBold" FontSize="12"/>
      <TextBlock Text="트레이 모드로 이동했어요." Style="{StaticResource Section}" Margin="0,2,0,0"
       AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
     </StackPanel>

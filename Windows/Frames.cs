@@ -63,6 +63,16 @@ internal sealed class Frame
     internal int Art { get; set; } = -1;
     internal int Expression { get; set; }
     internal int DreamArt { get; init; } = -1;
+    private readonly Frame? original;
+    // Layout can expand the host for a thought. Feet, hit testing, travel
+    // and masking decisions still refer to the original character only.
+    internal Frame Body => original ?? this;
+    internal int ThoughtArt { get; } = -1;
+    internal ThoughtFeeling Feeling { get; }
+    internal BubbleSite Bubble { get; }
+    internal Int32Rect BubbleBounds => original==null ? default : Bubble.Bounds;
+    internal bool FaceEmote { get; }
+    internal Frame? DreamPicture { get; }
     internal void Label(Slot source)
     {
         if (Art >= 0) return;
@@ -111,16 +121,30 @@ internal sealed class Frame
         finally {ArrayPool<byte>.Shared.Return(temp,true);}
     }
 
-    // Trusted internal composition only. Both source frames have already
-    // been validated. Never store the bubble in the character art library.
-    internal Frame(byte[] pixels,Frame sleeper,Frame inset,int motion,int cx,int cy)
+    // An action or one emotion, never both. Decoration frames must not
+    // enter the character's original art library.
+    internal Frame(byte[] pixels,Frame sleeper,Frame? inset,int motion,BubbleSite site,
+        ThoughtFeeling feeling=ThoughtFeeling.None,bool dream=true,bool right=false,Frame? portrait=null)
     {
-        var b=sleeper.Bounds;
-        int left=Math.Min(b.X,cx-40), top=cy-31;
-        Bounds=new(left,top,Math.Max(b.X+b.Width,cx+41)-left,b.Y+b.Height-top);
-        Fingerprint=sleeper.Fingerprint+"/"+inset.Fingerprint;
-        Walkable=true;
-        Art=4; DreamArt=motion; IsSample=sleeper.IsSample;
+        bool emoji=feeling!=ThoughtFeeling.None;
+        if(emoji ? inset!=null || motion!=-1 || dream : inset==null || motion<0 || portrait!=null)
+            throw new ArgumentException("잘못된 말풍선 그림입니다.");
+        original=sleeper.Body;
+        var b=original.Bounds;
+        Bubble=site;
+        FaceEmote=portrait!=null;
+        int left=Math.Min(b.X,BubbleBounds.X),top=Math.Min(b.Y,BubbleBounds.Y);
+        Bounds=new(left,top,Math.Max(b.X+b.Width,BubbleBounds.X+BubbleBounds.Width)-left,
+            Math.Max(b.Y+b.Height,BubbleBounds.Y+BubbleBounds.Height)-top);
+        Fingerprint=emoji ? $"{original.Fingerprint}/emoji/{(int)feeling}/{right}"
+            : original.Fingerprint+(dream ? "/dream/" : "/action/")+inset!.Fingerprint;
+        if(portrait!=null)Fingerprint+="/face/"+portrait.Fingerprint;
+        if(site.Side!=0)Fingerprint+=$"/side/{site.Side}/{site.X}/{site.Y}/{site.Diameter}";
+        Walkable=original.Walkable;
+        Art=original.Art; Expression=original.Expression; IsSample=original.IsSample;
+        Feeling=feeling;
+        ThoughtArt=motion;
+        if(dream){DreamArt=motion;DreamPicture=inset;}
         packed=Pack(pixels);
     }
 

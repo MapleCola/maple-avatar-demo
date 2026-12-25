@@ -181,6 +181,7 @@ internal static partial class Checks
             Check(!viewer.IsVisible && tray?.Registered==true && !viewer.Walking && viewer.Notice?.IsVisible==true,
                 "close before a walk leaves a restore icon and shows one tray notice");
             var notice = viewer.Notice!;
+            Check(notice.Title=="메이플 파트너","the tray notice uses the partner name");
             notice.DoNotShow.IsChecked = true;
             notice.DoNotShow.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Check(!group.Settings.ShowTrayNotice, "tray notice opt-out is shared by both controls");

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
@@ -28,6 +29,17 @@ public partial class ConnectionPanel : UserControl
         SavedKey? saved = null, bool automatic = false, Preferences? settings = null)
     {
         InitializeComponent();
+        for (int i=1;i<=MeetingSpace.MaxPets;i++)
+        {
+            int count=i;
+            var button=new Button {
+                Content=$"{count}명", FontSize=13, Padding=new Thickness(2,5,2,5),
+                Margin=new Thickness(2,0,2,0), ToolTip=$"샘플 로봇 {count}명과 산책"
+            };
+            AutomationProperties.SetName(button,$"샘플 {count}명과 산책");
+            button.Click+=(_,_)=>Samples(count);
+            SampleButtons.Children.Add(button);
+        }
         previous = selected ?? [];
         api = source ?? new Nexon();
         this.saved = saved;
@@ -296,13 +308,20 @@ public partial class ConnectionPanel : UserControl
     private void SelectRow(object sender, SelectionChangedEventArgs args)
     {
         if (adjusting) return;
-        bool over = Members.SelectedItems.Count > 2;
+        bool over = Members.SelectedItems.Count > MeetingSpace.MaxPets;
         if (over)
         {
             adjusting = true;
-            while (Members.SelectedItems.Count > 2)
-                Members.SelectedItems.RemoveAt(Members.SelectedItems.Count - 1);
-            adjusting = false;
+            try
+            {
+                // Undo only new picks, even if an earlier row was added last.
+                foreach (var row in args.AddedItems.Cast<object>().Reverse())
+                {
+                    if (Members.SelectedItems.Count<=MeetingSpace.MaxPets) break;
+                    Members.SelectedItems.Remove(row);
+                }
+            }
+            finally { adjusting = false; }
         }
         UpdateSelection(over);
     }
@@ -310,9 +329,9 @@ public partial class ConnectionPanel : UserControl
     private void UpdateSelection(bool over = false)
     {
         int count = Members.SelectedItems.Count;
-        Summary.Text = over ? "최대 2명까지 선택 가능" :
-            $"선택 {count} / 2";
-        Confirm.IsEnabled = count is 1 or 2;
+        Summary.Text = over ? $"최대 {MeetingSpace.MaxPets}명까지 선택할 수 있어요. 한 명을 해제하고 다시 선택하세요." :
+            $"선택 {count} / {MeetingSpace.MaxPets}";
+        Confirm.IsEnabled = count is >=1 and <=MeetingSpace.MaxPets;
         Confirm.Content = KeepsPresence ? "내 캐릭터로 돌아가기" : "선택한 캐릭터로 산책";
         if (!over && presenceGroup?.Presence.ManualIndex>=0 && !KeepsPresence)
             Summary.Text += "  ·  선택을 바꾸면 플레이 중인 캐릭터 제외를 해제합니다.";
@@ -328,7 +347,7 @@ public partial class ConnectionPanel : UserControl
 
     internal PetSpec[] SelectedPets()
     {
-        if (Roster == null || Members.SelectedItems.Count is < 1 or > 2) return [];
+        if (Roster == null || Members.SelectedItems.Count is < 1 or > MeetingSpace.MaxPets) return [];
         return Members.SelectedItems.Cast<Character>().Select(c => new PetSpec(Roster.Choose(c))).ToArray();
     }
 
@@ -338,12 +357,10 @@ public partial class ConnectionPanel : UserControl
         if (Choices.Length > 0) Confirmed?.Invoke();
     }
 
-    private void SampleClick(object sender, RoutedEventArgs args) => Samples(false);
-    private void PairClick(object sender, RoutedEventArgs args) => Samples(true);
-
-    private void Samples(bool pair)
+    private void Samples(int count)
     {
-        Choices = PetSpec.Samples(pair);
+        if (closed) return;
+        Choices = PetSpec.Samples(count);
         Roster = null;
         Confirmed?.Invoke();
     }

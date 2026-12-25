@@ -64,8 +64,24 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         // A popup may have opened since the last shared desktop sample.
         scene.Update(now,force:true);
         placement=scene.Placement;
-        var (monitor,_,point)=DragPosition(scene,grip!);
+        var (monitor,path,point)=DragPosition(scene,grip!);
+        if(grip is {Released:false} hand && actor.Space.IsHeld(actor) &&
+            actor.DropInRoom(scene,monitor,hand.Cursor,point,now))
+        {
+            var ground=Ground.Of(Corridor.For(monitor,path,false));
+            pinned=monitor.Floor;
+            Restrict(null);
+            previous=null;
+            firstBlock=default;
+            avoid=false;
+            transit.Reset(ground,point.X);
+            excursion.Cancel(actor,true);
+            actor.NewPath(fromX);
+            grip=null;
+            return ground;
+        }
         var site=DropPlacement.Choose(scene,monitor,point,bounds,lane,solo:solo,size:size,actor:actor);
+        actor.Ledge.Placed(site.Area.Target);
         Pin(site,point,now);
         excursion.Cancel(actor,true);
         actor.NewPath(fromX);
@@ -105,7 +121,9 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
             observedMonitor=scene.Area?.Floor;
             followAt=0;
         }
-        if (!arriving && !preparing && now < followAt && !scene.IsActive(attached.Target)) return attached;
+        bool releaseForActivity=attached.Target!=0 &&
+            (actor.Space.Plan.StayOnFloor || actor.Space.Plan.Protects(attached.Target));
+        if (!releaseForActivity && !arriving && !preparing && now < followAt && !scene.IsActive(attached.Target)) return attached;
         followAt = now + .16;
         var point = new Point(actor.X, transit.Point.Y);
         if (attached.Target == 0)
@@ -116,7 +134,7 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
             return scene.SupportFloor(point,attached);
         }
         bool airborne = transit.Point.Flying || transit.Point.Mode == TravelMode.Prepare;
-        if (scene.Follow(attached.Target) is { } updated && (!airborne || updated == attached))
+        if (!releaseForActivity && scene.Follow(attached.Target) is { } updated && (!airborne || updated == attached))
         {
             bool moved = updated != attached;
             bool inspect = arriving || preparing || moved || previous == null ||
@@ -130,9 +148,7 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
                 : actor.X;
             if (VisibleEdges.At(scene,updated,contact,bounds,lane,solo,size,manual:true) is { } safe &&
                 (!airborne || Passage.CanUse(actor,safe,contact,actor.Route.Radius)) &&
-                (airborne || actor.Lane==0 || actor.Space.Other(actor) is not { Ready:true } peer ||
-                 peer.Route.Platform.Window!=updated.Target || !safe.Supports(peer.X) ||
-                 safe.Right-safe.Left>=(actor.Route.Radius+peer.Route.Radius)*1.5))
+                (airborne || Passage.CanStay(actor,safe)))
             {
                 if (moved || safe != pinnedPart)
                 {
@@ -191,6 +207,7 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         // Input may arrive between ticks, including on the first blink or the
         // last frame before a swing. The pose actually chosen wins over a plan.
         var result=NextFrame(scene,area,actor,step,idle,returned,dt,now);
+        if(actor.InHome)result=actor.AtBench(result,bounds);
         actor.LastSitting=result.Sitting && result.Action.Extra is { Walkable:true };
         return result;
     }
@@ -199,6 +216,10 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         double dt, double now)
     {
         actor.Space.Expire(now,scene);
+        actor.SyncActivity(now);
+        actor.UpdateHouseVisit(scene,!started || idle || step.Waking || returned || onPopup ||
+            grip!=null || ascentRun!=null || takeoff!=null || transit.Point.Mode!=TravelMode.Walking,now);
+        bool gathering=actor.Space.Plan.StayOnFloor || actor.InHome || actor.HeadingHome;
         actor.Pace=scene.Pace;
         actor.Dozing=idle && scene.Dozing && actor.Options.Lifestyle!=Intensity.Off;
         if (actor.Options.Lifestyle==Intensity.Off && idle)
@@ -215,9 +236,9 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         if (ascentRun is { } run)
         {
             bool focused=scene.IsActive(run.Route.Area.Target);
-            bool activeTrip = !focused && !actor.Space.Avoids(run.Route.Area.Target) &&
+            bool activeTrip = !gathering && !focused && !actor.Space.Avoids(run.Route.Area.Target) &&
                 actor.CanClimb && !actor.Checking && !actor.AwaitingLanding && !idle && !returned && !step.Waking && !scene.Block.BlocksTravel(run.Route.Area.Work) &&
-                !actor.Occluded && (!actor.Space.Moving || actor.Space.Dragging && !actor.Space.IsHeld(actor)) && !actor.Space.Reacting && actor.Rails.Ready &&
+                !actor.Occluded && (!actor.Space.Moving || actor.Space.Dragging && !actor.Space.IsHeld(actor)) && !actor.Space.IsReacting(actor) && actor.Rails.Ready &&
                 actor.SizePercent==size && run.Tick(scene,excursion.Climber,actor,size,now,dt);
             if (activeTrip && !run.Pose.Finished)
                 return run.Draw(actor);
@@ -240,7 +261,7 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
             dt=0;
         }
         // Keep the same grip offset and ballistic path until the next safe contact.
-        bool resized = size != actor.SizePercent && grip == null && !actor.Space.Reacting &&
+        bool resized = size != actor.SizePercent && grip == null && !actor.Space.IsReacting(actor) &&
             (!started || transit.Point.Mode == TravelMode.Walking);
         if (resized) excursion.SizePercent = size = actor.SizePercent;
         var oldArea = previous;
@@ -269,10 +290,10 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
             Drop(scene,actor,now);
             dt = 0;
         }
-        else if (!onPopup && placed && started && pinned is { } baseArea && scene.PlacedWindow is { } moved &&
+        else if (!gathering && !onPopup && placed && started && pinned is { } baseArea && scene.PlacedWindow is { } moved &&
             !scene.IsActive(moved.Target) && !scene.IsActive(baseArea.Target) && !actor.Space.Avoids(moved.Target) &&
             moved.Target!=baseArea.Target && moved.Floor==baseArea.Floor && !actor.Space.Moving &&
-            !actor.Space.Reacting && !actor.Occluded && (!actor.PassingBehind || actor.PartialCover==moved.Target) &&
+            !actor.Space.IsReacting(actor) && !actor.Occluded && (!actor.PassingBehind || actor.PartialCover==moved.Target) &&
             !idle && !returned && !step.Waking &&
             !resized && transit.Point.Mode==TravelMode.Walking && moved.Frame.Left<=actor.X &&
             actor.X<=moved.Frame.Right && moved.Frame.Top>=transit.Point.Y-DropPlacement.TitleDepth*moved.Dpi &&
@@ -299,12 +320,12 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
             if (carried) dt = 0;
             pinned = area;
         }
-        UpdatePopup(scene,actor,ref area,ref dt,now,idle || step.Waking || returned);
+        UpdatePopup(scene,actor,ref area,ref dt,now,gathering || idle || step.Waking || returned);
         var block = scene.Block;
         bool interrupted = idle || step.Waking || returned || block.BlocksTravel(area.Work) || actor.Space.IsHeld(actor) || actor.Occluded;
         if(interrupted && actor.Life.Current.HasValue) actor.Life.End();
         actor.Life.Notice(scene.Front,actor);
-        bool deferTrip = actor.Touching || actor.Space.Reacting || actor.Space.Moving && !actor.Space.Dragging ||
+        bool deferTrip = gathering || actor.Touching || actor.Space.IsReacting(actor) || actor.Space.Moving && !actor.Space.Dragging ||
             actor.PassingBehind && transit.Point.Mode==TravelMode.Walking;
         // A schedule result may defer the next launch, but must not turn a
         // jump already in flight into a fall. Recheck geometry as usual.
@@ -318,7 +339,8 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         }
         // Only the actual floor is eligible. A voluntary skip between two
         // surveys is part of the same walk, not a new desktop or a placement.
-        bool onFloor=started && area==previous && area.Target==0 && scene.CanExplore &&
+        bool onFloor=!gathering && actor.Space.Plan.Mode==DayMode.Free &&
+            started && area==previous && area.Target==0 && scene.CanExplore &&
             !onPopup && !block.BlocksTravel(area.Work) && transit.Point.Ground.Id==0;
         bool corner=onFloor && !actor.Corner.Active && transit.Point.Mode is TravelMode.Skip or TravelMode.Land
             ? false
@@ -326,6 +348,8 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
                 onFloor && transit.Point.Mode==TravelMode.Walking,idle || step.Waking || returned,dt,now);
         double? plannedX = null;
         double highLimit = 0;
+        if (BreakRepeat(scene,actor,ref area,interrupted || gathering,ref dt,now))
+            deferTrip=true;
         if (corner || (!actor.CanJump && !actor.CanClimb) || interrupted || deferTrip || area != previous || transit.Point.Mode != TravelMode.Walking)
             excursion.Cancel(actor);
         else if (started && scene.CanExplore && area.Target == transit.Point.Ground.Id)
@@ -481,7 +505,7 @@ internal sealed partial class WalkMotion(Rect bounds, int lane, Random? random =
         });
         double before = actor.Walked;
         var action = actor.Advance(route, track, step, idle, dt, now, !interrupted && !deferTrip);
-        if (!interrupted && !deferTrip && !contact.Hold && !actor.Space.Reacting &&
+        if (!interrupted && !deferTrip && !contact.Hold && !actor.Space.IsReacting(actor) &&
             !actor.Space.Moving && !actor.Approach.HasValue)
             walkedSeconds = actor.CanWalk ? (actor.Walked-before) / MotionV4.Rate(actor.SpeedPercent)
                 : MotionV4.Delta(dt);

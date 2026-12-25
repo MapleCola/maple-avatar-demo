@@ -173,8 +173,8 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             // A peer's temporary reservation blocks this launch, not the
             // return to ordinary walking. Pick still checks the live booking.
             if (actor.Space.Avoids(route.Area.Target) || Passage.StopAtPeer(actor,route.X)!=route.X) continue;
-            if (ladder && (!rails.Loaded(false) || rails.Fit(route,body.Scale)!=null) ||
-                rope && (!rails.Loaded(true) || rails.Fit(route with { Rope=true },body.Scale)!=null)) return true;
+            if (ladder && rails.FitsKnown(route,body.Scale) ||
+                rope && rails.FitsKnown(route with { Rope=true },body.Scale)) return true;
         }
         return false;
     }
@@ -184,15 +184,18 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     {
         RoutePicker picker = default;
         Ascent? initialLow = null;
+        bool crowded=!inspect && actor.Space.Registered>2;
         foreach (var edge in VisibleEdges.All(scene,home.Floor,bounds,lane,solo,SizePercent))
         {
-            if (offered.HasValue && edge.Area != offered || actor.Space.Avoids(edge.Area.Target)) continue;
+            if (offered.HasValue && edge.Area != offered || actor.Space.Avoids(edge.Area.Target) ||
+                !inspect && actor.SkipsLedge(edge.Part)) continue;
             var candidate = !actor.CanWalk ? Activity.FromHere(actor,from,edge,last,older) :
                 WalkPolicy.Approach(actor.X,actor.FacingRight,from,edge.Part,
                 edge.Path.TravelScale,edge.Ceiling,home.Work.Height,actor.Options.HighJump,
-                last,older,offered.HasValue);
-            if (candidate is not { } step || Passage.StopAtPeer(actor,step.Launch)!=step.Launch ||
-                !inspect && !Passage.CanUse(actor,edge.Part,step.Land,edge.Radius)) continue;
+                last,older,offered.HasValue,crowded ? actor : null,edge.Radius);
+            if (candidate is not { } step) continue;
+            if ((!crowded || !actor.CanWalk) && (Passage.StopAtPeer(actor,step.Launch)!=step.Launch ||
+                !inspect && !Passage.CanUse(actor,edge.Part,step.Land,edge.Radius))) continue;
             var choice = new Ascent(edge.Area,edge.Part,step);
             if (inspect) return choice;
             if (last == 0 && step.Limit == 0 && (initialLow == null || step.Score < initialLow.Value.Step.Score))
@@ -210,7 +213,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         double walkedSeconds, bool free)
     {
         if (!actor.CanJump || !free || !clearFloor || moved || floor.Id != 0 || pending.HasValue || climbing.HasValue ||
-            actor.Approach.HasValue || actor.Space.Moving || actor.Space.Reacting ||
+            actor.Approach.HasValue || actor.Space.Moving || actor.Space.IsReacting(actor) ||
             actor.InTransit || actor.Idle || actor.Occluded || walkedSeconds <= 0) return null;
         double scale = path.TravelScale;
         int energy = actor.Trait switch { Temper.Lively => 1, Temper.Calm => -1, _ => 0 };
@@ -230,8 +233,9 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             : Activity.InPlace(floor,actor.X,scale,minFoot,energy);
         if (hop is not { } skip || actor.CanWalk &&
             actor.Remaining < Math.Abs(skip.Land - actor.X) + 12 * scale) return null;
-        if (actor.Space.Other(actor) is { Ready:true } peer && peer.Route.Platform == actor.Route.Platform)
+        foreach(var peer in new Passage.Neighbours(actor))
         {
+            if (peer.Route.Platform!=actor.Route.Platform) continue;
             // Leave room even if the other walker approaches us during the arc.
             double buffer = MeetingSpace.Threshold(actor,peer) + 12*scale +
                 MotionV4.Rate(peer.SpeedPercent)*scale*skip.Seconds;
@@ -274,7 +278,8 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             bool atEdge=Math.Abs(actor.X-rail.X)<.001;
             if (ground!=origin || Passage.StopAtPeer(actor,rail.X)!=rail.X || !Passage.Free(actor,rail) || !actor.Rails.Enabled(rail.Rope) ||
                 !actor.Rails.Ready && now>=loadDeadline ||
-                now>=check && scene.Follow(rail.Area.Target)!=rail.Area)
+                now>=check && (scene.Follow(rail.Area.Target)!=rail.Area ||
+                    !actor.Rails.FitsKnown(rail,WalkTrack.Place(home.Floor,bounds,lane,out _,solo,SizePercent).Scale)))
             {
                 Cancel(actor);
                 return null;

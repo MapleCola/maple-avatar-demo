@@ -18,6 +18,7 @@ internal sealed class WalkGoals(Random random)
     // This context lives for one leg. Relocation, a greeting or a forced
     // pause cancels it, and a visit to a favorite never teaches itself.
     private bool free, voluntary, visiting;
+    private int leavingCorner;
     public bool Visiting => visiting;
     private double initialDistance, settling;
     private Corridor support;
@@ -36,11 +37,30 @@ internal sealed class WalkGoals(Random random)
             !actor.Corner.Active && !actor.InTransit && !actor.Idle && !actor.Dozing && !actor.Touching &&
             !actor.PointerDown && !actor.FinishingDrop && !actor.AwaitingLanding &&
             !actor.Occluded && !actor.PassingBehind && actor.PartialCover==0 &&
-            !actor.Space.Moving && !actor.Space.Reacting && !actor.Space.Avoids(route.Platform.Window) &&
+            !actor.Space.Moving && !actor.Space.IsReacting(actor) && !actor.Space.Avoids(route.Platform.Window) &&
             !actor.Booking.HasValue && !actor.Rail.HasValue && !Approach.HasValue &&
             route.Platform.Work.Width>0 && route.Right-route.Left-2*route.Radius>=100*route.Dpi;
-        if(free && actor.Space.Other(actor) is { Ready:true } peer && peer.Route.Platform==route.Platform &&
-            Math.Abs(actor.X-peer.X)<=actor.Space.NoticeDistance(actor,peer)) free=false;
+        // Only the first leg away from a seated row may start in company.
+        // Count walking from the first frame clear of every neighbour.
+        if(leavingCorner!=0) initialDistance=actor.Walked;
+        bool besideSeat=false;
+        if(free)
+        {
+            foreach(var peer in new Passage.Neighbours(actor))
+            {
+                if(peer.Route.Platform!=route.Platform) continue;
+                double gap=Math.Abs(actor.X-peer.X);
+                bool near=gap<=actor.Space.NoticeDistance(actor,peer);
+                // A close-range setting may put the adjacent seat just
+                // outside notice distance. Still leave toward open space.
+                if(leavingCorner!=0 && peer.Corner.Waiting && peer.Corner.Side==leavingCorner &&
+                    (peer.X-actor.X)*leavingCorner>0 &&
+                    (near || !active && gap<=route.Radius+peer.Route.Radius+24*route.Dpi))
+                    besideSeat=true;
+                else if(near) free=false;
+            }
+        }
+        if(!besideSeat) leavingCorner=actor.Corner.Waiting ? actor.Corner.Side : 0;
         if(!free || route!=support) { CancelVisit(); return; }
         if(settling<=0) return;
         if(pause<=0 || actor.Life.Current is not (null or BreakPose.Stand) && !actor.Life.Restoring)
@@ -59,6 +79,7 @@ internal sealed class WalkGoals(Random random)
     public void Reset(double? from = null)
     {
         CancelVisit();
+        leavingCorner=0;
         count = write = 0;
         platform = null;
         oldX = from;
@@ -82,7 +103,22 @@ internal sealed class WalkGoals(Random random)
         depart = true;
     }
 
-    private double Pick(double origin, bool right, double? old, Temper trait, double exploration)
+    // Bias only the end of a stroll. A nearby walker can still pass or
+    // greet normally. Adjacent neighbours do not multiply the penalty.
+    private static double Crowding(Walker actor,double x)
+    {
+        double cost=0;
+        foreach(var peer in new Passage.Neighbours(actor))
+        {
+            if(peer.InTransit || peer.Route.Platform!=actor.Route.Platform) continue;
+            double near=actor.Space.NoticeDistance(actor,peer);
+            if(near>0) cost=Math.Max(cost,1-Math.Abs(x-peer.X)/near);
+        }
+        return .9*cost;
+    }
+
+    private double Pick(double origin, bool right, double? old, Temper trait, double exploration,
+        Ground ground,Walker? actor)
     {
         // Use varied lengths. Reward continuing through a stop when there is room.
         // Sample distance once per destination. History biases the next choice
@@ -100,7 +136,7 @@ internal sealed class WalkGoals(Random random)
         {
             double end = (i + random.NextDouble()) / 28;
             double length = Math.Abs(end - origin);
-            if (length < .09) continue;
+            if (length < .09 || (end-origin)*leavingCorner>0) continue;
             double score = -Math.Abs(wanted - length) * 2.8;
             if ((end > origin) != right) score -= .68;
             if (old is double before)
@@ -119,6 +155,8 @@ internal sealed class WalkGoals(Random random)
                 if ((int)(end*8)==(int)(previous.Stop*8)) score-=.38/(1+j);
                 score -= (Math.Max(0, .1 - gap) * 18 + .54 * overlap / length) / (1 + j);
             }
+            if(score>best && actor is not null && actor.Space.Registered>2)
+                score-=Crowding(actor,ground.Left+end*(ground.Right-ground.Left));
             if (score > best) { best = score; result = end; }
         }
         return result;
@@ -148,14 +186,14 @@ internal sealed class WalkGoals(Random random)
                     room * (.35 + random.NextDouble() * .65)));
                 goal = start + (right ? distance : -distance);
             }
-            else if(voluntary && actor!.Refuge.Visit(actor,ground,random) is {} home)
+            else if(voluntary && leavingCorner==0 && actor!.Refuge.Visit(actor,ground,random) is {} home)
             {
                 visiting=true;
                 goal=(home-ground.Left)/span;
             }
             else
                 goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null,
-                    trait,exploration);
+                    trait,exploration,ground,actor);
             oldX = null;
             active = true;
             depart = false;
@@ -186,6 +224,7 @@ internal sealed class WalkGoals(Random random)
             else settling=Math.Min(.65,pause*.75);
         }
         voluntary=visiting=false;
+        leavingCorner=0;
         return pause;
     }
 }

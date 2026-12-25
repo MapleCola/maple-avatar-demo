@@ -4,51 +4,47 @@ namespace Avatar;
 
 internal sealed partial class MeetingSpace
 {
-    // A long shared wait has its own clock. It never rolls the ordinary
-    // encounter dice again or changes their ready-on-re-entry rule.
-    internal bool CornerGreeting { get; private set; }
+    // Long seated exchanges have a clock per pair, never a global pause.
+    private int cornerPairs;
+    internal bool CornerGreeting => cornerPairs>0;
     internal int CornerGreetings { get; private set; }
-    private double nextCornerGreeting;
-    private Bond cornerBond;
-    internal double CornerBeat => cornerBond switch { Bond.Rival=>1.2, Bond.Shy=>1.5, _=>1.35 };
-    private double CornerPause => (cornerBond switch { Bond.Rival=>12, Bond.Shy=>17, _=>14 }) + CornerGreetings%3;
+    internal static double Beat(Bond bond) => bond switch { Bond.Rival=>1.2, Bond.Shy=>1.5, _=>1.35 };
+    private static double CornerPause(in Encounter pair) =>
+        (pair.CornerBond switch { Bond.Rival=>12, Bond.Shy=>17, _=>14 }) + pair.CornerTurns%3;
     private static bool Available(Walker w) =>
         w.SeatedForGreeting && w.Corner.LongWait && w.Route.Platform.Window==0 &&
         w.CanWalk && !w.PointerDown && !w.FinishingDrop && !w.AwaitingLanding &&
         !w.Life.Busy && !w.Approach.HasValue && !w.Booking.HasValue;
 
-    private bool EvaluateCorner(Walker a,Walker b,double distance,double now)
+    private bool EvaluateCorner(Walker a,Walker b,double distance,double now,ref Encounter pair)
     {
-        if (Reacting && !CornerGreeting) return false;
-        if (!CornerGreeting && !a.Corner.Active && !b.Corner.Active) return false;
+        if (IsReacting(a) && !pair.InCorner) return false;
+        if (!pair.InCorner && !a.Corner.Active && !b.Corner.Active) return false;
         var clearance=a.Route.Radius+b.Route.Radius;
         var dpi=a.Route.Dpi;
-        // The two resting positions allow a small gap even at Close range.
-        // A wide notice setting must not trigger a conversation across a desk.
+        bool assigned=a.Corner.PartnerLane>=0 || b.Corner.PartnerLane>=0;
         if (!Available(a) || !Available(b) || a.Corner.Side==0 || a.Corner.Side!=b.Corner.Side ||
+            !pair.InCorner && assigned && (a.Corner.PartnerLane!=b.Lane || b.Corner.PartnerLane!=a.Lane) ||
             distance<clearance-2*dpi || distance>Math.Clamp(NoticeDistance(a,b),clearance+12*dpi,clearance+54*dpi))
         {
-            // While finding a corner the pair must not stop for an ordinary
-            // greeting, even when one of them passes the other on the way.
-            if (CornerGreeting) EndGreeting(now);
+            if (pair.InCorner) EndGreeting(a,now);
             return true;
         }
-        if (CornerGreeting)
+        if (pair.InCorner)
         {
-            if (Relationship!=cornerBond || now-began>=6*CornerBeat) EndGreeting(now);
+            if (RelationFor(a,b)!=pair.CornerBond || now-pair.Began>=6*Beat(pair.CornerBond)) EndGreeting(a,now);
             return true;
         }
-        // Respond to changes in input even halfway through a pause. Only
-        // shift its end by up to two seconds, never the visible replies.
+        if (a.Corner.Departing || b.Corner.Departing) return true;
         double pace=(a.Pace+b.Pace)*.5;
-        if (CornerGreetings!=0 && now<nextCornerGreeting+4*(UserPace.Neutral-pace)) return true;
-        enteredAt??=now;
-        began=now;
-        cornerBond=Relationship;
-        Reacting=CornerGreeting=true;
-        int first=CornerGreetings++%2;
-        a.GreetInCorner(a.X<b.X,now,cornerBond,a.Lane==first);
-        b.GreetInCorner(b.X<a.X,now,cornerBond,b.Lane==first);
+        if (pair.CornerTurns!=0 && now<pair.NextCorner+4*(UserPace.Neutral-pace)) return true;
+        pair.Entered??=now;
+        BeginGreeting(a,b,now,true);
+        var bond=pair.CornerBond=RelationFor(a,b);
+        int first=pair.CornerTurns++%2==0 ? Math.Min(a.Lane,b.Lane) : Math.Max(a.Lane,b.Lane);
+        CornerGreetings++;
+        a.GreetInCorner(a.X<b.X,now,bond,a.Lane==first);
+        b.GreetInCorner(b.X<a.X,now,bond,b.Lane==first);
         return true;
     }
 }
@@ -61,6 +57,7 @@ internal sealed partial class Walker
 
     internal void GreetInCorner(bool faceRight,double now,Bond bond,bool first)
     {
+        listening=true;
         facing=faceRight;
         since=now;
         encounter=bond;
@@ -89,13 +86,14 @@ internal sealed partial class Walker
 
     private Performance CornerReply(double now)
     {
-        double time=Math.Clamp((now-since)/space.CornerBeat,0,6);
+        double time=Math.Clamp((now-since)/MeetingSpace.Beat(encounter),0,6);
         int beat=Math.Min(5,(int)time), round=beat/2;
         if (preparedReply!=round) PrepareReply(round);
         double phase=time-beat;
         // Keep the same seat and foot position when listening, between turns,
         // and when a seated expression is still loading or unavailable.
         bool answering=beat%2==cornerTurn && phase is >=.10 and <.88;
+        listening=!answering;
         var seated=answering ? frames.Current ?? frames.Seat : frames.Seat;
         return new(X,0,new Pose(0,facing,0),seated,Perched:true);
     }

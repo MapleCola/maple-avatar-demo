@@ -63,7 +63,7 @@ internal sealed class PlayPresence : IDisposable
         return true;
     }
 
-    // Keep both walkers attached throughout a drag and landing. A new manual
+    // Keep every walker attached throughout a drag and landing. A new manual
     // choice or cancellation supersedes the previous one before it is applied.
     private void Flush()
     {

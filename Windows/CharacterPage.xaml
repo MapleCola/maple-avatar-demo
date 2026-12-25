@@ -6,14 +6,6 @@
    <Grid Margin="0,0,0,20">
     <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition Width="17"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Border x:Name="PortraitBox" CornerRadius="14" Height="132" VerticalAlignment="Top">
-     <Border.Resources>
-      <LinearGradientBrush x:Key="MintPortrait" StartPoint="0,0" EndPoint="1,1">
-       <GradientStop Color="#D0EFE6" Offset="0"/><GradientStop Color="#EDF9F6" Offset="1"/>
-      </LinearGradientBrush>
-      <LinearGradientBrush x:Key="VioletPortrait" StartPoint="0,0" EndPoint="1,1">
-       <GradientStop Color="#E3DEF2" Offset="0"/><GradientStop Color="#F4F1FA" Offset="1"/>
-      </LinearGradientBrush>
-     </Border.Resources>
      <Grid ClipToBounds="True">
       <local:SpriteView x:Name="Portrait" Margin="6"/>
       <TextBlock x:Name="Missing" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Note}"/>

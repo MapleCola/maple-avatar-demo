@@ -148,19 +148,31 @@ internal static partial class Checks
         var cache=new Library();
         foreach(int id in new[]{6,8,9})
             foreach(var slot in cache.Groups[id]) cache.Store(slot,Sample.Make(slot));
-        ActivityStats Run(Intensity walk,Intensity jump,int layout)
+        ActivityStats Run(WalkOptions options,int layout,uint? idleMs,bool automatic=false,bool homeVisible=true)
         {
+            var walk=options.Walking;
+            var jump=options.Jumping;
             var w=Layout12();
+            w.IdleMs=idleMs;
             w.Windows=layout switch
             {
                 1=>[w.Edge(101,0,1220,3439,150)],
-                2=>[w.Edge(102,1100,69,1210,950)],
+                2=>[w.Edge(102,1100,306,1210,713)],
                 _=>[]
             };
             var t=new Hiker(w,seed:415,images:cache);
             var a=t.Actor;
-            a.Options=new(true,10,walk,jump);
+            a.Options=options;
             a.SpeedPercent=100;
+            if(automatic)
+            {
+                t.Space.Plan.Automatic=true;
+                t.Space.Plan.SetHome(1,homeVisible);
+                t.Space.Plan.HomeScreen=homeVisible ? w.Floor.Work : Rect.Empty;
+                if(HomeRoom.Bounds(t.Space.Plan,w.Floor).IsEmpty==homeVisible)
+                    throw new Exception("wrong home visibility for this floor");
+                a.SizePercent=Preferences.DefaultSizePercent;
+            }
             t.Tick();
             t.Drop(new Point(1103,1392));
             int skips=0,jumps=0,climbs=0;
@@ -170,6 +182,7 @@ internal static partial class Checks
                 double before=a.Walked;
                 var prev=t.At.Foot;
                 var r=t.Tick();
+                if(layout==2)RepeatVerticalTrip(w,r);
                 speed=Math.Max(speed,(a.Walked-before)/.05);
                 if(r.Foot.Mode==TravelMode.Skip && prev.Mode!=TravelMode.Skip) skips++;
                 if(r.Foot.Mode==TravelMode.Land && prev.Mode==TravelMode.Jump) jumps++;
@@ -183,42 +196,80 @@ internal static partial class Checks
                     !r.Foot.Ground.Supports(r.Foot.X)) throw new Exception("walk escaped ground");
             }
             if(jump==Intensity.Off && w.Scans>1) throw new Exception("unnecessary decision scans while off");
+            if(Math.Abs(t.Scene.Pace-(idleMs==0 ? 1 : UserPace.Neutral))>1e-6)
+                throw new Exception("unexpected input pace");
             return new(a.Walked,skips,jumps,climbs,speed);
         }
         Intensity[] levels=[Intensity.Off,Intensity.Low,Intensity.Normal,Intensity.Auto,Intensity.Brisk,Intensity.High];
-        var rows=new Dictionary<(Intensity,Intensity),ActivityStats>();
+        // Unavailable idle samples keep the original neutral timing. At
+        // 0 ms every sample reports fresh input, lengthening normal walks
+        // and shortening their pauses without raising the speed limit.
+        foreach(uint? idleMs in new uint?[]{null,0})
+        {
+            string input=idleMs==null ? "neutral" : "continuous";
+            var rows=new Dictionary<(Intensity,Intensity),ActivityStats>();
+            foreach(var walk in levels)
+            foreach(var jump in levels)
+            {
+                var options=new WalkOptions(true,10,walk,jump);
+                var bare=Run(options,0,idleMs);
+                var windows=Run(options,1,idleMs);
+                var rail=Run(options,2,idleMs);
+                var row=bare with {Jumps=windows.Jumps,Climbs=rail.Climbs};
+                rows.Add((walk,jump),row);
+                Console.WriteLine($"MATRIX walk={walk} jump={jump} distance={row.Distance:F1} walking={row.Distance/450:F2}% peak={row.Speed:F1} skip={row.Skips} jump={row.Jumps} climb={row.Climbs} input={input}");
+                if(walk==Intensity.Off ? row.Distance!=0 : row.Distance<5000 || Math.Abs(row.Speed-75)>1e-6)
+                    throw new Exception("walking activity or speed");
+                if(jump==Intensity.Off ? row.Jumps+row.Skips+row.Climbs!=0 : Math.Min(row.Skips,Math.Min(row.Jumps,row.Climbs))<1)
+                    throw new Exception("missing action or unexpected motion");
+            }
+            Check(rows.Count==36,$"{input} input, 36 activity combinations in three layouts each, 600s per layout");
+            foreach(var jump in levels)
+            {
+                double Share(Intensity walk)=>rows[(walk,jump)].Distance/450;
+                if(idleMs==null)
+                    Check(Share(Intensity.Low)+18<Share(Intensity.Normal) &&
+                        Share(Intensity.Normal)+10<Share(Intensity.High),
+                        $"neutral walking duty rises by over 18 and 10 points at {jump} jump setting");
+                else
+                    Check(Share(Intensity.Low)<Share(Intensity.Normal) &&
+                        Share(Intensity.Normal)<Share(Intensity.High),
+                        $"continuous input preserves walking order and speed at {jump} jump setting");
+            }
+            foreach(var walk in levels)
+            {
+                var low=rows[(walk,Intensity.Low)];
+                var normal=rows[(walk,Intensity.Normal)];
+                var high=rows[(walk,Intensity.High)];
+                Check(low.Skips<normal.Skips && normal.Skips<high.Skips &&
+                    low.Jumps<normal.Jumps && normal.Jumps<high.Jumps &&
+                    low.Climbs<normal.Climbs && normal.Climbs<high.Climbs,
+                    $"{input} input, more spontaneous hops, window jumps and rail departures at {walk} walking setting");
+            }
+        }
+
+        // Other actions can use some of the same 600 seconds. Isolate
+        // walking to check all adjacent levels under continuous input.
+        double previous=-1;
         foreach(var walk in levels)
-        foreach(var jump in levels)
         {
-            var bare=Run(walk,jump,0);
-            var windows=Run(walk,jump,1);
-            var rail=Run(walk,jump,2);
-            var row=bare with {Jumps=windows.Jumps,Climbs=rail.Climbs};
-            rows.Add((walk,jump),row);
-            Console.WriteLine($"MATRIX walk={walk} jump={jump} distance={row.Distance:F1} walking={row.Distance/450:F2}% peak={row.Speed:F1} skip={row.Skips} jump={row.Jumps} climb={row.Climbs}");
-            if(walk==Intensity.Off ? row.Distance!=0 : row.Distance<5000 || Math.Abs(row.Speed-75)>1e-6)
-                throw new Exception("walking activity or speed");
-            if(jump==Intensity.Off ? row.Jumps+row.Skips+row.Climbs!=0 : Math.Min(row.Skips,Math.Min(row.Jumps,row.Climbs))<1)
-                throw new Exception("missing action or unexpected motion");
+            var onlyWalk=new WalkOptions(true,10,walk,Intensity.Off,Intensity.Off,Intensity.Off);
+            var stats=Run(onlyWalk,0,0);
+            Check(stats.Distance>previous && Math.Abs(stats.Speed-(walk==Intensity.Off ? 0 : 75))<1e-6,
+                $"continuous walking order and peak speed at level {walk}");
+            previous=stats.Distance;
         }
-        Check(rows.Count==36,"36 activity combinations in three layouts each, 600s per layout");
-        foreach(var jump in levels)
-        {
-            double Share(Intensity walk)=>rows[(walk,jump)].Distance/450;
-            Check(Share(Intensity.Low)+18<Share(Intensity.Normal) &&
-                Share(Intensity.Normal)+10<Share(Intensity.High),
-                $"walking duty rises with unchanged speed at {jump} jump setting");
-        }
-        foreach(var walk in levels)
-        {
-            var low=rows[(walk,Intensity.Low)];
-            var normal=rows[(walk,Intensity.Normal)];
-            var high=rows[(walk,Intensity.High)];
-            Check(low.Skips<normal.Skips && normal.Skips<high.Skips &&
-                low.Jumps<normal.Jumps && normal.Jumps<high.Jumps &&
-                low.Climbs<normal.Climbs && normal.Climbs<high.Climbs,
-                $"more spontaneous hops, window jumps and rail departures at {walk} walking setting");
-        }
+
+        // The default global profile uses Auto on every channel. A house
+        // on this floor must not change the free walk or the input response.
+        ActivityStats DefaultWalk(uint? idleMs,bool visible) =>
+            Run(WalkOptions.Default,0,idleMs,automatic:true,homeVisible:visible);
+        var neutral=DefaultWalk(null,false);
+        var active=DefaultWalk(0,false);
+        Check(active.Distance>neutral.Distance && Math.Abs(active.Speed-75)<1e-6 &&
+            Math.Abs(neutral.Speed-75)<1e-6,"automatic walking reacts to sustained input at the same peak speed");
+        Check(DefaultWalk(null,true)==neutral && DefaultWalk(0,true)==active,
+            "showing the house leaves the automatic free walk unchanged at both input levels");
     }
     private static void CheckSwitches()
     {
@@ -300,7 +351,7 @@ internal static partial class Checks
             "high permission and activity are independent, including offered windows");
 
         var railWorld=Layout12();
-        railWorld.Windows=[railWorld.Edge(1,1100,69,1210,950)];
+        railWorld.Windows=[railWorld.Edge(1,1100,306,1210,713)];
         var rail=Setup(railWorld,busy);
         rail.Wait(()=>rail.Actor.Rail!=null && !rail.At.Climbing.HasValue);
         rail.Actor.Options=busy with { Jumping=Intensity.Off };

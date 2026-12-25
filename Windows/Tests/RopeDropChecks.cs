@@ -4,6 +4,28 @@ namespace Avatar;
 
 internal static partial class Checks
 {
+    // Preserve the real side coordinates and guide gaps. Lower just the
+    // inaccessible tops to run the successful-crest and interruption cases.
+    private static void LowerTops(World w)
+    {
+        for(int i=0;i<w.Windows.Length;i++)
+        {
+            var a=w.Windows[i];
+            var f=a.Frame;
+            if(a.Target is 1 or 2)
+                w.Windows[i]=a with {Frame=new System.Windows.Rect(f.Left,306,f.Width,f.Bottom-306)};
+        }
+    }
+
+    // For the frequency test with walking disabled, lose support during
+    // ascent so the next trial can start at exactly the same floor X.
+    private static void RepeatVerticalTrip(World w,WalkResult result)
+    {
+        if(result.Climbing?.Pose.Phase==RailPhase.Edge)w.Windows=[];
+        else if(w.Windows.Length==0 && result.Foot.Mode==TravelMode.Walking)
+            w.Windows=[w.Edge(102,1100,306,1210,713)];
+    }
+
     private static void CheckRopeDrop()
     {
         CheckRailDrop(true);
@@ -13,7 +35,8 @@ internal static partial class Checks
     private static void CheckRailDrop(bool rope)
     {
         var w=Layout12();
-        w.Windows=[w.Edge(6,840,69,1170,762)];
+        var accessible=w.Edge(6,840,306,1170,525);
+        w.Windows=[accessible];
         string name=rope?"rope":"ladder";
         Hiker Start()
         {
@@ -25,22 +48,23 @@ internal static partial class Checks
             return walker;
         }
         var h=Start();
-        h.Wait(()=>h.At.Climbing is { Route.Exit:null, Pose.Phase:RailPhase.Hold });
+        h.Wait(()=>h.At.Climbing is { Route.Exit:not null, Pose.Phase:RailPhase.Edge } rail &&
+            rail.Pose.Y<rail.Route.Top+70);
         var top=h.At.Climbing!.Value.Route;
-        Check(top.Rope==rope,$"{name} selected for a climb without an upper landing");
+        Check(top.Rope==rope,$"{name} selected for a climb with an upper landing");
+        w.Windows=[];
         var last=h.At.Foot;
-        for(int i=0;i<20 && h.At.Climbing!=null;i++)
+        for(int i=0;i<6 && h.At.Climbing!=null;i++)
         {
-            var r=h.Tick();
-            if(r.Climbing is { } c && c.Pose.Phase!=RailPhase.Hold)
-                throw new Exception($"{name} descended by hand: {c.Pose.Phase}");
+            last=h.At.Foot;
+            h.Tick();
         }
         var first=h.At;
         Check(first.Climbing==null && first.Foot.Mode==TravelMode.Falling &&
-            first.Foot.X==last.X && first.Foot.Y==top.Top && first.Foot.Y==last.Y &&
+            first.Foot.X==last.X && first.Foot.Y==last.Y &&
             first.Picture(h.Actor.Rails.Jump)!=null && h.Actor.Rail==null && !h.Actor.Rails.Active &&
             h.Actor.Booking==null && h.Motion.Visits==(0,0),
-            $"{name} releases from the summit into an air pose without a retained guide or reservation");
+            $"{name} lost its upper landing and drops from the last grip without a guide or reservation");
         int frames=0;
         double dy=0;
         while(h.At.Foot.Mode==TravelMode.Falling && frames<30)
@@ -58,12 +82,14 @@ internal static partial class Checks
             h.At.Foot.Y==w.Floor.Work.Bottom,$"{name} falls continuously to the floor and lands");
         double walked=h.Actor.Walked;
         h.Wait(()=>h.At.Foot.Mode==TravelMode.Walking && h.Actor.Walked>walked,100);
-        Console.WriteLine($"{name.ToUpperInvariant()} DROP y={top.Top}->{top.Start} fallTicks={frames} step=0.05");
+        Console.WriteLine($"{name.ToUpperInvariant()} DROP y={last.Y}->{top.Start} fallTicks={frames} step=0.05");
         // A lower window behind the climbing window is visible in the gap below it.
+        w.Windows=[accessible];
         var second=Start();
-        second.Wait(()=>second.At.Climbing is { Route.Exit:null, Pose.Phase:RailPhase.Hold });
+        second.Wait(()=>second.At.Climbing is { Route.Exit:not null, Pose.Phase:RailPhase.Edge } rail &&
+            rail.Pose.Y<rail.Route.Top+70);
         double x=second.At.Foot.X;
-        w.Windows=[w.Windows[0], w.Edge(7,x-360,1140,720,190)];
+        w.Windows=[w.Edge(7,x-360,1140,720,190)];
         second.Wait(()=>second.At.Foot.Mode==TravelMode.Land,50);
         Check(second.At.Foot.Ground.Id==7 && second.At.Foot.Y==1140 && second.At.Foot.X==x,
             $"{name} release lands on the visible lower window before reaching the floor");

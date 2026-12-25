@@ -50,20 +50,15 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
     {
         var f=a.Frame; var w=a.Work;
         double s=body.TravelScale, pad=body.AnchorY+4*a.Dpi;
-        if (a.Target==0 || from.Id!=0 || f.Width<140*a.Dpi || f.Height<80*a.Dpi ||
+        if (exit is not {} g || a.Target==0 || from.Id!=0 || f.Width<140*a.Dpi || f.Height<80*a.Dpi ||
             f.Top<w.Top || f.Top>=from.Y || f.Bottom<=w.Top || !(s>0)) return null;
         double x=side<0?f.Left+3*a.Dpi:f.Right-3*a.Dpi;
         if (!from.Supports(x)) return null;
-        double top=Math.Max(f.Top,w.Top+pad+14*s);
-        if(from.Y-top<110*s || top+28*s>f.Bottom) return null;
-        double land=x;
-        if(exit is {} g)
-        {
-            if(g.Id!=a.Target || g.Y!=f.Top || g.Y<w.Top+pad+12*s) return null;
-            land=g.Clamp(x-side*12*s);
-            if(Math.Abs(land-x)>body.Width*.5+48*s) return null;
-            top=f.Top+22*s;
-        }
+        if(g.Id!=a.Target || g.Y!=f.Top || g.Y<w.Top+pad+12*s || g.Right-g.Left<32*s) return null;
+        double top=f.Top+22*s;
+        if(from.Y-Math.Max(f.Top,w.Top+pad+14*s)<110*s || top+28*s>f.Bottom) return null;
+        double land=g.Clamp(x-side*12*s);
+        if(Math.Abs(land-x)>body.Width*.5+48*s) return null;
         for(int k=0;k<covers.Count;k++)
         {
             var b=covers[k];
@@ -72,7 +67,8 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
         return new(a,x,from.Y,top,s,Math.Min(f.Bottom,from.Y),rope,exit,land);
     }
 
-    // Try side travel for windows whose real top is unreachable or too close to the screen.
+    // A border is useful only when there is a clear top to stand on.
+    // Keep non-boardable windows in the occlusion list for lower ledges.
     public static IEnumerable<FrameRoute> Routes(Scene scene, DesktopArea home, Rect bounds,
         int lane,int size,Ground from,bool rope,nint repeat=0,bool sideOnly=false)
     {
@@ -90,20 +86,19 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
             // An independent climb survey does not require a jump plan or the high-jump switch.
             bool tall=head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height);
             bool reachableSide=(sideOnly || a.Target==repeat) && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
-            if (tall || reachableSide)
+            if (ok && (tall || reachableSide))
             {
                 var c=Corridor.For(a,fit,true);
-                var parts=ok ? WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,covers):null;
+                var parts=WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,
+                    VisibleEdges.Covers(scene,a,covers));
                 for(int side=-1;side<=1;side+=2)
                 {
-                    FrameRoute? route=null;
-                    if(parts!=null)foreach(var p in parts)
+                    foreach(var p in parts)
                     {
-                        route=Make(a,from,body,covers,side,rope,p);
-                        if(route.HasValue)break;
+                        if(Make(a,from,body,covers,side,rope,p) is not {} route)continue;
+                        yield return route;
+                        break;
                     }
-                    if (tall) route??=Make(a,from,body,covers,side,rope,null);
-                    if(route is {} r)yield return r;
                 }
             }
             covers.Add(a.Frame);

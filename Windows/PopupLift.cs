@@ -79,7 +79,7 @@ internal sealed partial class WalkMotion
             popupFloor=area.Floor;
             popupStart=current.Time;
             upwardSteps=0;
-            return !actor.Touching && !actor.PointerDown && !actor.Space.Moving && !actor.Space.Reacting &&
+            return !actor.Touching && !actor.PointerDown && !actor.Space.Moving && !actor.Space.IsReacting(actor) &&
                 !actor.PassingBehind && !actor.Occluded && current.Time-lastFloorStep<=.15 &&
                 current.Time>=lastFloorStep-.025 && work.Bottom-box.Top<=12*dpi &&
                 actor.X>=box.Left+floor.Radius && actor.X<=box.Right-floor.Radius;
@@ -96,7 +96,7 @@ internal sealed partial class WalkMotion
             rise>0 && (elapsed>.10 || current.Time-popupStart>.42)) return false;
         if (!onPopup)
         {
-            if (actor.Touching || actor.PointerDown || actor.Space.Moving || actor.Space.Reacting ||
+            if (actor.Touching || actor.PointerDown || actor.Space.Moving || actor.Space.IsReacting(actor) ||
                 current.Time-popupStart>.16 || work.Bottom-box.Top>48*dpi) return false;
             // A duplicate timestamp is just a cached sample (handled above).
             // A genuinely new but stationary sample breaks the rising run.
@@ -142,7 +142,7 @@ internal sealed partial class WalkMotion
         var site=DropPlacement.Choose(scene,scene.SupportFloor(foot,popupFloor),
             foot,bounds,lane,false,observedPopup.Id,solo,size,actor);
         LeavePopup();
-        actor.Space.EndGreeting(now);
+        actor.Space.EndGreeting(actor,now);
         Pin(site,foot,now);
         actor.LoseMenuSupport();
         excursion.Cancel(actor,true);

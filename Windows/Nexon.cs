@@ -69,12 +69,28 @@ internal sealed class Selection(string name, string key, string world, string id
 
 internal sealed class Nexon : IDisposable
 {
+    // A group shares the two request streams available to a legacy pair.
+    // Waiting for a slot is cancellable and does not consume HTTP timeout.
+    internal const int RequestIntervalMs = 225;
+    internal sealed class RequestPool
+    {
+        private readonly SemaphoreSlim slots = new(2, 2);
+        public Task Enter(CancellationToken token) => slots.WaitAsync(token);
+        public async Task ReleaseAfterInterval()
+        {
+            await Task.Delay(RequestIntervalMs).ConfigureAwait(false);
+            slots.Release();
+        }
+    }
+
     private const string Host = "https://open.api.nexon.com";
     private const string Look = Host + "/static/maplestory/character/look/";
     private readonly HttpClient client;
+    private readonly RequestPool? requests;
     private string? imageBase;
-    public Nexon(HttpMessageHandler? handler = null)
+    public Nexon(HttpMessageHandler? handler = null, RequestPool? requests = null)
     {
+        this.requests = requests;
         client = new HttpClient(handler ?? new HttpClientHandler
         {
             UseCookies = false, AllowAutoRedirect = false, MaxConnectionsPerServer = 1
@@ -85,8 +101,10 @@ internal sealed class Nexon : IDisposable
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (key != null) request.Headers.Add("x-nxopen-api-key", key);
+        if (requests != null) await requests.Enter(ct).ConfigureAwait(false);
         try
         {
+            ct.ThrowIfCancellationRequested();
             using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
             switch ((int)response.StatusCode)
             {
@@ -102,6 +120,12 @@ internal sealed class Nexon : IDisposable
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or IOException)
         {
             throw Connection();
+        }
+        finally
+        {
+            // The existing character loader's own inter-frame pause overlaps
+            // this one. A cancelled or failing read cannot bypass the limit.
+            if (requests != null) _ = requests.ReleaseAfterInterval();
         }
         static LoadError Connection() => new("넥슨에 연결할 수 없습니다.", Problem.Connection);
     }

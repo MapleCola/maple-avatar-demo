@@ -43,5 +43,44 @@ internal static partial class Checks
         pet.WaitFor(()=>pet.At.Foot is {Mode:TravelMode.Walking,Ground.Id:0},40);
         Check(pet.At.Foot.Y==1095 && !pet.Space.Avoids(22),
             "excluding an occupied window releases support without recording a manual pull-down");
+        CheckForegroundGeometry();
+    }
+
+    private static void CheckForegroundGeometry()
+    {
+        const double marker=-0x46524F4E;
+        double[] a=[42,0,-350.5,210,336.75,140],b=[0,0,-800,160,505,520];
+        double[] popup=[39,8,75,170,214,2.5,1];
+        double[] Packet(double[] first,double[] second,params double[] suffix) =>
+            [0,0,1,2,0,0,0,0, -1000,30,1000,720,-1000,0,1000,780, ..first, ..second, 0,17,11, ..suffix];
+        var source=new WindowsSource();
+        var scene=new Scene(source);
+        var normal=new System.Windows.Rect(-350.5,210,336.75,140);
+        var excluded=new System.Windows.Rect(-800,160,505,520);
+        Check(source.Sync(Packet(a,b)) && scene.ForegroundFrame==null &&
+              source.Sync(Packet(a,b,42)) && scene.ForegroundFrame==normal && source.ActiveWindow(0)==42,
+              "legacy snapshots with and without active window ID remain readable");
+        Check(source.Sync(Packet(a,b,[..popup,42,marker,1])) && source.ObservePopup(2.5,default).Id==39 &&
+              scene.ForegroundFrame==normal && source.Follow(42)?.Frame==normal &&
+              source.Sync(Packet(b,a,42,marker,2)) && scene.ForegroundFrame==normal,
+              "an explicit front slot follows the same document through reordering and a popup");
+        Check(source.Sync(Packet(b,a,0,marker,1)) && scene.ForegroundFrame==excluded &&
+              source.ActiveWindow(0)==0 && source.Follow(42)?.Frame==normal &&
+              source.Sync(Packet(a,b,0,marker,2)) && scene.ForegroundFrame==excluded,
+              "an active non-boardable window still protects its rectangle without excluding a sibling");
+        Check(!source.Sync(Packet(a,b,42,marker,2)) && !source.Sync(Packet(a,b,42,marker)) &&
+              !source.Sync(Packet(a,b,42,marker,0)) && !source.Sync(Packet(a,b,42,marker,1.5)) &&
+              !source.Sync(Packet(a,b,42,marker,3)) && !source.Sync(Packet(a,b,42,marker,double.NaN)) &&
+              !source.Sync(Packet(a,b,42,marker,double.MaxValue)) && scene.ForegroundFrame==excluded,
+              "stale IDs, truncated, fractional and out-of-range foreground slots are rejected");
+        Check(!source.Sync(Packet([42,1,0,0,40,40],b,42,marker,1)) &&
+              !source.Sync(Packet([42,0,0,0,0,40],b,42,marker,1)) &&
+              !source.Sync(Packet([42,0,double.MaxValue,0,double.MaxValue,40],b,42,marker,1)) &&
+              !source.Sync(Packet([42.5,0,0,0,40,40],b,42.5,marker,1)) && scene.ForegroundFrame==excluded,
+              "invalid front display, dimensions, overflowing extent and noninteger ID preserve the last frame");
+        Check(source.Sync(Packet(a,b,42,marker+1,1)) && scene.ForegroundFrame==null &&
+              source.Sync(Packet(a,b,[..popup,42])) && scene.ForegroundFrame==normal &&
+              source.Sync(Packet(a,b)) && scene.ForegroundFrame==null,
+              "only the marked extension resolves a front slot, and losing focus clears the rectangle");
     }
 }

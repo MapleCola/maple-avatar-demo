@@ -80,8 +80,24 @@ internal static partial class Checks
             rows.Add(roster.Members[0]);
             var two = picker.SelectedPets();
             Check(two.Length == 2 && two.Select(p => p.Character!.Id).Distinct().Count() == 2, "two rows map to distinct characters");
-            rows.Add(roster.Members[4]);
-            Check(rows.Count == 2 && !rows.Contains(roster.Members[4]), "third row rejected without replacing pair");
+            foreach (int index in new[] { 4, 5, 6, 7 })
+            {
+                rows.Add(roster.Members[index]);
+                Check(picker.SelectedPets().Length == index - 1 && picker.Confirm.IsEnabled, $"accept {index - 1} selections");
+            }
+            var six = picker.SelectedPets().Select(s => s.Character!).ToArray();
+            rows.Add(roster.Members[1]);
+            Check(rows.Count == 6 && !rows.Contains(roster.Members[1]) && picker.Confirm.IsEnabled &&
+                picker.SelectedPets().Select(p => p.Character!.Id).SequenceEqual(six.Select(s => s.Id)),
+                "seventh row rejected without replacing any of six");
+            var sixAgain = new ConnectionPanel(roster, selected: six);
+            try
+            {
+                Check(sixAgain.Confirm.IsEnabled && sixAgain.SelectedPets().Length == 6 &&
+                    sixAgain.SelectedPets().All(p => six.Any(s => s.Id == p.Character!.Id)), "reopen with six preserved");
+            }
+            finally { sixAgain.Close(); }
+            foreach (int index in new[] { 4, 5, 6, 7 }) rows.Remove(roster.Members[index]);
             rows.Remove(roster.Members[0]);
             rows.Add(roster.Members[9]);
             var next = picker.SelectedPets();
@@ -328,7 +344,7 @@ internal static partial class Checks
             gallery.Navigate(StudioPage.Motions);
             gallery.Configure(PetSpec.Samples(true), false);
             await Until(() => group.Pets.All(p => !p.Loading));
-            Check(trays.Count == 1 && windows.Count == 2 && gallery.Walking && gallery.SettingsPage.PairBar.Visibility == Visibility.Visible,
+            Check(trays.Count == 1 && windows.Count == 2 && gallery.Walking && gallery.WalkButton.Visibility == Visibility.Visible,
                 "one shared tray for two gallery walkers");
             gallery.Select(2);
             gallery.Player.Freeze(2);
@@ -352,7 +368,7 @@ internal static partial class Checks
             gallery.SetAll(true);
             Check(trays.Count == 2 && windows.Count(w => w.Open) == 2, "global restart reuses loaded frames");
             gallery.Configure(PetSpec.Samples(false), false);
-            Check(gallery.SettingsPage.PairBar.Visibility == Visibility.Collapsed && group.Pets.Count == 1 &&
+            Check(gallery.WalkButton.Visibility == Visibility.Collapsed && group.Pets.Count == 1 &&
                 gallery.Walking && !gallery.Player.Playing && gallery.Player.Showing == 2, "return to solo without resetting survivor");
         }
         finally

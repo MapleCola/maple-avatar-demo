@@ -43,6 +43,13 @@ internal static partial class Checks
         {
             try
             {
+                if (args.Contains("--auto-update-only"))
+                {
+                    CheckAutoUpdate();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
                 if (args.Contains("--life-only"))
                 {
                     await CheckLife();
@@ -160,6 +167,7 @@ internal static partial class Checks
                 await CheckRequests();
                 await CheckSelectionContrast();
                 await CheckStudio();
+                CheckAutoUpdate();
                 if (!args.Contains("--base-only"))
                 {
                     await CheckPairs();

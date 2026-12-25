@@ -132,10 +132,10 @@ final class GameCoverCheck {
 
     // Ask the production overlay about two opaque points, one on each side
     // of the window boundary. Never move or click the system pointer.
-    private func accepts(_ a:WalkApp,_ point:CGPoint,_ expected:Bool)->Bool {
+    private func accepts(_ a:WalkApp,_ point:CGPoint,_ expected:Bool,scene:GameClip.Scene?=nil)->Bool {
         let o=a.layers[0]
         o.update(a.data,a.engine,a.desktop.ceiling,point,gameCover:a.desktop.gameCover,
-                 scene:a.desktop.clipScene,behindWithoutExit:WindowRules.shared.behindWithoutExit)
+                 scene:scene ?? a.desktop.clipScene,behindWithoutExit:WindowRules.shared.behindWithoutExit)
         return o.accepting==expected && o.host.ignoresMouseEvents != expected
     }
 
@@ -297,6 +297,67 @@ final class GameCoverCheck {
         }
     }
 
+    // Isolate the depth rules from AppKit's support scan. A newly raised
+    // window can otherwise take away the walking route before the next draw.
+    private func ledgeMasks() {
+        // 2x fixture. The lower window starts at y=160 px, the upper ends
+        // at y=163 px. Both windows belong to one app.
+        let ledge=GameClip.Window(id:11,owner:44,frame:CGRect(x:100,y:80,width:197.5,height:235),game:false)
+        let rear=GameClip.Window(id:22,owner:44,frame:CGRect(x:-350,y:-260,width:544,height:341.5),game:false)
+        let screen=CGRect(x:-450,y:-345,width:1280,height:720)
+        let body=CGRect(x:105.5,y:20,width:81,height:68.5)
+        let upper=CGPoint(x:157.5,y:45),lower=CGPoint(x:157.5,y:81)
+        let room=GameClip.Room(left:209.5,right:188)
+        var scene=GameClip.Scene(),passage=GameClip.Passage()
+        scene.displays=[screen];scene.work=[screen.insetBy(dx:0,dy:13)]
+        func mask(_ id:Int=11,mode:Double=1,ground:Double?=nil,guide:Double=0,
+                  held:Bool=false,route:GameClip.Room?=nil)->[CGRect] {
+            let onLedge=GameClip.onLedge(id,ground:ground ?? Double(id),mode:mode,guide:guide)
+            return passage.regions(scene,body:body,support:id,held:held,onLedge:onLedge,room:route ?? room)
+        }
+        func covers(_ masks:[CGRect],_ point:CGPoint)->Bool {masks.contains{$0.contains(point)}}
+        scene.update([ledge,rear])
+        expect([0.0,1,2,5].allSatisfy{mask(mode:$0).isEmpty},
+               "walking, riding, preparing and landing keep the whole walker above rear siblings")
+        scene.update([rear,ledge])
+        let front=mask()
+        expect(covers(front,upper) && covers(front,lower) && passage.partialCover(scene,body:body)==rear.id,
+               "a nearer ordinary window still clips a supported walker")
+        scene.update([ledge,rear])
+        expect(mask().isEmpty && passage.partialCover(scene,body:body)==0,
+               "raising the ledge clears an existing cover without a step")
+        let wide=GameClip.Room(left:0,right:350)
+        scene.update([ledge]);_ = mask(route:wide)
+        scene.update([ledge,rear],clickedID:rear.id)
+        expect(mask(route:wide).isEmpty,"a new rear sibling cannot arm a pass on a wide ledge")
+        expect([3.0,4,7,8].allSatisfy{covers(mask(mode:$0),upper)} &&
+               covers(mask(ground:0),upper) && covers(mask(guide:1),upper),
+               "jump, fall, skip, climb and reserved targets keep ordinary cover")
+        scene.update([ledge])
+        expect(mask(mode:8,ground:0,guide:2).isEmpty,
+               "a climbing destination never masks its own guide")
+        scene.update([ledge,rear])
+        expect(covers(mask(0),upper) && covers(mask(999),upper) && mask(mode:6,held:true).isEmpty,
+               "the floor, unknown support and direct grab retain their cover rules")
+        var excluded=rear
+        excluded.excluded=true
+        scene.update([ledge,excluded])
+        expect(mask()==[rear.frame] && mask(held:true)==[rear.frame],
+               "manual exclusion keeps its full rectangle behind a ledge and during a grab")
+        var full=rear
+        full.frame=screen
+        scene.update([ledge,full])
+        expect(mask()==[screen],"a maximized rear window still protects the entire display")
+        let game=GameClip.Window(id:rear.id,owner:rear.owner,frame:rear.frame,game:true)
+        scene.update([ledge,game])
+        let gameMask=mask()
+        expect(covers(gameMask,upper) && !covers(gameMask,lower),
+               "a rear game still protects the part visible above the ledge")
+        scene.update([ledge,rear]);scene.protect(rear.token)
+        expect(mask()==gameMask && mask(held:true)==gameMask,
+               "a pinned activity still protects visible pixels even during a grab")
+    }
+
     // The floor would have two exits around this small window. A robot
     // standing on the narrow hills directly below it has neither.
     private func ledge(_ q:Inspection,_ t:Double,_ work:CGRect,_ center:CGPoint) {
@@ -326,13 +387,13 @@ final class GameCoverCheck {
             q.mouse(.leftMouseUp,CGPoint(x:platform.midX,y:platform.minY-52*z+26))
             advance(0.45)
         case 4:
+            ledgeMasks()
             expect(d[21]==id && d[92]==id && abs(y-platform.minY)<1 && !o.passingBehind,
                    "the support itself does not cover the landed pet")
             expect(d[88]>platform.minX && d[89]<platform.maxX && d[90]<platform.minX &&
                    d[91]>platform.maxX && d[93]==0,"each robot uses its own walking route")
-            // Keep the ledge first in the support scan. A window above it
-            // would revoke the ledge for lack of headroom before clipping
-            // could use its route. The two window frames do not intersect.
+            // A separate window behind the ledge overlaps the upper body
+            // without touching the ledge itself.
             place(q,CGRect(x:x-64,y:y-150,width:128,height:150-26*z))
             hills.orderFrontRegardless()
             advance()
@@ -343,15 +404,31 @@ final class GameCoverCheck {
             rules.setBehindWithoutExit(true)
             advance()
         case 6:
-            expect(d[92]==id && o.passingBehind && paints(o,game,.partial) && accepts(a,center,false),
-                   "the same stationary window now covers only the upper body")
+            expect(d[92]==id && !game.intersects(platform) && !o.passingBehind &&
+                   paints(o,.null,.clear) && accepts(a,center,true),
+                   "a detached ordinary window behind the ledge leaves input and pixels intact")
             expect(!peer.passingBehind && paints(peer,.null,.clear) && d[93]==0,
                    "the robot on the floor remains free")
-            rules.setBehindWithoutExit(false)
+            var front=a.desktop.clipScene
+            guard let ledge=front.windows.first(where:{$0.id==hills.windowNumber}),
+                  let other=front.windows.first(where:{$0.id==q.lake.windowNumber}) else {
+                expect(false,"missing ledge or rear window");finish(q);return
+            }
+            // Change only the order for a single overlay update. Keep the
+            // same actor, mask pipeline, input test, texture and ground.
+            front.update([other,ledge])
+            expect(accepts(a,center,false,scene:front) && o.passingBehind && paints(o,game,.partial),
+                   "a nearer ordinary window clips both upper-body pixels and pointer hits")
+            expect(accepts(a,center,true) && !o.passingBehind && paints(o,.null,.clear),
+                   "restoring the real ledge order clears the previous mask immediately")
+            place(q,CGRect(x:x-64,y:y-150,width:128,height:152))
+            hills.orderFrontRegardless()
             advance()
         case 7:
-            expect(d[92]==id && !o.passingBehind && paints(o,.null,.clear) && accepts(a,center,true),
-                   "turning it off uncovers the robot in place")
+            expect(d[92]==id && game.intersects(platform) && role=="support" &&
+                   a.desktop.clipScene.windows.first?.id==hills.windowNumber &&
+                   !o.passingBehind && paints(o,.null,.clear) && accepts(a,center,true),
+                   "an overlapping rear sibling leaves the entire body visible and clickable")
             q.lake.orderOut(nil);hills.orderOut(nil);a.desktop.nextRead=0
             advance(0.5)
         case 8:
@@ -492,7 +569,7 @@ final class GameCoverCheck {
                 advance()
             case 14:
                 expect(visible() && accepts(a,center,true) && role=="active" &&
-                       a.desktop.activeWindow==q.lake.windowNumber && a.desktop.clipScene.fixedCover.isEmpty &&
+                       a.desktop.activeWindow==q.lake.windowNumber && a.desktop.clipScene.fixedCover==[game] &&
                        !a.desktop.clipScene.windows.contains(where:{$0.id==q.hills?.windowNumber}),
                        "a display-sized click-through helper preserves the real window underneath")
                 q.hills?.orderOut(nil);a.desktop.qaFrontOwner=nil

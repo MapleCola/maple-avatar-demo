@@ -4,66 +4,130 @@ using System.Windows;
 
 namespace Avatar;
 
-// Reservations are local to the pair. Releasing a pet also releases its route.
+// Check all live lanes, including a reservation made on another support.
+// A walker's current conversation partner is not its only neighbour.
 internal static class Passage
 {
+    // Called from the drawing loop. Do not allocate a collection per step.
+    internal struct Neighbours(Walker actor)
+    {
+        private int index;
+        public readonly Neighbours GetEnumerator()=>this;
+        public Walker Current { get; private set; }=null!;
+        public bool MoveNext()
+        {
+            while(index<MeetingSpace.MaxPets)
+                if(actor.Space.At(index++) is { Ready:true } peer && peer!=actor)
+                {
+                    Current=peer;
+                    return true;
+                }
+            return false;
+        }
+    }
+
     // A stationary neighbour has no departure path of its own. Approach just
     // close enough to greet, then turn back instead of walking through it.
     public static double StopAtPeer(Walker actor, double target)
     {
-        var peer=actor.Space.Other(actor);
-        if (peer is not { Ready:true, CanWalk:false, InTransit:false } ||
-            actor.Space.IsHeld(peer) || !actor.Route.Aligned(peer.Route)) return target;
-        double gap=MeetingSpace.Threshold(actor,peer);
-        if (actor.X<peer.X || actor.X==peer.X && actor.Lane==1)
-            return Math.Min(target,Math.Max(actor.X,peer.X-gap));
-        return Math.Max(target,Math.Min(actor.X,peer.X+gap));
+        foreach(var peer in new Neighbours(actor))
+        {
+            if (peer.InTransit || actor.Space.IsHeld(peer) || !actor.Route.Aligned(peer.Route) ||
+                peer.CanWalk && (!peer.Corner.Waiting || actor.Space.Registered<=2)) continue;
+            double gap=MeetingSpace.Threshold(actor,peer);
+            if (actor.X<peer.X || actor.X==peer.X && actor.Lane>peer.Lane)
+                target=Math.Min(target,Math.Max(actor.X,peer.X-gap));
+            else target=Math.Max(target,Math.Min(actor.X,peer.X+gap));
+        }
+        return target;
     }
 
     public static bool CanUse(Walker actor, Ground goal, double x, double radius)
     {
-        var peer=actor.Space.Other(actor);
-        if (goal.Id==0 || peer is not { Ready:true }) return true;
-        double room=radius+peer.Route.Radius;
-        if (peer.Booking is { } booking && booking.Id==goal.Id &&
-            booking.Left<=goal.Right && booking.Right>=goal.Left) return false;
-        if (peer.Route.Platform.Window!=goal.Id) return true;
-        var occupied=Ground.Of(peer.Route);
-        if (occupied.Left>goal.Right || occupied.Right<goal.Left) return true;
-        return goal.Right-goal.Left>=room*1.5 && Math.Abs(x-peer.X)>=room;
+        if (goal.Id==0) return true;
+        double width=goal.Right-goal.Left, used=0;
+        foreach(var peer in new Neighbours(actor))
+        {
+            if (peer.Booking is { } booking && booking.Id==goal.Id &&
+                booking.Left<=goal.Right && booking.Right>=goal.Left) return false;
+            if (peer.Route.Platform.Window!=goal.Id) continue;
+            var occupied=Ground.Of(peer.Route);
+            if (occupied.Left>goal.Right || occupied.Right<goal.Left) continue;
+            double room=radius+peer.Route.Radius;
+            if (width<room*1.5 || Math.Abs(x-peer.X)<room) return false;
+            used+=2*peer.Route.Radius;
+        }
+        // The usable interval already excludes this walker's own radius.
+        return actor.Space.Registered<=2 || used<=width;
+    }
+
+    // When a window shrinks, give the earlier lane priority. A walker on
+    // another exposed fragment of the same window does not occupy this one.
+    public static bool CanStay(Walker actor,Ground safe)
+    {
+        double width=safe.Right-safe.Left,used=0;
+        foreach(var peer in new Neighbours(actor))
+        {
+            if (peer.Lane>=actor.Lane || peer.Route.Platform.Window!=safe.Id ||
+                !safe.Supports(peer.X)) continue;
+            if (width<(actor.Route.Radius+peer.Route.Radius)*1.5) return false;
+            used+=2*peer.Route.Radius;
+        }
+        return actor.Space.Registered<=2 || used<=width;
     }
 
     public static bool ClearBelow(Walker actor,double x,double y)
     {
-        var peer=actor.Space.Other(actor);
-        return peer is not { Ready:true } || peer.Route.Platform.Work!=actor.Route.Platform.Work ||
-            peer.Route.Platform.Floor<y-2*actor.Route.Radius ||
-            Math.Abs(peer.X-x)>=actor.Route.Radius+peer.Route.Radius;
+        foreach(var peer in new Neighbours(actor))
+            if (peer.Route.Platform.Work==actor.Route.Platform.Work &&
+                peer.Route.Platform.Floor>=y-2*actor.Route.Radius &&
+                Math.Abs(peer.X-x)<actor.Route.Radius+peer.Route.Radius) return false;
+        return true;
     }
 
-    // Only change this walker's own goal. Never push a neighbour out of the way.
-    public static double? KeepClear(Walker actor,Walker? peer)
+    public readonly record struct Clearance(double Left,double Right)
     {
-        if (peer is not { Ready:true, InTransit:true } || actor.Route.Platform.Work!=peer.Route.Platform.Work ||
-            actor.Space.IsHeld(peer)) return null;
-        if (peer.Rail is { } rail)
+        public double Clamp(double x)=>Math.Clamp(x,Left,Right);
+    }
+
+    // Multiple arrivals may bound both sides of the same walker. If their
+    // envelopes close the gap, wait in place rather than crossing either one.
+    public static Clearance? KeepClear(Walker actor)
+    {
+        double left=double.NegativeInfinity,right=double.PositiveInfinity;
+        foreach(var peer in new Neighbours(actor))
         {
-            if (actor.Route.Platform.Floor<rail.Top-actor.Route.Radius) return null;
+            if (!peer.InTransit || actor.Route.Platform.Work!=peer.Route.Platform.Work ||
+                actor.Space.IsHeld(peer)) continue;
+            if (peer.Rail is { } rail)
+            {
+                if (actor.Route.Platform.Floor<rail.Top-actor.Route.Radius) continue;
+            }
+            else if (peer.Route.Platform!=actor.Route.Platform) continue;
+            double gap=actor.Route.Radius+peer.Route.Radius;
+            double limit=actor.Route.Clamp(peer.X+(actor.X<peer.X?-gap:gap));
+            if (Math.Abs(limit-peer.X)<=1) continue;
+            if (limit<peer.X) right=Math.Min(right,limit);
+            else left=Math.Max(left,limit);
         }
-        else if (peer.Route.Platform!=actor.Route.Platform) return null;
-        double gap=actor.Route.Radius+peer.Route.Radius;
-        double limit=actor.Route.Clamp(peer.X+(actor.X<peer.X?-gap:gap));
-        return Math.Abs(limit-peer.X)>1 ? limit : null;
+        if (double.IsInfinity(left) && double.IsInfinity(right)) return null;
+        // Giving way to an arrival must not force us through a stationary
+        // walker on the other side. Keep the intersection, or wait here.
+        if (actor.Space.Registered>2)
+        {
+            left=Math.Max(left,StopAtPeer(actor,actor.Route.Clamp(actor.Route.Left)));
+            right=Math.Min(right,StopAtPeer(actor,actor.Route.Clamp(actor.Route.Right)));
+        }
+        if (left>right) return new(actor.X,actor.X);
+        return new(left,right);
     }
 
     public static bool Free(Walker actor,FrameRoute route)
     {
         if (actor.Space.Avoids(route.Area.Target)) return false;
-        var peer=actor.Space.Other(actor);
-        if (peer is not {Ready:true}) return true;
-        double space=actor.Route.Radius+peer.Route.Radius;
-        if (peer.Rail is { } other && other.Area.Work==route.Area.Work &&
-            route.Conflicts(other,space)) return false;
+        foreach(var peer in new Neighbours(actor))
+            if (peer.Rail is { } other && other.Area.Work==route.Area.Work &&
+                route.Conflicts(other,actor.Route.Radius+peer.Route.Radius)) return false;
         return route.Exit is not { } exit || CanUse(actor,exit,route.LandX,actor.Route.Radius);
     }
 }
@@ -90,16 +154,13 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
         if (!actor.Rails.Enabled(rope)) return null;
         double score=double.PositiveInfinity;
         FrameRoute? chosen=null;
+        var body=WalkTrack.Place(home.Floor,bounds,lane,out _,actor.Space.Registered==1,size);
         foreach(var route in FrameRoute.Routes(scene,home,bounds,lane,size,from,rope,repeat,sideOnly))
         {
             if (!actor.CanWalk && Math.Abs(route.X-actor.X)>.001 ||
                 Passage.StopAtPeer(actor,route.X)!=route.X) continue;
-            if (!Passage.Free(actor,route)) continue;
-            if (actor.Rails.Loaded(rope))
-            {
-                var body=WalkTrack.Place(home.Floor,bounds,lane,out _,actor.Space.Registered==1,size);
-                if(actor.Rails.Fit(route,body.Scale)==null) continue;
-            }
+            if (route.Exit is {} exit && actor.SkipsLedge(exit) || !Passage.Free(actor,route)) continue;
+            if (!actor.Rails.FitsKnown(route,body.Scale)) continue;
             double cost=Math.Abs(route.X-actor.X)/home.Work.Width +
                 (last?.X==route.X ? .58 : older?.X==route.X ? .14 : 0) + rng.NextDouble()*.91 +
                 (last?.Area.Target==route.Area.Target ? .65 : 0);
@@ -111,7 +172,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
     public bool Safe(Scene scene,Walker actor,FrameRoute route,Ground from,int size)
     {
         var area=route.Area;
-        if (!Passage.Free(actor,route) || scene.Follow(area.Target)!=area) return false;
+        if (route.Exit is not {} exit || !Passage.Free(actor,route) || scene.Follow(area.Target)!=area) return false;
         var covers=new List<Rect>();
         foreach(var w in scene.Through(area))
         {
@@ -121,14 +182,11 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
                 continue;
             }
             if (w!=area) return false;
-            if (route.Exit is { } exit)
-            {
-                var fit=WalkTrack.Place(area,bounds,lane,out bool ok,true,size);
-                var c=Corridor.For(area,fit,true);
-                if (!ok || !WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,
-                    VisibleEdges.Covers(scene,area,covers)).Contains(exit))
-                    return false;
-            }
+            var fit=WalkTrack.Place(area,bounds,lane,out bool ok,true,size);
+            var c=Corridor.For(area,fit,true);
+            if (!ok || !WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,
+                VisibleEdges.Covers(scene,area,covers)).Contains(exit))
+                return false;
             var body=WalkTrack.Place(area.Floor,bounds,lane,out _,false,size);
             int side=route.X<area.Frame.Left+area.Frame.Width*.5?-1:1;
             return FrameRoute.Make(area,from,body,covers,side,route.Rope,route.Exit)==route;

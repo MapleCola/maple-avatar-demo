@@ -48,7 +48,7 @@ extension Inspection {
     @discardableResult func rightPet(_ lane:Int)->Bool{
         guard let p=pointForPet(lane) else{return false}
         mouse(.rightMouseDown,p,lane:lane)
-        return a.quickTasks.isVisible && a.quickTasks.pet?.lane==lane
+        return a.quickTasks.isVisible && a.quickTasks.pet?.lane==lane && a.quickTasks.showHomework()
     }
     private func escapeMenu(){
         if let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],

@@ -6,7 +6,8 @@ import AppKit
 final class RhythmCheck {
     private struct Failure:Error {let reason:String}
     private let app:WalkApp
-    private var now=4200.0
+    private var ticks=0
+    private var now:Double {4200+Double(ticks)/40}
     private var count=2
     private var d:[Double] {app.data}
     private var failures=0
@@ -20,10 +21,9 @@ final class RhythmCheck {
             else {throw Failure(reason:"isolated samples required")}
             try activity()
             try rest()
-            for bond in 0...2 {
-                do {try corners(bond)}
-                catch let f as Failure {check(false,"bond \(bond) \(f.reason)")}
-            }
+            try cornerWake(apart().pair,sustained:true)
+            try corners(afterTap:true)
+            try corners(afterTap:false)
         } catch let f as Failure {check(false,f.reason)}
         catch {check(false,"engine")}
         app.engine.send(15)
@@ -37,7 +37,7 @@ final class RhythmCheck {
     }
 
     private func advance(_ idle:Int,loading:Bool=false) throws {
-        now+=0.025
+        ticks+=1
         let packet:[Double]=[Double(idle),0,1,0,0,0,0,0, 0,0,1800,floor,0,0,1800,960, 0,1,0,0]
         guard app.engine.send(2,packet)>0 else {throw Failure(reason:"desktop packet")}
         app.data[0]=now
@@ -57,8 +57,8 @@ final class RhythmCheck {
         }
         for lane in (0..<count).reversed() {
             app.model.select(lane)
-            app.model.edit { p in
-                p.trait=0;p.speed=100;p.size=65;p.walk=walk;p.life=life;p.jump=travel;p.climb=travel
+            app.model.edit(ticket:app.model.info.people[lane].ticket) { p in
+                p.speed=100;p.size=65;p.walk=walk;p.life=life;p.jump=travel;p.climb=travel
             }
         }
         for _ in 0..<500 {
@@ -131,6 +131,8 @@ final class RhythmCheck {
         }
         let value=Pixels(boots:Data(bytes:pixel+180*1200,count:32*1200),
                          face:Data(bytes:pixel+145*1200,count:21*1200),closed:closed)
+        // Thought bubbles can produce many unique textures across greetings.
+        if frames.count>=32 {frames.removeAll(keepingCapacity:true)}
         frames[key]=value
         return value
     }
@@ -219,83 +221,166 @@ final class RhythmCheck {
             if reply && d[19]==0 && d[65]==0 {returned=true}
         }
         check(returned,"tap changes face then restores the same seat")
-        var resting=false,asleep=false,wake=false
-        for i in 0..<520 {
-            let age=i<120 ? 61000+i*25:i<440 ? 121000+(i-120)*25:0
-            try advance(age)
-            try seated(pair,"corner idle",i)
-            if i<120 && d[23]==1 && d[47]==1 {resting=true}
-            if i>=120 && i<440,try closed(0),try closed(1) {asleep=true}
-            if i>=440 && d[23]==0 && d[47]==0 && d[65]==0 && d[70]==0 {wake=true}
-        }
-        check(resting && asleep && wake,"seated through idle sleep and return to corner")
     }
 
-    private func corners(_ bond:Int) throws {
+    // Genuine opposite corner seats on this 1,800-point display at 65%.
+    // An ordinary lifestyle pause near either edge also uses the seat art.
+    private func apart() throws->(pair:[Seat],settled:Int) {
+        let start=ticks
         try setup(2,walk:5,life:3,travel:3)
-        app.model.info.bond=bond
-        app.model.edit {_ in}
-        guard app.model.info.bond==bond else {throw Failure(reason:"bond setting")}
-        let start=now
-        var apart:[Seat]?,together:[Seat]?
-        var settled=0.0,left=[false,false]
-        var previous=0,replies=[Int](),duration=0,recovered=0
-        let expected=[[2,1,1,2,2,1],[4,4,4,5,4,4],[5,5,2,5,5,2]][bond]
-        for tick in 0..<(130*40) {
-            if tick%8==0 {Thread.sleep(forTimeInterval:0.001)}
+        var settled:Int?
+        for _ in 0..<(80*40) {
             try advance(0)
-            let low=min(d[1],d[25]),high=max(d[1],d[25])
-            let both=d[16]==1 && d[40]==1
-            if apart==nil && low<150 && high>1650 && both && d[65]==0 && d[70]==0 {
-                let seats=try anchors()
-                try seated(seats,"apart",tick)
-                check(now-start>=12,"separate corner seats \(bond)")
-                print("rhythm corners",bond,"rest s",now-start,"positions",d[1],d[25])
-                apart=seats
-                settled=now
-                if bond==0 {try sittingTap(seats)}
+            let seatedAtEdges=min(d[1],d[25])==65 && max(d[1],d[25])==1735 &&
+                d[16]==1 && d[40]==1 && d[20] == -1 && d[44] == -1
+            guard seatedAtEdges else {
+                if settled != nil {throw Failure(reason:"left corner during initial blink")}
                 continue
             }
-            guard let apart else {continue}
-            if together==nil {
-                if d[17]==0 && d[41]==0 {
-                    for i in 0..<2 where !left[i] {
-                        if now-settled>=29.95 && (d[64+i*5]==2 || d[64+i*5]==3) {left[i]=true}
-                        else {try seated(apart,"waiting",tick,lane:i)}
+            // Simulation already runs while setup loads optional art. Start
+            // the 30 s wait at contact, not after a blink has finished.
+            if settled==nil {settled=ticks}
+            guard let settled,d[65]==0 && d[70]==0 else {continue}
+            let pair=try anchors()
+            try seated(pair,"apart",ticks)
+            print("rhythm opposite seats ms",(settled-start)*25,"neutral delay ms",(ticks-settled)*25)
+            check(settled-start>=12*40 && pair.allSatisfy{$0.y==floor},"separate corner seats after grace")
+            return (pair,settled)
+        }
+        throw Failure(reason:"no opposite corner seats")
+    }
+
+    private func walkingFrom(_ seat:Seat,_ lane:Int) -> Bool {
+        let k=24*lane,x=d[k+1],art=d[64+5*lane]
+        // At 150 pt/s a 25 ms step moves at most four whole pixels.
+        return abs(x-seat.x)<=4 && abs(x-900)<abs(seat.x-900) &&
+            d[k+2]==floor && d[k+16]==0 && (art==2 || art==3)
+    }
+
+    private func cornerWake(_ pair:[Seat],sustained:Bool) throws {
+        var resting=false,asleep=false
+        for i in 0..<440 {
+            try advance(i<120 ? 61000+i*25 : 121000+(i-120)*25)
+            try seated(pair,"corner idle",i)
+            if i<120 && d[23]==1 && d[47]==1 {resting=true}
+            if i>=120,try closed(0),try closed(1) {asleep=true}
+        }
+        check(resting && asleep,"both corners pass from idle to sleep")
+        // Age counts up after one wake event. Repeated zero means continued
+        // activity. Keep watching through the 3...15 s confirmation window
+        // unless both samples have already resumed their walk.
+        var wake:Int?,left=[-1,-1]
+        for i in 0..<(16*40) {
+            try advance(sustained ? 0:i*25)
+            if wake==nil && d[23]==0 && d[47]==0 && d[65]==0 && d[70]==0 {wake=i}
+            for lane in 0..<2 where left[lane]<0 {
+                if sustained && walkingFrom(pair[lane],lane) {
+                    guard let wake,i-wake>=3*40,i-wake<=15*40 else {
+                        throw Failure(reason:"wrong departure at \(i) lane \(lane)")
                     }
+                    left[lane]=i
+                } else {try seated(pair,"corner wake",i,lane:lane)}
+            }
+            if sustained && left.allSatisfy({$0>=0}) {break}
+        }
+        print("rhythm corner wake sustained",sustained,"first neutral tick",wake ?? -1,"walk ticks",left)
+        check(wake.map{$0<=16}==true && (!sustained || left.allSatisfy{$0>=0}),
+              sustained ? "both walk after sustained input":"one input keeps both seated")
+    }
+
+    private func corners(afterTap:Bool) throws {
+        let (pair,settled)=try apart()
+        if afterTap {
+            try sittingTap(pair)
+            try cornerWake(pair,sustained:false)
+        }
+        var left=[false,false]
+        for i in 0..<(90*40) {
+            let prior=[d[1],d[25]]
+            try advance(0)
+            for lane in 0..<2 where abs(d[24*lane+1]-prior[lane])>4 {
+                throw Failure(reason:"jumped to partner at \(i) lane \(lane)")
+            }
+            if d[17]==0 && d[41]==0 {
+                for lane in 0..<2 where !left[lane] {
+                    if walkingFrom(pair[lane],lane) {
+                        let elapsed=ticks-settled
+                        print("rhythm first step ms",elapsed*25,"after tap",afterTap)
+                        // Both sleep and the tap interrupt the seated clock.
+                        // Without interruptions the first move is due at 30 s.
+                        check(afterTap ? elapsed>=40*40:(1200...1202).contains(elapsed),
+                              afterTap ? "sleep pauses the corner wait":"thirty seconds of seated waiting")
+                        left[lane]=true
+                    } else {try seated(pair,"waiting",i,lane:lane)}
+                }
+                continue
+            }
+            let low=min(d[1],d[25]),high=max(d[1],d[25])
+            guard (high<300 || low>1500) && high-low<200 && high>low &&
+                  left.filter({$0}).count==1 && d[65]==0 && d[70]==0 else {
+                throw Failure(reason:"adjacent neutral seats at \(ticks-settled) ticks")
+            }
+            // Only the pet that walked can have a new X. Neither can have
+            // changed its seated boots, baseline or neutral facial pixels.
+            let together=(0..<2).map {i in
+                Seat(x:left[i] ? d[24*i+1]:pair[i].x,y:pair[i].y,pixels:pair[i].pixels)
+            }
+            try exchanges(together,one:afterTap)
+            return
+        }
+        throw Failure(reason:"did not walk to join the seated partner")
+    }
+
+    // The engine chooses a fresh relationship at each greeting. Infer it
+    // from the first answer and validate the entire exchange, including
+    // repeats. The first speaker switches at every encounter.
+    private func exchanges(_ pair:[Seat],one:Bool) throws {
+        let sequences=[[2,-1,1,-2,2,-1],[4,-4,4,-5,4,-4],[5,-5,2,-5,5,-2]]
+        var seen=Set<Int>()
+        var faces=[[Double:Data](),[Double:Data]()]
+        for encounter in 0..<64 {
+            var previous=0,replies=[Int](),duration=0,recovered=0
+            for tick in 0..<(32*40) {
+                if encounter>0 || tick>0 {try advance(0)}
+                try seated(pair,"greeting",tick)
+                if d[17]==0 && d[41]==0 {
+                    if duration==0 {continue}
+                    guard d[65]==0 && d[70]==0 else {throw Failure(reason:"missing neutral recovery")}
+                    recovered+=1
+                    if recovered==20 {break}
                     continue
                 }
-                guard (high<300 || low>1500) && high-low<200 && high>low && left.contains(true) &&
-                        d[65]==0 && d[70]==0 else {
-                    print("rhythm start",bond,tick,d[1],d[25],"art",d[64],d[69],
-                          "faces",d[65],d[70],"reaction",d[17],d[41],"left",left)
-                    throw Failure(reason:"adjacent neutral seats")
+                if duration%8==0 {Thread.sleep(forTimeInterval:0.001)}
+                // Every expression code must keep its own pixels even when
+                // a thought bubble changes the texture key above the head.
+                for lane in 0..<2 {
+                    let code=d[65+5*lane]
+                    if code==0 {continue}
+                    let pixels=try texture(lane).face
+                    if faces[lane].contains(where:{($0.key==code) != ($0.value==pixels)}) {
+                        throw Failure(reason:"stale reply pixels for lane \(lane)")
+                    }
+                    faces[lane][code]=pixels
                 }
-                // Reuse each robot's original neutral pixels. Only its X can
-                // change, and only after a genuine walk to join the other.
-                together=(0..<2).map {i in
-                    Seat(x:left[i] ? d[24*i+1]:apart[i].x,y:apart[i].y,pixels:apart[i].pixels)
-                }
-                print("rhythm corners",bond,"greeting s",now-start,"positions",d[1],d[25])
+                guard recovered==0 && (d[65]==0 || d[70]==0) else {throw Failure(reason:"overlapping replies")}
+                duration+=1
+                let face=Int(d[65]-d[70])*(encounter%2==0 ? 1:-1)
+                if face != 0 && face != previous {replies.append(face)}
+                previous=face
             }
-            guard let together else {continue}
-            try seated(together,"greeting",tick)
-            if d[17]==0 && d[41]==0 {
-                if d[65]==0 && d[70]==0 {recovered+=1}
-                if recovered>=20 {break}
-                continue
+            let seconds=Double(duration)/40
+            print("rhythm exchange",encounter,"elapsed s",seconds,"replies",replies,"neutral",recovered)
+            guard let bond=sequences.firstIndex(where:{$0.first==replies.first}),
+                  replies==sequences[bond],abs(seconds-[8.1,7.2,9.0][bond])<0.1,recovered==20 else {
+                throw Failure(reason:"inconsistent or missing exchange \(encounter)")
             }
-            duration+=1
-            guard d[65]==0 || d[70]==0 else {throw Failure(reason:"two simultaneous replies")}
-            let face=Int(d[65]-d[70])
-            if face != 0 && face != previous {replies.append(face)}
-            previous=face
+            if one {return}
+            seen.insert(bond)
+            if seen.count==3 {break}
         }
-        let sequence=expected.enumerated().map {$0.offset%2==0 ? $0.element : -$0.element}
-        let seconds=Double(duration)/40
-        print("rhythm turns",bond,"elapsed s",seconds,"replies",replies,"neutral",recovered)
-        check(replies==sequence && abs(seconds-[8.1,7.2,9.0][bond])<0.1 && recovered>=20,
-              "six alternating seated replies and neutral return \(bond)")
+        for bond in 0..<3 {
+            check(seen.contains(bond),"six alternating seated replies and neutral return \(bond)")
+        }
     }
 }
 #endif

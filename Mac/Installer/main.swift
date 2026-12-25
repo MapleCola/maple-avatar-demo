@@ -19,7 +19,7 @@ func executable(_ pid:pid_t)->URL? {
 guard let me=executable(getpid()) else{exit(1)}
 let app=me.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let stage=app.deletingLastPathComponent().appendingPathComponent(args[1],isDirectory:true)
-let next=stage.appendingPathComponent("메이플 펫.app",isDirectory:true)
+let next=stage.appendingPathComponent("메이플 파트너.app",isDirectory:true)
 let receipt=stage.appendingPathComponent("ready")
 guard app.pathExtension=="app",executable(parent)?.path==app.appendingPathComponent("Contents/MacOS/MapleAvatar").path,
       next.resolvingSymlinksInPath().path==next.path,!fm.fileExists(atPath:receipt.path),

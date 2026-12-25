@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 source env.sh
 bash core.sh
-app="$BUILD/메이플 펫.app"
+app="$BUILD/메이플 파트너.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res/Core" "$res/Runtime/shared/Microsoft.NETCore.App"
 if [ ! -f "$res/Runtime/host/fxr/8.0.34/libhostfxr.dylib" ]; then

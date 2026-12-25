@@ -41,6 +41,20 @@ internal sealed class Preferences
     {
         [System.Text.Json.Serialization.JsonConverter(typeof(TempoJson))]
         public int MotionFps { get; set; }=MotionTempo.Default;
+        // These fields were added after the per-character tables. A bad
+        // optional value must not invalidate an otherwise usable profile.
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement SpeedPercent { get; set; }
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement SizePercent { get; set; }
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement HomePercent { get; set; }
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement UseFaceEmotes { get; set; }
+        // Only an explicit JSON true opts in. An absent or malformed switch
+        // must leave both a legacy profile and the manual updater usable.
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement AutoUpdate { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SkipTrayNotice { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -116,7 +130,7 @@ internal sealed class Preferences
 
     private static bool Valid(string key) => key.Length == 64 && key.All(char.IsAsciiHexDigit);
     private string Hash(string input) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data.Salt + "/" + input)));
-    internal string Identity(PetSpec spec) => Hash(spec.Character is { } c ? "live/" + c.Id : spec.Violet ? "demo/violet" : "demo/mint");
+    internal string Identity(PetSpec spec) => Hash(spec.Character is { } c ? "live/" + c.Id : Sample.Identity(spec.SampleIndex));
     internal FavoritePlace Refuge(string id)
     {
         if(!Valid(id)) throw new ArgumentException(nameof(id));
@@ -137,6 +151,9 @@ internal sealed class Preferences
         dirty = true;
         return data.Traits[id] = (Temper)Random.Shared.Next(3);
     }
+
+    public Bond StoredRelation(string a,string b) =>
+        data.Pairs.GetValueOrDefault(Pair(a,b),Bond.Friend);
 
     public Bond Relation(string a, string b)
     {
@@ -181,6 +198,16 @@ internal sealed class Preferences
 
     public bool ShowTrayNotice => !data.SkipTrayNotice;
 
+    public bool AutoUpdate => data.AutoUpdate.ValueKind == JsonValueKind.True;
+
+    public void SetAutoUpdate(bool enabled)
+    {
+        if (readError || enabled == AutoUpdate && Saved) return;
+        data.AutoUpdate = enabled ? JsonSerializer.SerializeToElement(true) : default;
+        dirty = true;
+        Save();
+    }
+
     public void SetTrayNotice(bool enabled)
     {
         if (enabled == ShowTrayNotice && Saved) return;
@@ -198,6 +225,36 @@ internal sealed class Preferences
             data.MotionFps=value;
             dirty=true;
         }
+    }
+
+    // Migrate each dimension independently. Only recorded values participate,
+    // never the current selection, roster order, or a newly created sample.
+    internal const int DefaultSizePercent=80;
+    private static int Percent(JsonElement saved,Func<int,bool> valid,Dictionary<string,int>? legacy=null,int fallback=100)
+    {
+        if (saved.ValueKind==JsonValueKind.Number && saved.TryGetInt32(out int value) && valid(value)) return value;
+        if (saved.ValueKind!=JsonValueKind.Undefined || legacy is not {Count:>0}) return fallback;
+        int common=legacy.Values.First();
+        return legacy.Values.All(v=>v==common) ? common : fallback;
+    }
+    public int SpeedPercent => Percent(data.SpeedPercent,MotionV4.ValidSpeed,data.Speeds);
+    public int SizePercent => Percent(data.SizePercent,WalkTrack.ValidSize,data.Sizes,DefaultSizePercent);
+    public int HomePercent => Percent(data.HomePercent,HomeRoom.ValidPercent);
+    public bool UseFaceEmotes => data.UseFaceEmotes.ValueKind==JsonValueKind.True;
+    internal bool HasGlobalAppearance => data.SpeedPercent.ValueKind!=JsonValueKind.Undefined;
+
+    internal void SetGlobalAppearance(int speed,int size,int homePercent,bool useFaceEmotes)
+    {
+        if (!MotionV4.ValidSpeed(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
+        if (!WalkTrack.ValidSize(size)) throw new ArgumentOutOfRangeException(nameof(size));
+        if (!HomeRoom.ValidPercent(homePercent)) throw new ArgumentOutOfRangeException(nameof(homePercent));
+        if (HasGlobalAppearance && speed==SpeedPercent && size==SizePercent &&
+            homePercent==HomePercent && useFaceEmotes==UseFaceEmotes) return;
+        data.SpeedPercent=JsonSerializer.SerializeToElement(speed);
+        data.SizePercent=JsonSerializer.SerializeToElement(size);
+        data.HomePercent=JsonSerializer.SerializeToElement(homePercent);
+        data.UseFaceEmotes=JsonSerializer.SerializeToElement(useFaceEmotes);
+        dirty=true;
     }
 
     public WalkOptions Options(string id) => data.Options.GetValueOrDefault(id, WalkOptions.Default);

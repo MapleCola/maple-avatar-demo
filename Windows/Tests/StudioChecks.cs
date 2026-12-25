@@ -11,7 +11,27 @@ internal static partial class Checks
     // Offline WPF harness. Exercise the same controls as the sidebar and tray.
     private static async Task CheckStudio()
     {
+        ActivityWindowChecks.Run();
+        CheckActivityMenu();
+        CheckWindowsEmoji();
         CheckPresencePanel();
+        CheckSixPresence();
+        using (var empty = new PetGroup(automatic:true))
+        {
+            var controls=new WalkSettings();
+            controls.Bind(empty);
+            controls.Speed.Value=120;
+            controls.PetSize.Value=75;
+            controls.HomeSize.Value=130;
+            controls.Emotes.SelectedIndex=1;
+            Check(empty.Pets.Count==0 && empty.Settings.SpeedPercent==120 && empty.Settings.SizePercent==75 &&
+                empty.Space.Plan.HomePercent==130 && empty.Space.Plan.UseFaceEmotes,
+                "settings are usable with no selected character");
+            empty.Configure(PetSpec.Samples(6),false,false);
+            Check(empty.Pets.All(p=>p.Actor.SpeedPercent==120 && p.Actor.SizePercent==75),
+                "the next six walkers receive settings chosen with an empty list");
+        }
+        await CheckSixStudio();
         using var group = new PetGroup(windows: (f,i) => new Surface(f,i));
         TrayCommands? tray = null;
         int restores = 0;
@@ -19,6 +39,15 @@ internal static partial class Checks
             present: _ => restores++);
         try
         {
+            Check(studio.Title=="메이플 파트너" && PetUpdate.Product=="메이플 파트너.exe",
+                "the window and the distributed file use the partner name");
+            const string folder=@"C:\Apps";
+            foreach (string name in new[]{"메이플 파트너.exe","메이플 펫.exe"})
+                Check(WindowsInstall.InstalledFile(folder,folder+"\\"+name)==folder+"\\"+name &&
+                    WindowsInstall.InstalledFile(folder,@"C:\Other\"+name)==null,
+                    "only the adjacent running installation is eligible for replacement");
+            Check(WindowsInstall.InstalledFile(folder,@"C:\Apps\copy.exe")==null,
+                "an arbitrary executable is not an update target");
             studio.Start(null);
             var walk = studio.SettingsPage;
             Check(studio.Page == StudioPage.Home && studio.HomeButton.IsChecked == true &&
@@ -26,42 +55,66 @@ internal static partial class Checks
                 !group.Current.Homework.Scheduled && studio.HomePage.Pet == group.Current,
                 "hidden home does not poll or load gallery art");
             studio.SocialButton.IsChecked = true;
-            Check(walk.PairBar.Visibility == Visibility.Collapsed && studio.HomePage.Pet == null,
-                "solo settings hide pair controls and release the home view");
+            Check(studio.HomePage.Pet == null && studio.Mode.Visibility==Visibility.Collapsed &&
+                string.IsNullOrEmpty(studio.Mode.Text) && walk.Speed.IsEnabled && walk.PetSize.IsEnabled &&
+                walk.HomeSize.IsEnabled && walk.HomeSize.Minimum==65 && walk.HomeSize.Maximum==180 &&
+                walk.HomeSize.TickFrequency==5 && walk.Emotes.SelectedIndex==0 &&
+                new[] { "Trait", "Walk", "Jump", "Climb", "Life", "High", "Relation", "Distance", "Compare", "Partner" }
+                    .All(name => walk.FindName(name) == null),
+                "one global page with three sliders and device emoji, without a character heading");
             studio.Configure(PetSpec.Samples(true), false);
             await Until(() => group.Pets.All(p => p.Walking && !p.Loading));
+            CheckTaskEntry(group);
             var content = (FrameworkElement)studio.Content;
             foreach (var size in new[] { new Size(674, 417), new Size(780, 591) })
             {
                 content.Measure(size);
                 content.Arrange(new Rect(size));
                 content.UpdateLayout();
-                Check(walk.Walk.ActualWidth >= 300 && walk.Rate.ActualWidth >= 300 &&
-                    studio.WalkButton.ActualWidth > 70 && walk.Scroller.ViewportHeight > 280,
+                Check(walk.Speed.ActualWidth > 180 && walk.HomeSize.ActualWidth > 180 &&
+                    walk.Emotes.ActualWidth >= 300 && walk.Rate.ActualWidth >= 300 &&
+                    walk.House.ActualWidth >= 300 && studio.WalkButton.ActualWidth > 70 && walk.Scroller.ViewportHeight > 280,
                     $"studio at {size} has readable choices and scrollable settings");
             }
-            walk.Trait.SelectedIndex = (int)Temper.Calm;
-            walk.Walk.SelectedIndex = 0;
-            walk.Life.SelectedIndex = 5;
-            walk.Climb.SelectedIndex = 4;
+            var previous = group.Pets.Select(p => (p.Actor.Trait,p.Actor.Options)).ToArray();
             walk.Speed.Value = 85;
             walk.PetSize.Value = 135;
+            walk.HomeSize.Value = 180;
+            walk.Emotes.SelectedIndex = 1;
             walk.Rate.SelectedIndex = 4;
-            walk.Relation.SelectedIndex = (int)Bond.Rival;
-            walk.Distance.SelectedIndex = (int)NoticeRange.Wide;
+            walk.House.SelectedIndex = 0;
+            Check(group.Space.Plan.HomeSide == -1 && group.Space.Plan.HomeVisible, "home at left");
+            walk.ShowHome.IsChecked=false;
+            walk.ShowHome.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!group.Space.Plan.HomeVisible && group.Space.Plan.HomeSide == -1, "hide without losing side");
             studio.FocusPet(1);
-            Check(walk.Walk.SelectedIndex == 3 && walk.Life.SelectedIndex == 3 && walk.Climb.SelectedIndex == 3 && walk.Rate.SelectedIndex == 4 &&
-                walk.PetSize.Value == 100 && walk.Speed.Value == 100, "sidebar swaps pet settings and shares only motion rate");
-            walk.Jump.SelectedIndex = 1;
-            walk.Climb.SelectedIndex = 0;
-            walk.Life.SelectedIndex = 0;
+            Check(walk.House.SelectedIndex == 0 && walk.ShowHome.IsChecked==false && walk.Rate.SelectedIndex == 4 &&
+                walk.PetSize.Value == 135 && walk.Speed.Value == 85 && walk.Emotes.SelectedIndex==1 &&
+                group.Space.Plan.HomePercent==180 && group.Space.Plan.UseFaceEmotes &&
+                group.Pets.All(p=>p.Actor.SizePercent==135 && p.Actor.SpeedPercent==85) &&
+                studio.Page==StudioPage.Walk && studio.Mode.Visibility==Visibility.Collapsed,
+                "the sidebar focus leaves all global values intact");
+            DesktopActivities.MoveHome(group.Space.Plan,new Point(.5,.4));
+            walk.Sync(group);
+            walk.HomeSize.Value=65;
+            walk.Emotes.SelectedIndex=0;
+            Check(group.Space.Plan.HomeOffset==new Point(.5,.4) && !group.Space.Plan.HomeVisible &&
+                group.Space.Plan.HomePercent==65 && !group.Space.Plan.UseFaceEmotes,
+                "resizing or changing the face while hidden keeps the dragged location");
+            walk.ShowHome.IsChecked=true;
+            walk.ShowHome.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(walk.House.SelectedIndex==-1 && walk.CustomLocation.Visibility==Visibility.Visible &&
+                group.Space.Plan.HomeOffset.HasValue && group.Space.Plan.HomeVisible, "show a free home without relocating it");
+            walk.House.SelectedIndex = 1;
+            walk.Speed.Value = 115;
+            walk.PetSize.Value = 90;
             studio.FocusPet(0);
-            Check(group.Current.Actor.Trait == Temper.Calm && walk.Walk.SelectedIndex == 0 && walk.Life.SelectedIndex == 5 &&
-                walk.Climb.SelectedIndex == 4 && walk.Jump.SelectedIndex == 3 && walk.Speed.Value == 85 && walk.PetSize.Value == 135 &&
-                group.Pets[1].Actor.Options.RailLevel == Intensity.Off && group.Pets[1].Actor.Options.Jumping == Intensity.Low && group.Pets[1].Actor.Options.Lifestyle == Intensity.Off &&
-                group.Space.Relationship == Bond.Rival && group.Space.Range == NoticeRange.Wide && group.Space.MotionFps == 12,
-                "individual controls survive a focus round trip with shared pair settings intact");
-
+            Check(group.Space.Plan.HomeVisible && group.Space.Plan.HomeSide == 1 && walk.House.SelectedIndex == 1 &&
+                !group.Space.Plan.HomeOffset.HasValue && walk.CustomLocation.Visibility==Visibility.Collapsed &&
+                walk.Speed.Value == 115 && walk.PetSize.Value == 90 &&
+                group.Pets.All(p=>p.Actor.SizePercent==90 && p.Actor.SpeedPercent==115) && group.Space.MotionFps == 12 &&
+                group.Pets.Select(p => (p.Actor.Trait,p.Actor.Options)).SequenceEqual(previous),
+                "a chosen edge restores anchoring and all other settings survive switching");
             studio.GalleryButton.IsChecked = true;
             await Until(() => studio.Library.Loaded == Motion.Total);
             studio.Select(2);
@@ -115,6 +168,143 @@ internal static partial class Checks
                 "a stale menu for a removed pet never opens a replacement");
         }
         finally { studio.ExitApp(); }
+    }
+
+    private static async Task CheckSixStudio()
+    {
+        string[] names = ["민트 로봇", "보라 로봇", "하늘 로봇", "살구 로봇", "라임 로봇", "분홍 로봇"];
+        Check(Program.SampleCount(["--six"]) == 6 && Program.SampleCount(["--sample","--pair"]) == 2 &&
+            Program.SampleCount(["--sample","--count","7"]) == 1, "six shortcut, legacy pair and out-of-range count");
+        foreach (string[] args in new string[][] { ["--six"], ["--count","6"], ["--count"],
+            ["--count","0"], ["--count","x"], ["--count","7","--connect"] })
+        {
+            var normalized = Program.SampleArguments(args);
+            Check(normalized.Contains("--sample") && Program.SkipSavedKey(args) && !ConnectionStart.Decide(normalized,null).Open &&
+                Program.SampleCount(normalized) == (args.Contains("6") || args.Contains("--six") ? 6 : 1),
+                "count shortcuts stay offline even with a missing or malformed value");
+        }
+        Check(Program.SkipSavedKey(["--sample"]) && Program.SkipSavedKey(["--sample-check"]) &&
+            Program.SkipSavedKey(["--verify"]) && !Program.SkipSavedKey(["--connect"]) && !Program.SkipSavedKey([]),
+            "sample and verification runs detach saved keys, ordinary account startup is unchanged");
+        Check(Program.SampleCount(["--count","4","--six","--pair"]) == 6 &&
+            Program.SampleCount(["--count","4","--pair"]) == 4 && Program.SampleCount(["--count","x","--pair"]) == 2,
+            "six overrides count, valid count overrides pair, malformed count keeps pair");
+        for (int n=1; n<=names.Length; n++)
+        {
+            var panel = new ConnectionPanel();
+            try
+            {
+                var size = new Size(438,338);
+                panel.Measure(size);
+                panel.Arrange(new Rect(size));
+                panel.UpdateLayout();
+                var buttons = panel.SampleButtons.Children.Cast<Button>().ToArray();
+                Check(buttons.Length == 6 && buttons.All(b => b.ActualWidth >= 32),
+                    "all offline choices fit the narrow connection panel");
+                buttons[n-1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(Program.SampleCount(["--sample","--count",n.ToString()]) == n &&
+                    panel.Choices.Select(p => p.Name).SequenceEqual(names.Take(n)) &&
+                    panel.Choices.Select(p => p.SampleIndex).SequenceEqual(Enumerable.Range(0,n)),
+                    $"offline sample button and command agree for {n}");
+            }
+            finally { panel.Close(); }
+        }
+
+        using var group = new PetGroup(windows: (f,i) => new Surface(f,i));
+        TrayCommands? tray = null;
+        var studio = new Gallery(group, (_, commands) => { tray = commands; return new TrayProbe(); }, present: _ => {});
+        try
+        {
+            studio.ConnectButton.IsChecked = true;
+            var panel = (ConnectionPanel)studio.ConnectHost.Content;
+            ((Button)panel.SampleButtons.Children[5]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => group.Pets.Count == 6 && group.Pets.All(p => p.Walking && !p.Loading));
+            Check(group.Pets.Select(p => p.Spec.Name).SequenceEqual(names) && studio.PetCards.Children.Count == 6 &&
+                group.Pets.Select(PetColors.Accent).Distinct().Count() == 6 && tray != null,
+                "six distinct cards and one shared tray after offline confirmation");
+            studio.SocialButton.IsChecked = true;
+            var walk = studio.SettingsPage;
+            var content = (FrameworkElement)studio.Content;
+            var narrow = new Size(674,417);
+            content.Measure(narrow);
+            content.Arrange(new Rect(narrow));
+            content.UpdateLayout();
+            Check(walk.Speed.ActualWidth > 180 && walk.PetSize.ActualWidth > 180 &&
+                studio.Sidebar.ScrollableHeight > 0 && studio.WalkButton.ActualWidth > 90 &&
+                walk.House.ActualWidth > 260, "six cards scroll independently of the global controls");
+            var previous = group.Pets.Select(p => (p.Actor.Trait,p.Actor.Options)).ToArray();
+            for (int i = 0; i < 6; i++)
+            {
+                studio.FocusPet(i);
+                walk.Speed.Value = 75 + 5*i;
+                walk.PetSize.Value = 50 + 10*i;
+                Check(group.Pets.All(p=>p.Actor.SpeedPercent==75+5*i && p.Actor.SizePercent==50+10*i),
+                    $"a change while focused on walker {i+1} updates all six");
+            }
+            for (int i = 5; i >= 0; i--)
+            {
+                studio.FocusPet(i);
+                Check(walk.Speed.Value == 100 && walk.PetSize.Value == 100 &&
+                    walk.Rate.SelectedIndex == (group.Space.MotionFps - 4) / 2,
+                    $"one speed and size with walker {i+1} focused");
+            }
+            Check(group.Pets.Select(p => (p.Actor.Trait,p.Actor.Options)).SequenceEqual(previous),
+                "appearance changes never reapply traits or activity levels");
+            studio.FocusPet(5);
+            var sixth = group.Pets[5];
+            var border = (Border)studio.PetCards.Children[5];
+            var stop = (Button)((DockPanel)border.Child).Children[0];
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!sixth.WantsWalk && group.Pets.Take(5).All(p => p.Walking), "pause sixth without stopping five");
+            studio.WalkButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => group.Pets.All(p => p.Walking));
+            studio.GalleryButton.IsChecked = true;
+            await Until(() => studio.Library.Loaded == Motion.Total);
+            Check(studio.Library == sixth.Library, "sixth motion preview follows sidebar selection");
+            studio.HideViewer();
+            sixth.ShowDetails();
+            Check(studio.HomePage.Pet == sixth && studio.HomePage.Schedule.State == sixth.Homework &&
+                studio.HomePage.NameText.Text == names[5] && studio.HomePage.PortraitBox.Background == PetColors.Portrait(sixth),
+                "sixth details restore the right portrait and checklist from tray");
+            tray!.StopWalks();
+            Check(group.Pets.All(p => !p.WantsWalk), "tray stops all six");
+            studio.Configure(PetSpec.Samples(1), false);
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(studio.PetCards.Children.Count == 1 && !group.Current.WantsWalk &&
+                walk.Speed.Value == group.Current.Actor.SpeedPercent && walk.PetSize.Value == group.Current.Actor.SizePercent,
+                "shrinking the roster rebinds appearance and discards stale row clicks");
+        }
+        finally { studio.ExitApp(); }
+    }
+
+    private static void CheckSixPresence()
+    {
+        using var group = new PetGroup(_ => new SampleFeed(false), (f,i) => new Surface(f,i),
+            scheduleFactory: _ => new SchedulerSource(new PetSpec(null)));
+        var characters = Enumerable.Range(0,8)
+            .Select(i => new Character($"fixture{i}", $"테스트{i}", "테스트", "아델", 290-i)).ToArray();
+        var roster = new Roster("offline", characters);
+        var selected = characters.Skip(2).Select(roster.Choose).ToArray();
+        group.Configure(selected.Select(c=>new PetSpec(c)).ToArray(), false, true, roster);
+        var panel = new ConnectionPanel(roster, selected:selected);
+        group.Presence.Changed += panel.RefreshPresence;
+        try
+        {
+            panel.BindPresence(group);
+            var before = group.Pets.ToArray();
+            panel.GameRoles.SelectedIndex = 8;
+            panel.GameAssign.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(panel.KeepsPresence && panel.SelectedPets().Length == 6 &&
+                group.Pets.Take(5).SequenceEqual(before.Take(5)) && group.Pets[5].Spec.Name == characters[0].Name,
+                "sixth walker alone yields to the highest-level unselected character");
+            panel.GameReset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(group.Pets.SequenceEqual(before) && !panel.KeepsPresence, "six originals return in their own slots");
+        }
+        finally
+        {
+            group.Presence.Changed -= panel.RefreshPresence;
+            panel.Close();
+        }
     }
 
     private static void CheckPresencePanel()

@@ -16,6 +16,19 @@ internal readonly record struct DesktopArea(Rect Work, double Dpi, nint Target =
         Work==other.Work && Frame==other.Frame && Monitor==other.Monitor && DisplayId==other.DisplayId;
     public override int GetHashCode()=>HashCode.Combine(Work,Dpi,Target,Frame,Monitor,DisplayId);
     public DesktopArea Floor => new(Work, Dpi, Monitor: Monitor, DisplayId: DisplayId);
+    // Windows supplies physical pixels, AppKit supplies logical points at
+    // Dpi=1. Derive one visual scale from the full display, never a window
+    // or a changing Dock, and leave the user's per-pet size untouched.
+    internal double DisplayScale
+    {
+        get
+        {
+            if(!double.IsFinite(Dpi) || Dpi<=0 || Monitor.Width<=0 || Monitor.Height<=0 ||
+               !double.IsFinite(Monitor.Width) || !double.IsFinite(Monitor.Height))return 1;
+            double logical=Math.Min(Monitor.Width,Monitor.Height)/Dpi;
+            return Math.Clamp(Math.Round(logical/270,MidpointRounding.AwayFromZero)/4,.75,2.5);
+        }
+    }
     // A non-empty rectangle without a boarding handle only hides rear surfaces.
     public bool CoverOnly => Target==0 && Frame.Width>0 && Frame.Height>0;
     // Tiny auto-hide reveal strips and side/top taskbars are not bottom seating space.
@@ -59,6 +72,7 @@ internal sealed class DrawClock
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
     private static readonly TimeSpan Normal = TimeSpan.FromMilliseconds(25), Idle = TimeSpan.FromMilliseconds(100);
     private event Action<double>? Draw;
+    internal event Action<double>? Drawn;
     public bool Running => timer.IsEnabled;
     public void Add(Action<double> next)
     {
@@ -80,7 +94,12 @@ internal sealed class DrawClock
         var desired = resting ? Idle : Normal;
         if (timer.Interval != desired) timer.Interval = desired;
     }
-    private void Tick(object? sender, EventArgs args) => Draw?.Invoke(MeetingSpace.Clock);
+    private void Tick(object? sender, EventArgs args)
+    {
+        double now=MeetingSpace.Clock;
+        Draw?.Invoke(now);
+        Drawn?.Invoke(now);
+    }
 }
 
 internal interface IEnvironmentSource
@@ -118,6 +137,7 @@ internal sealed partial class Scene(IEnvironmentSource source)
 #if WINDOWS
     // The Windows host draws its ladder and sprite in one physical-pixel HWND.
     // AppKit has its own front-to-back snapshot in logical screen points.
+    internal WindowsSource? ActivitySource => source as WindowsSource;
     public (IReadOnlyList<CoverWindow> Windows,nint Foreground,nint Clicked) CoverWindows(double now) =>
         source is WindowsSource desktop ? desktop.CoverWindows(now) : (Array.Empty<CoverWindow>(),0,0);
 #endif
@@ -204,6 +224,12 @@ internal sealed partial class Scene(IEnvironmentSource source)
     public double Pace => rhythm.Value;
     public bool Dozing => Resting && rhythm.Dozing;
     private double quietSince, nextRead, changedAt, lastIdleRead = double.NegativeInfinity;
+    private double resumedAt = double.NegativeInfinity;
+
+    // Both walkers share this short opportunity. A single wake-up tap or
+    // recovery from a missing idle sample does not signal sustained work.
+    internal bool ActiveAfterRest(double seatedAt) =>
+        seatedAt<=resumedAt && lastIdleRead==sampled && sampled-resumedAt is >=3 and <=15 && Pace>=.6;
     private nint? candidate;
     public DesktopArea? Front { get; private set; }
     private nint moving;
@@ -277,6 +303,8 @@ internal sealed partial class Scene(IEnvironmentSource source)
         if (reading.IdleMs is { } ms)
         {
             Resting = ms >= RestAfter;
+            if (Resting || now-lastIdleRead>1.5) resumedAt=double.NegativeInfinity;
+            else if (wasIdle) resumedAt=now;
             lastIdleRead = now;
         }
         else if (now - lastIdleRead > 1.5) Resting = false;
@@ -396,12 +424,38 @@ internal sealed class ForegroundSearch
     }
 }
 
-internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSource, IGallerySource, IPopupObservationSource
+internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSource, IGallerySource, IPopupObservationSource,
+    IActivityWindows, IHomeSeatProbe
 {
-    // Only boardable HWNDs are compared to this value. Shell panels have
-    // their own observation channel. The focused gallery is a normal window.
-    public nint ActiveWindow(double now) => ForegroundAt(now);
-    public int SurfaceRevision => WindowExclusions.Revision;
+    // Share one focus decision between the ledge engine, the artwork and
+    // the activity menu. The shell observer still sees the raw foreground.
+    private ActivityKey focus;
+    private double focusAt=double.NaN;
+    public nint ActiveWindow(double now)
+    {
+        if(now==focusAt)return focus.Id;
+        focusAt=now;
+        nint front=ForegroundAt(now);
+        var next=new ActivityKey(front,Owner(front));
+        if(front!=0 && next==focus)return front;
+        bool overlay=next.Owner==Environment.ProcessId && !IsGallery(front);
+        bool shell=front!=0 && !overlay && (front==GetShellWindow() || ShellSurface(front) || MenuSurface(front));
+        var previous=focus;
+        if((front==0 || overlay) && previous.Id!=0 &&
+            (Owner(previous.Id)!=previous.Owner || !IsWindowVisible(previous.Id) || IsIconic(previous.Id)))
+            previous=default;
+        focus=DesktopActivities.SelectFocus(next,overlay,shell,previous);
+        return focus.Id;
+    }
+    public int SurfaceRevision => unchecked(WindowExclusions.Revision+activityRevision);
+    private int activityRevision;
+    private ActivityKey activity;
+    internal void BindActivity(ActivityKey target)
+    {
+        if(activity==target)return;
+        activity=target;
+        activityRevision++;
+    }
     private int lastRevision;
     private double sampledAt=double.NaN;
     private nint sampledFront;
@@ -411,8 +465,13 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         return sampledFront;
     }
     private readonly StartMenuObserver startMenu=new(StartMenuWindow,StartMenuObserver.IsHost);
-    public PopupObservation ObservePopup(double now,ScreenBlock block) =>
-        startMenu.Observe(now,ForegroundAt(now));
+    private nint popupHost;
+    public PopupObservation ObservePopup(double now,ScreenBlock block)
+    {
+        var sample=startMenu.Observe(now,ForegroundAt(now));
+        popupHost=sample.Id;
+        return sample;
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct Box
     {
@@ -566,7 +625,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     internal static bool FullScreen(Rect frame, Rect monitor, bool maximized) =>
         !maximized && monitor.Width > 0 && monitor.Height > 0 && frame.Contains(monitor);
 
-    private static ScreenBlock ForegroundBlock(nint handle)
+    private ScreenBlock ForegroundBlock(nint handle)
     {
         if (handle == 0 || handle == GetShellWindow() || !IsWindowVisible(handle) || IsIconic(handle) ||
             GetWindowThreadProcessId(handle, out var pid) == 0 || pid == Environment.ProcessId) return default;
@@ -576,7 +635,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         if (!popup && (style & 0x00C00000) == 0x00C00000) return default;
         // A visual cover is not a shell popup. Keep a captured drag alive.
         var policy=WindowExclusions.Classify(handle,pid);
-        if (policy.Game || policy.Excluded) return default;
+        if (policy.Game || policy.Excluded || activity==new ActivityKey(handle,pid)) return default;
         if (DwmGetWindowAttribute(handle, 9, out Box frame, Marshal.SizeOf<Box>()) != 0 ||
             frame.Right <= frame.Left || frame.Bottom <= frame.Top)
             return popup ? new(true, null) : default;
@@ -588,7 +647,10 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
 
     private readonly List<CoverWindow> covers=new();
     private readonly WindowPress windowPress=new();
-    private nint coverFront,clicked;
+    private ActivityKey coverFocus;
+    private nint coverFront=>coverFocus.Id;
+    private nint clicked;
+    private bool completeCoverList;
     private int coverRevision=-1;
     private double nextCoverList, lastCoverTick=double.NegativeInfinity;
 
@@ -603,28 +665,39 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         }
         else if (now==lastCoverTick) return (covers,coverFront,clicked);
         lastCoverTick=now;
-        var foreground=ForegroundAt(now);
+        var foreground=ActiveWindow(now);
         clicked=0;
         // VK_LBUTTON / VK_RBUTTON high bit only. No hook, key content, event
         // injection, pointer history or inspection of another app's contents.
         if (windowPress.Began(GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0) && GetCursorPos(out var mouse))
             clicked=GetAncestor(WindowFromPoint(mouse),2); // GA_ROOT
-        if (now>=nextCoverList || foreground!=0 && foreground!=coverFront || clicked!=0 && clicked!=coverFront)
+        if (now>=nextCoverList || focus!=coverFocus || clicked!=0 && clicked!=coverFront)
         {
-            if (foreground!=0) coverFront=foreground;
+            coverFocus=focus;
             nextCoverList=now+.32;
             covers.Clear();
             var shell=GetShellWindow();
             var h=GetTopWindow(0);
+            bool sawFocus=false;
+            completeCoverList=h!=0;
             for (int n=0; n<WindowBand.MaxHandles && h!=0; n++,h=GetWindow(h,2))
             {
                 if (h==shell || !IsWindowVisible(h) || IsIconic(h)) continue;
                 var pid=Owner(h);
-                if (pid==0 || !PermittedOwner(h,pid==Environment.ProcessId)) continue;
-                if (ReadCover(h,pid) is not { } visible) continue;
+                if (pid==0) {completeCoverList=false;continue;}
+                if (!PermittedOwner(h,pid==Environment.ProcessId)) continue;
+                bool active=focus==new ActivityKey(h,pid);
+                sawFocus|=active;
+                if (ReadCover(h,pid,active && h!=popupHost) is not { } visible) continue;
                 covers.Add(visible);
                 if (covers.Count==WindowBand.MaxSurfaces) break;
             }
+            completeCoverList&=h==0;
+            // A long list of floating tools must not push the selected app
+            // beyond the scan budget and expose its input region.
+            if(!sawFocus && !completeCoverList && foreground!=0 && IsWindowVisible(foreground) &&
+                !IsIconic(foreground) && ReadCover(foreground,focus.Owner,foreground!=popupHost) is {} extra)
+                covers.Add(extra);
         }
         else
         {
@@ -633,7 +706,8 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
                 var entry=covers[i];
                 if (!entry.Game && !entry.Priority && entry.Id!=coverFront) continue;
                 if (Owner(entry.Id)==entry.Owner && IsWindowVisible(entry.Id) && !IsIconic(entry.Id) &&
-                    ReadCover(entry.Id,entry.Owner) is { } live)
+                    ReadCover(entry.Id,entry.Owner,entry.Id!=popupHost &&
+                        focus==new ActivityKey(entry.Id,entry.Owner)) is { } live)
                     covers[i]=live;
                 else
                 {
@@ -643,6 +717,15 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             }
         }
         return (covers,coverFront,clicked);
+    }
+
+    // A click can arrive after a focus or size change but before the next
+    // walk tick. Probe just that one HWND before revealing the menu.
+    internal Rect? OpeningCover(double now)
+    {
+        var h=ActiveWindow(now);
+        return h!=0 && h!=popupHost && IsWindowVisible(h) && !IsIconic(h) &&
+            ReadCover(h,focus.Owner,true) is {Active:true} current ? current.Mask:null;
     }
 
     private static Rect? FullMonitor(nint handle,Rect frame)
@@ -657,6 +740,13 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     // Explorer can own both a chosen folder window and the desktop.
     // Never apply its app rule to the wallpaper or the system taskbars.
     private static readonly char[] className=new char[64];
+    private static bool MenuSurface(nint handle)
+    {
+        int length=GetClassNameW(handle,className,className.Length);
+        var name=className.AsSpan(0,length);
+        return name.SequenceEqual("#32768") || name.SequenceEqual("NotifyIconOverflowWindow") ||
+            name.SequenceEqual("Shell_TrayWnd") || name.SequenceEqual("Shell_SecondaryTrayWnd");
+    }
     private static bool ShellSurface(nint handle)
     {
         int length=GetClassNameW(handle,className,className.Length);
@@ -665,34 +755,80 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             name.SequenceEqual("Shell_TrayWnd") || name.SequenceEqual("Shell_SecondaryTrayWnd");
     }
 
+    ActivityKey IActivityWindows.CaptureForeground()
+    {
+        // The pet itself is non-activating. Do not substitute an arbitrary
+        // previous window when a menu, the desktop or our gallery has focus.
+        var front=GetForegroundWindow();
+        return new(front,Owner(front));
+    }
+
+    ActivityWindow? IActivityWindows.Probe(ActivityKey key)
+    {
+        var h=key.Id;
+        if(h==0 || key.Owner==0 || key.Owner==Environment.ProcessId || Owner(h)!=key.Owner ||
+            !IsWindowVisible(h) || IsIconic(h) || h==GetShellWindow() || ShellSurface(h) ||
+            MenuSurface(h) || (GetWindowLongW(h,-16)&0x40000000)!=0 ||
+            (GetWindowLongW(h,-20)&(0x80|0x08000000))!=0 || GetWindow(h,4)!=0 ||
+            ReadCover(h,key.Owner) is not {} cover || Measure(h,cover.Bounds) is not {} area)
+            return null;
+        return new(cover,area);
+    }
+
+    IReadOnlyList<CoverWindow> IActivityWindows.Inventory(double now)
+    {
+        // On an explicit Maple activity, resample the existing cover inventory
+        // once. No polling search or fallback to another app after pinning.
+        lastCoverTick=double.NaN;
+        nextCoverList=0;
+        return CoverWindows(now).Windows;
+    }
+
+    private double benchSample=double.NaN;
+    bool IHomeSeatProbe.HomeSeatClear(Rect seat,double now)
+    {
+        // A release tests the pointer and several possible seats. Take one
+        // fresh snapshot for all of them, never a previous frame's inventory.
+        if(now!=benchSample || now!=lastCoverTick || coverRevision!=SurfaceRevision)
+        {
+            ((IActivityWindows)this).Inventory(now);
+            benchSample=now;
+        }
+        return HomeLayout.SeatClear(seat,covers,completeCoverList);
+    }
+
     // Do not use the ledge picker here. It erases excluded handles and
     // collapses maximized windows to their floor, losing the visible frame.
-    private static CoverWindow? ReadCover(nint handle,uint pid)
+    private static CoverWindow? ReadCover(nint handle,uint pid,bool active=false)
     {
         if (DwmGetWindowAttribute(handle,14,out int cloaked,4)!=0 || cloaked!=0) return null;
         var policy=WindowExclusions.Classify(handle,pid);
         int ex=GetWindowLongW(handle,-20);
-        if (!policy.Game && (ex&0x20)!=0) return null;
+        int style=GetWindowLongW(handle,-16);
+        active=active && CoverPolicy.CanFocus(style,ex);
+        if (!policy.Game && !active && (ex&0x20)!=0) return null;
         bool needsFullWindow=false;
         if ((ex&0x80000)!=0)
         {
             bool global=GetLayeredWindowAttributes(handle,out _,out byte alpha,out uint flags);
-            if (!policy.AcceptLayer(global,alpha,flags,out needsFullWindow)) return null;
+            if (!policy.AcceptLayer(global,alpha,flags,out needsFullWindow,active)) return null;
         }
-        if (DwmGetWindowAttribute(handle,9,out Box frame,Marshal.SizeOf<Box>())!=0 &&
+        if ((DwmGetWindowAttribute(handle,9,out Box frame,Marshal.SizeOf<Box>())!=0 ||
+             frame.Right<=frame.Left || frame.Bottom<=frame.Top) &&
             !GetWindowRect(handle,out frame)) return null;
         if (frame.Right<=frame.Left || frame.Bottom<=frame.Top || Owner(handle)!=pid) return null;
         // A regular app can be raised without activating it. This is separate
         // from climbing eligibility, where topmost/nonactivating windows stay out.
         const int noActivateOrTopmost=0x08000000 | 0x00000008;
         bool ordinary=!policy.Game && pid!=Environment.ProcessId &&
-            Eligible(GetWindowLongW(handle,-16),ex & ~noActivateOrTopmost,false,GetWindow(handle,4)!=0,
+            Eligible(style,ex & ~noActivateOrTopmost,false,GetWindow(handle,4)!=0,
                 false,true,false,false,false);
         var monitor=FullMonitor(handle,frame.Rect);
         // A translucent HUD must not masquerade as a maximized app.
         if (needsFullWindow && (!ordinary || (ex&noActivateOrTopmost)!=0 || !monitor.HasValue)) return null;
         if ((monitor.HasValue || policy.Excluded) && ShellSurface(handle)) return null;
-        return new(handle,pid,frame.Rect,policy.Game,ordinary,monitor.HasValue,policy.Excluded,monitor.GetValueOrDefault());
+        return new(handle,pid,frame.Rect,policy.Game,ordinary,monitor.HasValue,policy.Excluded,
+            monitor.GetValueOrDefault(),active);
     }
     private readonly Func<nint,nint,DesktopArea?> inspect;
     public WindowsSource() => inspect=FrontCandidate;
@@ -722,9 +858,28 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     {
         if(gallery!=handle) fallback.Reset();
         gallery=handle;
+        // StateChanged also fires when the same HWND maximizes or restores.
+        nextCoverList=0;
+        lastCoverTick=focusAt=double.NaN;
     }
     public bool IsGallery(nint handle) => handle!=0 && handle==gallery;
     internal bool PermittedOwner(nint handle, bool own) => !own || IsGallery(handle);
+
+    // Retain only our own supplied handles. No title, process or window
+    // inspection is needed to restore the original order of the walkers.
+    internal static bool ReadPetOrder(Span<nint> handles)
+    {
+        nint h=GetTopWindow(0);
+        for(int i=0;i<WindowBand.MaxHandles && h!=0;i++,h=GetWindow(h,2))
+        {
+            int j=handles.IndexOf(h);
+            if(j<0)continue;
+            (handles[0],handles[j])=(handles[j],handles[0]);
+            handles=handles[1..];
+            if(handles.IsEmpty)return true;
+        }
+        return false;
+    }
 
     // Only the settings picker requests this list. Include already excluded
     // windows and maximized apps so that a rule can be changed in either state.

@@ -25,6 +25,8 @@ internal sealed partial class LocalLife
     private BreakPose? completed;
     private Greeting? previousReply;
     private readonly DreamBubble dream=new();
+    internal bool AtRefuge=>atRefuge;
+    internal static bool ThoughtReady(Slot[] slots)=>Usable(slots);
 
     private void ResetScenes()
     {
@@ -100,19 +102,36 @@ internal sealed partial class LocalLife
         return false;
     }
 
-    private Slot[]? PickDream(GreetingFrames faces)
+    // The recent visible reaction has priority over an older completed break.
+    // No pose requests or decisions about future encounters are made here.
+    private ThoughtCue Recollection(Walker actor,double now)
     {
-        Slot[]? choice=null, repeat=null;
-        double total=0;
+        var observed=actor.Thought.Recent(now);
+        if(observed.Feeling!=ThoughtFeeling.None)return observed;
+        var mode=Thought.Activity(actor.Space.Plan.Mode);
+        if(mode.Feeling!=ThoughtFeeling.None)return mode;
+        return completed switch {
+            BreakPose.Swing or BreakPose.Tap=>new(ThoughtFeeling.Focus,13),
+            BreakPose.Wink=>new(ThoughtFeeling.Wink,0),
+            BreakPose.Smile or BreakPose.Restore=>new(ThoughtFeeling.Joy,10),
+            BreakPose.Bounce=>new(ThoughtFeeling.Cheer,6),
+            BreakPose.Inspect or BreakPose.Look=>new(ThoughtFeeling.Curious,11),
+            _=>new(ThoughtFeeling.Sleepy,7)
+        };
+    }
+
+    internal Slot[]? PickDream(GreetingFrames faces,DayMode mode,ThoughtCue memory)
+    {
+        Slot[]? choice=null;
+        int best=int.MinValue, ties=0;
         foreach(int id in DreamMotions) {
             var group=faces.Cached(id);
             if(!Usable(group))continue;
-            if(id==lastDream){repeat=group;continue;}
-            double weight=id==priorDream?.25:1;
-            total+=weight;
-            if(random.NextDouble()*total<weight)choice=group;
+            int score=DreamBubble.Relevance(id,mode,memory)-(id==lastDream?100:id==priorDream?1:0);
+            if(score>best){best=score;ties=1;choice=group;}
+            else if(score==best && random.Next(++ties)==0)choice=group;
         }
-        return choice??repeat;
+        return choice;
     }
 
     private void ChooseReply(GreetingFrames faces,Greeting mood,double chance)
@@ -130,7 +149,7 @@ internal sealed partial class LocalLife
         duration+=replyLength;
     }
 
-    private void Sequence(BreakPose chosen,GreetingFrames faces,bool lively,bool atEdge)
+    private void Sequence(BreakPose chosen,GreetingFrames faces,bool lively,bool atEdge,Walker actor,double now)
     {
         double curiosity=Needs.Curiosity, fatigue=Needs.Fatigue;
         turnAt=.63+.74*random.NextDouble();
@@ -164,9 +183,12 @@ internal sealed partial class LocalLife
                 break;
             case BreakPose.Nap:
                 locked=true;
-                detail=faces.Cached(4);
+                detail=faces.Rest.ProneEyes[1] is { Frame:{IsSample:true} } closed
+                    ? [closed]:faces.Cached(4);
                 dreamShown=false;
-                if(PickDream(faces) is {} story)dream.Begin(detail[0].Frame!,story);
+                var memory=Recollection(actor,now);
+                if(PickDream(faces,actor.Space.Plan.Mode,memory) is {} story)
+                    dream.Begin(detail[0].Frame!,story);
                 duration=intro+3.35+random.NextDouble()*1.85+fatigue;
                 dreamCooldown=6+random.Next(6);
                 ChooseReply(faces,random.NextDouble()<.32?Greeting.Flustered:Greeting.Smile,.82);

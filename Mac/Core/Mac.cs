@@ -7,6 +7,26 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace Avatar;
+// The first 94 doubles and image slots 0…3 are the 1.23 wire format.
+// Additional walkers each own a complete 40-value extension. Keep the
+// layout in sync with WalkPacket in Native/Runtime.swift.
+internal static class WalkPacket
+{
+    const int Legacy=94,Stride=40;
+    public const int Tickets=Legacy+(MeetingSpace.MaxPets-2)*Stride;
+    public static int Body(int lane)=>lane<2 ? lane*24 : Legacy+(lane-2)*Stride;
+    public static bool Fits(int lane,int length)=>lane<2 || length>=Body(lane)+Stride;
+    public static int InkTop(int lane)=>lane<2 ? 62+lane : Body(lane)+24;
+    public static int Inspect(int lane)=>lane<2 ? 64+5*lane : Body(lane)+25;
+    public static int Fps(int lane)=>lane<2 ? 74+lane : Body(lane)+30;
+    public static int Home(int lane)=>lane<2 ? 76+lane : Body(lane)+31;
+    public static int Ink(int lane)=>lane<2 ? 78+4*lane : Body(lane)+32;
+    public static int Cover(int lane)=>lane<2 ? 86+lane : Body(lane)+36;
+    public static int Edges(int lane)=>lane<2 ? 88+2*lane : Body(lane)+37;
+    public static int Support(int lane)=>lane<2 ? 92+lane : Body(lane)+39;
+    // 2 and 3 are the viewer and the details portrait, even with six pets.
+    public static int Image(int lane)=>lane<2 ? lane : lane+2;
+}
 internal sealed class UIQueue : SynchronizationContext
 {
     readonly ConcurrentQueue<(SendOrPostCallback Callback,object? Arg)> jobs=new();
@@ -20,15 +40,23 @@ public static class Mac
 {
     static readonly UIQueue ui=new();
     static PetGroup group=null!;
+    // Native geometry is independent of roster changes. Empty until AppKit
+    // has placed one room, never automatic placement on every display.
+    static System.Windows.Rect homeScreen=System.Windows.Rect.Empty;
     static long revision;
     static int error;
-    static readonly BitmapSource?[] image=new BitmapSource?[4];
+    static readonly BitmapSource?[] image=new BitmapSource?[MeetingSpace.MaxPets+2];
+    internal static void ClearWalkImage(int lane)=>image[WalkPacket.Image(lane)]=null;
     // This process-local ticket is the only identity used by the popover.
     // Never send an account identifier, profile hash or credential to Swift.
     static readonly ConditionalWeakTable<PetSession,Number> tickets=new();
     static int Ticket(PetSession s)=>tickets.GetValue(s,static _=>new(++serial)).Value;
-    static PetSession? Match(int lane,int ticket) =>
-        group.Pets.FirstOrDefault(s=>s.Lane==lane && Ticket(s)==ticket);
+    static PetSession? Match(double lane,double ticket) {
+        var pets=group.Pets;
+        for(int i=0;i<pets.Count;i++)
+            if(pets[i].Lane==lane && Ticket(pets[i])==ticket)return pets[i];
+        return null;
+    }
     static bool details;
     static void SyncDetails() {
         foreach(var pet in group.Pets) pet.Detail(details && pet==group.Current);
@@ -83,7 +111,13 @@ public static class Mac
         group.Configure(specs,viewing,true,roster);
         BindSessions();
     }
+    static void CloseGroup(){
+        listing?.Cancel();listing=null;roster=null;message="";
+        group?.Dispose();group=null!;
+        Array.Clear(image);previous=0;
+    }
     static void BindSessions(){
+        image[2]=null;
         SyncDetails();
         foreach(var pet in group.Pets){
             pet.Homework.Changed-=Notify;
@@ -93,6 +127,8 @@ public static class Mac
     }
     static void Notify()=>revision++;
     static void BindGroup(){
+        group.Space.Plan.Automatic=true;
+        group.Space.Plan.HomeScreen=homeScreen;
         group.Changed+=_=>Notify();
         group.Presence.Changed+=Notify;
         // A restored cached pet must not accept an old menu's commands.
@@ -113,27 +149,51 @@ public static class Mac
         // The optional tail carries last frame's native cover decisions in,
         // and ink, usable route bounds and support IDs out. Shorter callers
         // retain the same positions, with each extension gated by length.
-        double first=d.Length>=88 ? d[86] : 0,second=d.Length>=88 ? d[87] : 0;
+        Span<double> signals=stackalloc double[MeetingSpace.MaxPets];
+        for(int i=0;i<signals.Length;i++)
+            signals[i]=d.Length>=88 && WalkPacket.Fits(i,d.Length) ? d[WalkPacket.Cover(i)] : 0;
         var now=d[0];d.Clear();ui.Pump();
-        for(int i=0;i<2;i++){
+        var pets=group.Pets;
+        if(d.Length>=WalkPacket.Tickets+MeetingSpace.MaxPets){
+            for(int i=0;i<pets.Count;i++) d[WalkPacket.Tickets+pets[i].Lane]=Ticket(pets[i]);
+        }
+        // A legacy inspector can still drive all walkers without overwriting
+        // its viewer or writing a partial record beyond its buffer.
+        Span<double> scratch=stackalloc double[24];
+        for(int i=0;i<signals.Length;i++){
+            ClearWalkImage(i);
             if(WalkWindow.Get(i) is {} win){
-                double signal=i==0 ? first : second;
+                double signal=signals[i];
                 nint cover=signal<0 && -signal<=uint.MaxValue && signal==Math.Truncate(signal) ? (nint)(-signal) : 0;
-                win.Tick(now,d[(i*24)..],signal==1 || cover!=0,cover);
-                d[62+i]=win.InkTop;
-                if(d.Length>=86 && d[24*i]>0)win.WriteCover(d);
-                if(d.Length>=74 && d[24*i]>0)win.Inspect(d[(64+i*5)..]);
-                if(d.Length>=76)d[74+i]=win.WalkFps;
+                if(!WalkPacket.Fits(i,d.Length)){
+                    scratch.Clear();win.Tick(now,scratch);
+                    continue;
+                }
+                int k=WalkPacket.Body(i);
+                win.Tick(now,d.Slice(k,24),signal==1 || cover!=0,cover);
+                d[WalkPacket.InkTop(i)]=win.InkTop;
+                if(d.Length>=86 && d[k]>0)win.WriteCover(d);
+                if(d.Length>=74 && d[k]>0)win.Inspect(d.Slice(WalkPacket.Inspect(i),5));
+                if(d.Length>=76)d[WalkPacket.Fps(i)]=win.WalkFps;
 #if PET_QA
                 // Gesture also covers ordinary life actions. Tag only a visible
                 // home response so an unrelated gesture cannot count as another win.
-                if(d.Length>=78 && d[24*i]>0 && d[24*i+19]>0)d[76+i]=win.HomeCue;
+                if(d.Length>=78 && d[k]>0 && d[k+19]>0)d[WalkPacket.Home(i)]=win.HomeCue;
 #endif
             }
-            else image[i]=null;
+        }
+        // A later walker can start or end a greeting with an earlier lane.
+        // Publish the final membership of every pair on this very frame.
+        for(int i=0;i<pets.Count;i++)
+        {
+            var actor=pets[i].Actor;
+            if(!WalkPacket.Fits(actor.Lane,d.Length))continue;
+            int offset=WalkPacket.Body(actor.Lane);
+            if(d[offset]>0)d[offset+17]=group.Space.IsReacting(actor) ? 1:0;
         }
         var cur=group.Current;
         var p=cur.Player;
+        image[2]=null;
         if(viewing){
             p.Advance(previous==0?0:Math.Clamp(now-previous,0,.12),cur.Actor.Tempo.Scale);
             cur.Library.Display(p.Current);
@@ -144,10 +204,9 @@ public static class Mac
                 d[58]=b.X; d[59]=b.Y;d[60]=b.Width;d[61]=b.Height;
             }
             d[49]=p.Current;d[50]=p.Showing;d[51]=p.Playing?1:0;
-        }else image[2]=null;
+        }
         previous=now;
         d[52]=revision;d[53]=group.Space.Count;d[54]=group.Space.Encounters;d[55]=group.Space.Rolls;
-        var pets=group.Pets;
         bool loading=listing!=null;
         for(int i=0;i<pets.Count && !loading;i++)loading=pets[i].Loading;
         d[56]=loading?1:0;
@@ -156,8 +215,16 @@ public static class Mac
     internal static string RosterLabel(Character member) {
         return $"{member.Name} · {member.World} · {member.JobLabel} · {member.LevelLabel}";
     }
+    static IEnumerable<object> Pairs(){
+        for(int first=0;first<group.Pets.Count;first++)
+            for(int second=first+1;second<group.Pets.Count;second++)
+                yield return new {first,second,bond=(int)group.Relation(first,second),range=(int)group.Distance(first,second)};
+    }
     static byte[] State() => JsonSerializer.SerializeToUtf8Bytes(new {
-        availableUpdate=updateNotice.Available, portrait=Portrait(),
+        availableUpdate=updateNotice.Available, autoUpdate=group.Settings.AutoUpdate, portrait=Portrait(),
+        speedPercent=group.Settings.SpeedPercent, sizePercent=group.Settings.SizePercent,
+        homePercent=group.Settings.HomePercent, useFaceEmotes=group.Settings.UseFaceEmotes,
+        motionFps=group.Space.MotionFps,
         people=group.Pets.Select(s=>new {
             name=s.Spec.Name, lane=s.Lane, sample=s.Spec.Character==null, current=group.Current==s,
             ticket=Ticket(s), world=s.Spec.Character?.World??"", job=s.Spec.Character?.Job??"",
@@ -175,7 +242,9 @@ public static class Mac
                 items=Checklist.Present(r),note=r.Note
             })
         }),
-        range=(int)group.Space.Range,bond=(int)group.Space.Relationship,drag=group.Space.DirectDrag,
+        pairs=Pairs(),
+        range=(int)(group.Pets.Count>1 ? group.Distance(0,1):group.Space.Range),
+        bond=(int)(group.Pets.Count>1 ? group.Relation(0,1):group.Space.Relationship),drag=group.Space.DirectDrag,
         presence=new {
             available=group.Presence.Available,
             manual=group.Presence.ManualIndex, status=group.Presence.Status, names=group.Presence.Names
@@ -184,25 +253,135 @@ public static class Mac
         names=roster?.Members.Select(RosterLabel).ToArray()??[],
         motions=Motion.All.Select(m=>m.Name), counts=Motion.All.Select(m=>m.Count)
     });
-    static void Settings(ReadOnlySpan<double> d) {
-        var pet=group.Pets[(int)d[0]];var a=pet.Actor;
-        a.Trait=(Temper)d[1];a.SpeedPercent=(int)d[2];a.SizePercent=(int)d[3];
+    static bool Index(double value,int count)=>value>=0 && value<count && value==(int)value;
+    static bool SampleCount(double count)=>Index(count-1,MeetingSpace.MaxPets);
+    static int Select(ReadOnlySpan<double> d) {
+        if(d.Length is <1 or >MeetingSpace.MaxPets)return -1;
+        if(d.Length==1 && SampleCount(-d[0])){
+            ResetRoster();
+            Configure(PetSpec.Samples(-(int)d[0]));
+            return 1;
+        }
+        if(roster is not {} r)return -1;
+        var specs=new PetSpec[d.Length];
+        for(int i=0;i<d.Length;i++){
+            if(!Index(d[i],r.Members.Length))return -1;
+            var member=r.Members[(int)d[i]];
+            for(int j=0;j<i;j++)if(specs[j].Character!.Id==member.Id)return -1;
+            specs[i]=new(r.Choose(member));
+        }
+        Configure(specs);
+        return 1;
+    }
+    static int Settings(ReadOnlySpan<double> d) {
+        if(d.Length is <10 or >14 || !Index(d[0],group.Pets.Count))return -1;
+        int index=(int)d[0];
+        var pet=group.Pets[index];var a=pet.Actor;
+        if(d.Length==14 && d[13]!=Ticket(pet))return 0;
+        bool legacyPair=d.Length<14 && group.Pets.Count==2;
+        if(!Index(d[1],SocialText.Traits.Length) || d[2]!=(int)d[2] || d[3]!=(int)d[3] ||
+           !MotionV4.ValidSpeed((int)d[2]) || !WalkTrack.ValidSize((int)d[3]) ||
+           legacyPair && (!Index(d[8],SocialText.Bonds.Length) || !Index(d[9],SocialText.Ranges.Length)))return -1;
         // The former 10–12 value message ended with a shared jump/climb setting.
         bool split=d.Length>=13;
         Intensity Level(int index) => split ? Activity.At(index) :
             index is >=0 and <4 ? (Intensity)(index+1) : Intensity.Auto;
-        a.Options=new(d[5]!=0,a.Options.FramesPerSecond,Level((int)d[6]),Level((int)d[7]),
+        var options=new WalkOptions(d[5]!=0,a.Options.FramesPerSecond,Level((int)d[6]),Level((int)d[7]),
             d.Length>11 ? Level((int)d[11]) : a.Options.Lifestyle,
             split ? Activity.At((int)d[12]) : a.Options.Climbing);
-        var pref=group.Settings;var id=pet.ProfileId;
-        pref.Assign(id,a.Trait);pref.Speed(id,a.SpeedPercent);pref.Size(id,a.SizePercent);pref.Options(id,a.Options);
-        if(group.Pets.Count==2) {
-            var first=group.Pets[0].ProfileId;var second=group.Pets[1].ProfileId;
-            pref.Assign(first,second,group.Space.Relationship=(Bond)d[8]);
-            pref.Distance(first,second,group.Space.Range=(NoticeRange)d[9]);
-        }
         // Slot 10 is retired. Keep subsequent indices compatible with existing preferences.
-        pref.Save();revision++;
+        group.SetPet(index,(Temper)d[1],(int)d[2],(int)d[3],options);
+        if(legacyPair && (group.Relation(0,1)!=(Bond)d[8] || group.Distance(0,1)!=(NoticeRange)d[9]))
+            group.SetPair(0,1,(Bond)d[8],(NoticeRange)d[9]);
+        return 1;
+    }
+    static int Pair(ReadOnlySpan<double> d) {
+        if(d.Length is not (4 or 6) || !Index(d[0],group.Pets.Count) || !Index(d[1],group.Pets.Count) ||
+           d[0]==d[1] || !Index(d[2],SocialText.Bonds.Length) || !Index(d[3],SocialText.Ranges.Length))return -1;
+        int first=(int)d[0],second=(int)d[1];
+        if(d.Length==6 && (d[4]!=Ticket(group.Pets[first]) || d[5]!=Ticket(group.Pets[second])))return 0;
+        group.SetPair(first,second,(Bond)d[2],(NoticeRange)d[3]);
+        return 1;
+    }
+    private static int SetDay(ReadOnlySpan<double> d)
+    {
+        if(d.Length!=14 || !Index(d[0],(int)DayMode.Rest+1) || d[1] is not (-1 or 1) ||
+            !Index(d[2],2) || d[3]<0 || d[4]<0 || d[4]>uint.MaxValue || d[4]!=(uint)d[4] ||
+            d[13]<=0 || d[13]>16) return -1;
+        foreach(var value in d) if(!double.IsFinite(value))return -1;
+        DayMode mode=(DayMode)(int)d[0];
+        DesktopArea? target=null;
+        if(d[4]!=0)
+        {
+            if(!ActivityPlan.NeedsWindow(mode) || d[7]<=0 || d[8]<=0 || d[11]<=0 || d[12]<=0)return -1;
+            for(int i=5;i<=12;i++) if(Math.Abs(d[i])>int.MaxValue) return -1;
+            target=new DesktopArea(new(d[9],d[10],d[11],d[12]),d[13],
+                (nint)(uint)d[4],new(d[5],d[6],d[7],d[8]));
+        }
+        var plan=group.Space.Plan;
+        plan.SetHome((int)d[1],d[2]!=0);
+        if(plan.Mode==mode && (plan.Target==null || target==null ||
+            plan.Target.Value.Target==target.Value.Target))plan.UpdateTarget(target);
+        else plan.Choose(mode,target,d[3]);
+        return 1;
+    }
+    private static int Appearance(ReadOnlySpan<double> d)
+    {
+        if(d.Length!=4 || !Index(d[0],group.Pets.Count) || !Index(d[1],126) || !Index(d[2],151) ||
+            !MotionV4.ValidSpeed((int)d[1]) || !WalkTrack.ValidSize((int)d[2]))return -1;
+        if(Ticket(group.Pets[(int)d[0]])!=d[3])return 0;
+        group.SetAppearance((int)d[0],(int)d[1],(int)d[2]);
+        return 1;
+    }
+    private static int SetHomeScreen(ReadOnlySpan<double> d)
+    {
+        if(group is null || d.Length!=4)return -1;
+        foreach(double value in d)
+            if(!double.IsFinite(value) || Math.Abs(value)>int.MaxValue)return -1;
+        var screen=System.Windows.Rect.Empty;
+        if(d[0]!=0 || d[1]!=0 || d[2]!=0 || d[3]!=0)
+        {
+            if(d[2]<=0 || d[3]<=0 || d[0]+d[2]>int.MaxValue || d[1]+d[3]>int.MaxValue)return -1;
+            screen=new(d[0],d[1],d[2],d[3]);
+        }
+        group.Space.Plan.HomeScreen=homeScreen=screen;
+        return 1;
+    }
+    // Pure geometry query. Keep the panel and the six seat anchors on the
+    // exact same scale, including when only the Dock work area changes.
+    private static int QueryRoomFrame(Span<double> d)
+    {
+        if(d.Length!=9 || d[8] is not (-1 or 1) || d[2]<=0 || d[3]<=0)return -1;
+        foreach(double value in d)
+            if(!double.IsFinite(value) || Math.Abs(value)>int.MaxValue)return -1;
+        var work=new System.Windows.Rect(d[0],d[1],d[2],d[3]);
+        if(work.Right>int.MaxValue || work.Bottom>int.MaxValue)return -1;
+        var display=new System.Windows.Rect(d[4],d[5],d[6],d[7]);
+        if(display!=default && (display.Width<=0 || display.Height<=0 ||
+                display.Right>int.MaxValue || display.Bottom>int.MaxValue || !display.Contains(work)))return -1;
+        var plan=group?.Space.Plan;
+        var room=HomeRoom.Frame(new DesktopArea(work,1,Monitor:display),(int)d[8],
+            plan?.HomePercent??100,plan?.HomeOffset);
+        if(room.IsEmpty){d[..4].Clear();return 0;}
+        d[0]=room.X;d[1]=room.Y;d[2]=room.Width;d[3]=room.Height;
+        return 1;
+    }
+    private static int ApplyAppearance(ReadOnlySpan<double> d)
+    {
+        if(group is null || d.Length!=4 ||
+            !Index(d[0],126) || !MotionV4.ValidSpeed((int)d[0]) ||
+            !Index(d[1],151) || !WalkTrack.ValidSize((int)d[1]) ||
+            !Index(d[2],181) || !HomeRoom.ValidPercent((int)d[2]) || !Index(d[3],2))return -1;
+        group.SetGlobalAppearance((int)d[0],(int)d[1],(int)d[2],d[3]!=0);
+        Notify();
+        return 1;
+    }
+    private static int MoveRoom(ReadOnlySpan<double> d)
+    {
+        if(group is null || d.Length is not (0 or 2))return -1;
+        foreach(double value in d)if(!(value>=0 && value<=1))return -1;
+        group.Space.Plan.SetHomeOffset(d.Length==0 ? null : new System.Windows.Point(d[0],d[1]));
+        return 1;
     }
     // Dispatch is synchronous on AppKit's main run loop. Async feed continuations
     // use UIQueue, and never call into AppKit while a native frame is being drawn.
@@ -215,6 +394,8 @@ public static class Mac
             Span<byte> bytes=new(buffer,len);
             switch(op) {
                 case 1:
+                    if(count>1 || count==1 && !SampleCount(d[0]))return -1;
+                    CloseGroup();
                     viewing=details=false;
                     var path=Encoding.UTF8.GetString(bytes);
 #if PET_QA
@@ -222,43 +403,80 @@ public static class Mac
 #endif
                     group=new(preferences:new Preferences(path.Length>0?path:null));
                     BindGroup();
-                    Configure(PetSpec.Samples(count==0||d[0]!=1));
+                    Configure(PetSpec.Samples(count==0 ? 2 : (int)d[0]));
                     return 1;
-                case 2: WindowsSource.Live.Sync(d);break;
+                case 2: return WindowsSource.Live.Sync(d) ? 1:-1;
                 case 42: WindowsSource.Live.SyncPopup(d);return 1;
-                case 3: if(d.Length<64)return -1; Tick(d); break;
+                case 3: if(d.Length<64 || !double.IsFinite(d[0]))return -1; Tick(d); break;
                 case 4:
+                    if(d.Length!=1 || !Index(d[0],image.Length))return -1;
                     if(image[(int)d[0]] is not {} pic)return 0;
+                    if(bytes.Length<360000)return -1;
                     pic.Write(bytes);return 1;
                 case 5: var state=State();
                     if (bytes.Length>=state.Length) state.CopyTo(bytes);
                     return state.Length;
-                case 6: if(d.Length<10)return -1; Settings(d);break;
+                case 6: return d.Length==1 && d[0]<0 ? Select(d) : Settings(d);
+                case 43: return Pair(d);
+                case 44: return SetDay(d);
+                case 45:
+                    if(d.Length!=1)return -1;
+                    foreach(var pet in group.Pets)
+                        if(Ticket(pet)==d[0] && pet.BeginHomework()){Notify();return 1;}
+                    return 0;
+                case 47: return Appearance(d);
+                case 48:
+                    if(d.Length>1 || d.Length==1 && !Index(d[0],4) ||
+                       bytes.Length!=Cottage.Width*Cottage.Height*4) return -1;
+                    Cottage.PixelsFor(d.IsEmpty ? 0:(int)d[0]).CopyTo(bytes);
+                    return 1;
+                case 50: return bytes.IsEmpty ? SetHomeScreen(d) : -1;
+                case 51: return bytes.IsEmpty ? QueryRoomFrame(d) : -1;
+                case 52: return bytes.IsEmpty ? ApplyAppearance(d) : -1;
+                case 53: return bytes.IsEmpty ? MoveRoom(d) : -1;
+                case 54: return bytes.IsEmpty && d.IsEmpty ? HomeRoom.SkyPhase(DateTime.Now.Hour)+1 : -1;
+                case 49:
+                    // Query a single Unicode scalar, then supply the glyph rendered
+                    // locally by AppKit. The tile is never saved with the roster.
+                    if(d.Length!=1 || !Index(d[0],(int)ThoughtFeeling.Curious+1) || d[0]==0)return -1;
+                    var feeling=(ThoughtFeeling)(int)d[0];
+                    if(bytes.IsEmpty)return char.ConvertToUtf32(DeviceEmoji.Symbol(feeling),0);
+                    return DeviceEmoji.Set(feeling,bytes) ? 1 : -1;
                 case 7:case 8:case 9:case 30:
-                    return WalkWindow.Get((int)d[0])?.Pointer(op,d[1],d[2],d[3])==true?1:0;
+                    if(d.Length is not (4 or 5) && !(op==9 && d.Length==6 && Index(d[5],2)) ||
+                       !Index(d[0],MeetingSpace.MaxPets) ||
+                       !double.IsFinite(d[1]) || !double.IsFinite(d[2]) || !double.IsFinite(d[3]))return -1;
+                    if(d.Length>=5 && Match(d[0],d[4])==null)return 0;
+                    return WalkWindow.Get((int)d[0])?.Pointer(op,d[1],d[2],d[3],
+                        roomPixel:d.Length==6 ? d[5]==1:null)==true?1:0;
                 case 10: _=Connect(Encoding.UTF8.GetString(bytes).Trim());break;
-                case 11:
-                    if(d[0]<0){ResetRoster();Configure(PetSpec.Samples(d[0]==-2));}
-                    else if(roster is {} r) {
-                        Configure(d.ToArray().Select(i=>new PetSpec(r.Choose(r.Members[(int)i]))).ToArray());
-                    } break;
-                case 12: viewing=d[0]!=0;group.SetViewer(viewing);break;
-                case 13: group.Focus(group.Pets[(int)d[0]]);SyncDetails();break;
+                case 11:return Select(d);
+                case 12:
+                    if(d.Length!=1 || !Index(d[0],2))return -1;
+                    viewing=d[0]!=0;
+                    if(!viewing)image[2]=null;
+                    group.SetViewer(viewing);break;
+                case 13:case 16:case 17:case 19:
+                    int required=op==16 ? 2:1;
+                    if(d.Length<required || d.Length>required+1 || !Index(d[0],group.Pets.Count))return -1;
+                    var selected=group.Pets[(int)d[0]];
+                    if(d.Length>required && Ticket(selected)!=d[required])return 0;
+                    if(op==13){
+                        if(group.Current!=selected)image[2]=null;
+                        group.Focus(selected);SyncDetails();
+                    }
+                    else if(op==16)selected.SetWalk(d[1]!=0);
+                    else if(op==17)selected.Retry();
+                    else selected.Homework.Pulse(true);
+                    break;
                 case 14: group.Space.SetDirectDrag(d[0]!=0);break;
                 case 15:
-                    updateNotice.Cancel();listing?.Cancel();listing=null;roster=null;message="";
-                    group.Dispose();Array.Clear(image);return 1;
-                case 16: group.Pets[(int)d[0]].SetWalk(d[1]!=0);break;
-                case 17: group.Pets[(int)d[0]].Retry();break;
+                    updateNotice.Cancel();CloseGroup();homeScreen=System.Windows.Rect.Empty;return 1;
                 case 18:
                     var p=group.Current.Player;
                     if(d[0]>=0)p.Select((int)d[0]);
                     else if(d[0]==-1)p.Playing=!p.Playing;
                     else p.Freeze((int)d[1]);break;
-                case 19:
-                    var refreshed=group.Pets[(int)d[0]];
-                    if(d.Length>1 && Ticket(refreshed)!=(int)d[1])return 0;
-                    refreshed.Homework.Pulse(true);break;
                 case 20: decoder=(IntPtr)buffer;return 1;
                 case 40: WindowsSource.ProbeOwner=(delegate* unmanaged[Cdecl]<uint,int>)buffer;return 1;
                 case 21: ResetRoster();break;
@@ -271,6 +489,9 @@ public static class Mac
                 case 24:
                     if(d.Length!=1 || (d[0]!=0 && d[0]!=1))return -1;
                     group.Settings.SetTrayNotice(d[0]==1);break;
+                case 55:
+                    if(!bytes.IsEmpty || d.Length!=1 || !Index(d[0],2))return -1;
+                    group.Settings.SetAutoUpdate(d[0]==1);break;
                 case 25:
                     if (update != null && !update.Completion.IsCompleted) return -1;
                     var launch = JsonSerializer.Deserialize<string[]>(bytes);
@@ -294,28 +515,29 @@ public static class Mac
                 case 29:
                     if(d.Length!=1 || (d[0]!=0 && d[0]!=1))return -1;
                     group.Settings.SetRememberNewKey(d[0]==1);break;
-                case 31:
-                    if(d.Length!=5 || Match((int)d[0],(int)d[4])==null ||
-                        WalkWindow.Get((int)d[0])?.Pointer(op,d[1],d[2],d[3])!=true)return 0;
+                case 31:case 46:
+                    if(d.Length!=5 || !double.IsFinite(d[1]) || !double.IsFinite(d[2]) ||
+                        !double.IsFinite(d[3]) || Match(d[0],d[4])==null ||
+                        WalkWindow.Get((int)d[0])?.Pointer(31,d[1],d[2],d[3],op==31)!=true)return 0;
                     break;
                 case 32:
-                    if(d.Length!=3 || Match((int)d[0],(int)d[1]) is not {} closing)return 0;
+                    if(d.Length!=3 || Match(d[0],d[1]) is not {} closing)return 0;
                     closing.CloseMenu(d[2]!=0);break;
                 case 33:
-                    if(d.Length!=2 || Match((int)d[0],(int)d[1]) is not { MenuOpen:true } target)return 0;
+                    if(d.Length!=2 || Match(d[0],d[1]) is not { MenuOpen:true } target)return 0;
                     // Stop A's full gallery before changing focus. B needs just a portrait.
-                    viewing=false;group.SetViewer(false);
+                    viewing=false;image[2]=null;group.SetViewer(false);
                     group.Focus(target);details=true;SyncDetails();target.CloseMenu();
                     break;
                 case 36:
                     return d.Length==1 && d[0]==(int)d[0] && group.Presence.SetManual((int)d[0]) ? 1:0;
 #if PET_QA
                 case 38:
-                    if (!isolated || d.Length!=1 || (d[0]!=0 && d[0]!=1)) return 0;
-                    PresenceFixture(d[0]==1);
+                    if (!isolated || d.Length!=1 || !Index(d[0],3)) return 0;
+                    PresenceFixture((int)d[0]);
                     return 1;
                 case 34:
-                    if(d.Length!=2 || Match((int)d[0],(int)d[1]) is not {} demo ||
+                    if(d.Length!=2 || Match(d[0],d[1]) is not {} demo ||
                        demo.Spec.Character!=null || !demo.Homework.DemoComplete())return 0;
                     break;
 #endif
@@ -331,19 +553,31 @@ public static class Mac
 #if PET_QA
     // Isolated fake account. Both feed factories are local for all identities,
     // including the highest-level substitute after a manual selection.
-    static void PresenceFixture(bool small)
+    static void PresenceFixture(int scenario)
     {
-        ResetRoster();
-        group.Dispose();
-        Array.Clear(image);
-        group = new(feeds: s => new SampleFeed(s.Character?.Id is "d" or "b"),
+        CloseGroup();
+        // The ten fake identities only use the built-in sample feed. A
+        // reorder or a manual substitution must stay on the local path too.
+        group = new(feeds: s => new SampleFeed(s.Character is {} member
+                ? (member.Id[0]-'a') % (scenario==2 ? MeetingSpace.MaxPets:2) : s.SampleIndex),
             scheduleFactory: _ => new SchedulerSource(new PetSpec(null)));
         BindGroup();
+        if(scenario==2){
+            var local=roster=new Roster("offline-fixture",[
+                new("a","새벽별산책단","하늘","아크메이지(썬,콜)",290), new("b","달빛산책","하늘","나이트로드",284),
+                new("c","반짝구름","노을","바이퍼",281), new("d","푸른솔","하늘","신궁",273),
+                new("e","초록숲오솔길","노을","아크메이지(불,독)",265), new("f","달빛산책","노을","팔라딘",259),
+                new("g","여울","하늘","아델",255), new("h","바다","노을","윈드브레이커",250),
+                new("i","한라별","하늘","보우마스터",247), new("j","하늘빛","노을","아란",244)
+            ]);
+            Configure(local.Members.Take(MeetingSpace.MaxPets).Select(c=>new PetSpec(local.Choose(c))).ToArray());
+            return;
+        }
         Character[] people=[
             new("a","한라별","테스트","아델",290), new("b","파란달","테스트","나이트로드",284),
             new("c","여울","테스트","아크메이지",263), new("d","하늘빛","테스트","팔라딘",259)
         ];
-        var r=roster=new Roster("offline-fixture",small ? people[2..] : people);
+        var r=roster=new Roster("offline-fixture",scenario==1 ? people[2..] : people);
         Configure([new(r.Choose(people[2])),new(r.Choose(people[3]))]);
     }
 #endif

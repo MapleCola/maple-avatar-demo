@@ -57,13 +57,27 @@ internal sealed partial class LocalLife(Random? seed=null)
         wait=-1;
     }
 
+    // Only filter the next voluntary long rest. Leave active poses,
+    // the ordinary walk and the short gesture choices untouched.
+    private static bool KeepDoorClear(Walker actor)
+    {
+        if(!RestRow.HasPorch(actor) || !actor.CanSettle || !actor.PlacedForRest ||
+            actor.Space.At(actor.Lane)!=actor || actor.Space.IsHeld(actor))return false;
+        var route=actor.Route;
+        var house=HomeRoom.Bounds(actor.Space.Plan,route.FloorArea);
+        if(house.IsEmpty || house.Bottom<route.Platform.Floor-.5 ||
+            actor.X+route.Radius<=house.Left || actor.X-route.Radius>=house.Right)return false;
+        Span<int> order=stackalloc int[MeetingSpace.MaxPets];
+        return new RestRow(actor,order,true,includeCornerWalkers:true).BesideHouse;
+    }
+
     // Only the walker that actually reached its chosen refuge enters here.
     // Keep the usual Sit clock, without rolling a second action or fetching art.
     public bool TryRestAtRefuge(Walker actor,GreetingFrames faces,bool right)
     {
         var level=actor.Options.Lifestyle;
         if(Current.HasValue || level==Intensity.Off || !actor.CanWalk ||
-            faces.Seat is not {Walkable:true} seat)return false;
+            faces.Seat is not {Walkable:true} seat || KeepDoorClear(actor))return false;
         Current=BreakPose.Sit;
         atRefuge=locked=triedSeat=true;
         history.Record(BreakPose.Sit);
@@ -149,21 +163,27 @@ internal sealed partial class LocalLife(Random? seed=null)
         return slots.Length>0;
     }
 
+    private static bool HopBlocked(Walker actor,DesktopArea home,double seconds,double scale)
+    {
+        foreach(var peer in new Passage.Neighbours(actor))
+            if(peer.Route.Platform.Work==home.Work && Math.Abs(peer.X-actor.X)<peer.Route.Radius+actor.Route.Radius+
+                    (MotionV4.Rate(peer.SpeedPercent)*seconds+32)*scale)
+                return true;
+        return false;
+    }
+
     public WalkPolicy.Skip? Bounce(Walker actor,Ground floor,WalkTrack body,DesktopArea home,Scene scene)
     {
         if(!Burst || remaining==0 || actor.AtRest<dueHop) return null;
-        var peer=actor.Space.Other(actor);
         double scale=body.TravelScale;
         double height=scale*(14+random.NextDouble()*(11+6*Needs.Exploration));
         double seconds=.72*Math.Sqrt(height/(65*scale));
-        if(!actor.CanJump || !actor.CanWalk || actor.Space.Moving || actor.Space.Reacting ||
+        if(!actor.CanJump || !actor.CanWalk || actor.Space.Moving || actor.Space.IsReacting(actor) ||
             actor.Approach.HasValue || actor.Booking.HasValue || actor.Rail!=null ||
             actor.Idle || actor.Occluded || scene.Block.BlocksTravel(home.Work) ||
             floor.Id!=0 || !floor.Supports(actor.X) || floor.Y!=home.Work.Bottom ||
             floor.Y-height<home.Work.Top+body.AnchorY || scene.At(new(actor.X,floor.Y-1),home)!=home.Floor ||
-            peer is {Ready:true} && peer.Route.Platform.Work==home.Work &&
-                Math.Abs(peer.X-actor.X)<peer.Route.Radius+actor.Route.Radius+
-                    (MotionV4.Rate(peer.SpeedPercent)*seconds+32)*scale)
+            HopBlocked(actor,home,seconds,scale))
         {
             End();
             return null;
@@ -270,6 +290,23 @@ internal sealed partial class LocalLife(Random? seed=null)
         return proposed;
     }
 
+    private static Walker? Nearby(Walker actor)
+    {
+        if(!actor.CanWalk) return null;
+        Walker? closest=null;
+        double best=double.PositiveInfinity;
+        foreach(var peer in new Passage.Neighbours(actor))
+        {
+            if(peer.Idle || peer.InTransit || peer.Occluded || !actor.Route.Aligned(peer.Route) ||
+                actor.Space.IsReacting(peer)) continue;
+            double gap=Math.Abs(actor.X-peer.X);
+            if(gap>=best || gap>actor.Space.NoticeDistance(actor,peer)) continue;
+            best=gap;
+            closest=peer;
+        }
+        return closest;
+    }
+
     public double Pause(Walker actor,GreetingFrames faces,double duration,double now)
     {
         End();
@@ -286,13 +323,12 @@ internal sealed partial class LocalLife(Random? seed=null)
         bool firstSeat=seatReady && !triedSeat;
         double tiredness=Needs.Fatigue, curiosity=Needs.Curiosity;
         double energy=Needs.Exploration;
-        var peer=actor.Space.Other(actor);
-        bool nearby=actor.CanWalk && peer is { Ready:true,Idle:false,InTransit:false,Occluded:false } &&
-            actor.Route.Aligned(peer.Route) &&
-            Math.Abs(peer.X-actor.X)<=actor.Space.NoticeDistance(actor,peer);
+        var peer=Nearby(actor);
+        bool nearby=peer!=null;
         // A short ordinary pause can still happen, without turning to the peer.
-        if(nearby && actor.Space.QuietEncounter(now)) return duration;
-        bool friendly=nearby && actor.Space.Relationship==Bond.Friend;
+        if(peer!=null && actor.Space.QuietEncounter(actor,peer,now)) return duration;
+        var relation=peer!=null ? actor.Space.RelationFor(actor,peer) : (Bond?)null;
+        bool friendly=relation==Bond.Friend;
         bool calm=actor.Trait==Temper.Calm;
         bool lively=actor.Trait==Temper.Lively;
         bool elevated=actor.Route.Platform.Window!=0;
@@ -300,10 +336,11 @@ internal sealed partial class LocalLife(Random? seed=null)
         bool interest=changed || completed is BreakPose.Look or BreakPose.Inspect;
         bool rested=completed is BreakPose.Sprawl or BreakPose.Sit or BreakPose.Nap;
         bool edge=Math.Abs(actor.X-actor.Route.Center)>.33*(actor.Route.Right-actor.Route.Left);
-        lookRight=nearby ? (peer!.X>actor.X) != (actor.Space.Relationship==Bond.Shy)
+        lookRight=nearby ? (peer!.X>actor.X) != (relation==Bond.Shy)
             : edge ? actor.X<actor.Route.Center : !actor.FacingRight;
         bool longPause=cooldown==0 && random.NextDouble()<(calm?.27:lively?.09:.17)+.21*tiredness;
         bool atEdge=elevated ? edge && observed?.Target==actor.Route.Platform.Window : nearFrame;
+        bool? porch=null;
         double best=double.NegativeInfinity;
         BreakPose chosen=BreakPose.Stand;
         Frame? selected=null;
@@ -320,6 +357,8 @@ internal sealed partial class LocalLife(Random? seed=null)
             }
             else score-=history.Recent(kind)?1.35:0;
             if(score<=best)return;
+            if(kind is (BreakPose.Sit or BreakPose.Sprawl or BreakPose.Nap) &&
+                (porch??=KeepDoorClear(actor)))return;
             best=score;
             chosen=kind;
             selected=image;
@@ -405,7 +444,7 @@ internal sealed partial class LocalLife(Random? seed=null)
             cooldown=3+random.Next(3);
         }
         else if(nearby)this.duration+=.28;
-        if(!nearby)Sequence(chosen,faces,lively,atEdge);
+        if(!nearby)Sequence(chosen,faces,lively,atEdge,actor,now);
         FitClip(chosen,actor.Tempo.Scale);
         return this.duration;
     }

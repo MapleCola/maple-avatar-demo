@@ -10,16 +10,33 @@ internal static class Sample
     private const int Ink = 0x183349, Deep = 0x295270, Shade = 0x6FB8BA, Teal = 0x20B8A5,
         Snow = 0xFAFFF4, Mist = 0xDCF3EA, Gold = 0xFFB343, Orange = 0xF26B37, Glow = 0x76FFDF;
 
-    public static Frame Make(Slot slot, bool violet = false)
+    // Profile names of the first two robots predate the larger roster.
+    private readonly record struct Palette(string Id, string Name, int Body, int Shadow, int Light,
+        int Cheeks, int Lamp, int Panel, int Rim, int Outline);
+    private static readonly Palette[] Robots =
+    [
+        new("mint", "민트 로봇", Teal, Shade, Glow, Orange, Gold, Mist, Deep, Ink),
+        new("violet", "보라 로봇", 0x9164D9, 0xAF96DC, 0xFFE193, 0xE44981, 0xFF91BC, 0xEADFFB, 0x59406E, 0x392552),
+        new("sky", "하늘 로봇", 0x3289D6, 0x81BCE8, 0x8CEAFF, 0xF5894A, 0xFFE393, 0xD8ECFF, 0x345EA0, 0x1F3259),
+        new("apricot", "살구 로봇", 0xEF8540, 0xEEAC7B, 0xFFE59C, 0xF05557, 0x96ECD4, 0xFFE7CE, 0xA65A38, 0x53302A),
+        new("lime", "라임 로봇", 0x8BAC32, 0xAED36C, 0xDFFF95, 0xF47445, 0xFFD349, 0xECF5D4, 0x516C3A, 0x263B2C),
+        new("pink", "분홍 로봇", 0xEB638F, 0xECA2B7, 0xFFC4E5, 0xFA704E, 0x81EFE6, 0xFFE1EA, 0x8C3C67, 0x502340)
+    ];
+    internal static string Name(int index) => Robots[index].Name;
+    internal static string Identity(int index) => "demo/" + Robots[index].Id;
+    public static Frame Make(Slot slot, bool violet = false) => Make(slot, violet ? 1 : 0);
+
+    public static Frame Make(Slot slot, int sampleIndex)
     {
+        var robot = Robots[sampleIndex];
         int id = slot.Motion.Id, index = slot.Index;
         int[] pixels = System.Buffers.ArrayPool<int>.Shared.Rent(90000);
         Array.Clear(pixels, 0, 90000);
-        try { return Draw(slot, violet, id, index, pixels); }
+        try { return Draw(slot, robot, id, index, pixels); }
         finally { System.Buffers.ArrayPool<int>.Shared.Return(pixels); }
     }
 
-    private static Frame Draw(Slot slot, bool violet, int id, int index, int[] pixels)
+    private static Frame Draw(Slot slot, Palette robot, int id, int index, int[] pixels)
     {
         int unit = 2;
         bool ghost = id >= 34, prone = id is 4 or 12 or 33 or 37;
@@ -36,10 +53,10 @@ internal static class Sample
 
         void Box(int x, int y, int w, int h, int color)
         {
-            if (violet) color = color switch
+            color = color switch
             {
-                Teal => 0x9164D9, Shade => 0xAF96DC, Glow => 0xFFE193, Orange => 0xE44981,
-                Gold => 0xFF91BC, Mist => 0xEADFFB, Deep => 0x59406E, Ink => 0x392552, _ => color
+                Teal => robot.Body, Shade => robot.Shadow, Glow => robot.Light, Orange => robot.Cheeks,
+                Gold => robot.Lamp, Mist => robot.Panel, Deep => robot.Rim, Ink => robot.Outline, _ => color
             };
             for (int row = cy + y * unit; row < cy + (y + h) * unit; row++)
                 for (int col = cx + x * unit; col < cx + (x + w) * unit; col++)
@@ -166,10 +183,6 @@ internal static class Sample
             Box(x - 1, h + 13, 4, 1, Orange);
         }
         Box(-5, h + 12, 3, 1, Glow);
-        if (id==4) {
-            Box(-12,h+8,21,5,0x204058);
-            Box(-10,h+11,4,1,Glow);Box(1,h+11,4,1,Glow);
-        }
         if (slot.Emotion == "E05.0") Tile(12, h + 2, 3, 5, Glow);
         if (slot.Emotion == "E09.0") Box(-5, h + 13, 3, 2, Glow);
         if (slot.Emotion is "E02.0" or "E01.0")

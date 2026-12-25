@@ -5,14 +5,31 @@ namespace Avatar;
 
 // The coordinate space is the macOS global desktop, in logical points, y downward.
 // The optional policy revision invalidates old surfaces without sending app names.
-internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource, IPopupObservationSource
+internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgeProbe, IGallerySource, IPopupObservationSource, IHomeSeatProbe
 {
     public static WindowsSource Live = null!;
     public WindowsSource() => Live=this;
     readonly List<DesktopArea> screens=new(), windows=new();
     nint gallery,active;
     public nint ActiveWindow(double _) => active;
+    internal Rect? Foreground { get; private set; }
     public bool HasWindowInventory {get;private set;}
+    // AppKit samples its actual backing pixel. Older pointer packets use
+    // the shared point sampler. Neither result can extend the physical room.
+    internal bool? DropPixel;
+    public bool HomeHit(Rect house,Point p) =>
+        p.X>=house.Left && p.X<house.Right && p.Y>=house.Top && p.Y<house.Bottom &&
+        (DropPixel ?? HomeRoom.Hit(house,p));
+    // Drop targets inside the room sit behind every visible app. The
+    // ledge iterator deliberately stops at opaque full-screen windows,
+    // so use the original inventory including its cover-only rectangles.
+    public bool HomeSeatClear(Rect seat,double now)
+    {
+        if(!HasWindowInventory || seat.Width<=0 || seat.Height<=0)return false;
+        foreach(var window in windows)
+            if(Rect.Intersect(window.Frame,seat) is {Width:>0,Height:>0})return false;
+        return true;
+    }
     uint idle;
     public int SurfaceRevision {get;private set;}
     internal static unsafe delegate* unmanaged[Cdecl]<uint,int> ProbeOwner;
@@ -47,30 +64,52 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
     }
     public void RegisterGallery(nint id)=>gallery=id;
     public bool IsGallery(nint id)=>id!=0 && id==gallery;
-    public void Sync(ReadOnlySpan<double> d)
+    public bool Sync(ReadOnlySpan<double> d)
     {
         // No packet means a failed scan. Keep the last valid geometry but
         // never interpret an unobserved desktop as an empty one.
         HasWindowInventory=false;
-        if (d.Length<8) return;
+        if (d.IsEmpty) return true;
+        // Validate both counts against the actual remaining space before
+        // multiplying or changing the previous scan, including on overflow.
+        if (d.Length<8 || d[2]<1 || d[2]>(d.Length-8)/8 || d[2]!=(int)d[2]) return false;
+        int n=(int)d[2], start=8+8*n;
+        if (d[3]<0 || d[3]>(d.Length-start)/6 || d[3]!=(int)d[3]) return false;
+        int m=(int)d[3],end=start+6*m;
+        foreach(double v in d) if (!double.IsFinite(v)) return false;
+        // "FRON" follows the active ID. Its one-based slot also identifies
+        // a protected document with a zero handle (no boardable ledge).
+        const int marker=-0x46524F4E;
+        int tail=d.Length-end-n,frontSlot=0;
+        if (tail is 5 or 12 && d[^2]==marker)
+        {
+            if (d[^1]<1 || d[^1]>m || d[^1]!=(int)d[^1]) return false;
+            frontSlot=(int)d[^1];
+            int j=start+6*(frontSlot-1);
+            if (d[j]!=d[^3] || d[j]<0 || d[j]>uint.MaxValue || d[j]!=(uint)d[j] ||
+                d[j+1]<0 || d[j+1]>=n || d[j+1]!=(int)d[j+1] ||
+                d[j+4]<=0 || d[j+5]<=0 || !double.IsFinite(d[j+2]+d[j+4]) ||
+                !double.IsFinite(d[j+3]+d[j+5])) return false;
+            d=d[..^2];
+            tail-=2;
+        }
+        else if (tail is 4 or 11 && d[^1]==marker) return false;
         idle=(uint)Math.Clamp(d[0],0,uint.MaxValue);
         gallery=(nint)d[1];
-        int n=(int)d[2], m=(int)d[3];
-        if (n<1 || m<0 || d.Length<8+8*n+6*m) return;
         block=d[6]>0 ? new(true,new Rect(d[4],d[5],d[6],d[7])):default;
-        int end=8+8*n+6*m;
         mouseDown=d.Length>end && d[end]!=0;
-        bool hasDisplays=d.Length>=end+1+n;
-        SurfaceRevision=d.Length>=end+2+n ? (int)d[end+1+n] : 0;
+        bool hasDisplays=tail>=1;
+        SurfaceRevision=tail>=2 ? (int)d[end+1+n] : 0;
         // The optional active ID follows either the revision alone or the
         // existing seven-value popup. Older packets have no active window.
-        active=0;
-        if (d.Length==end+3+n || d.Length==end+10+n) {
+        active=0;Foreground=null;
+        if (tail is 3 or 10) {
             active=(nint)d[^1];
             d=d[..^1];
+            tail--;
         }
         popup=default;
-        if (d.Length==end+9+n) SyncPopup(d[(end+2+n)..]);
+        if (tail==9) SyncPopup(d[(end+2+n)..]);
         int k=8;
         screens.Clear(); windows.Clear();
         for (int i=0;i<n;i++,k+=8)
@@ -80,9 +119,13 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         HasWindowInventory=screens.TrueForAll(s=>s.Work.Width>0 && s.Work.Height>0 && s.Monitor.Contains(s.Work));
         for (int i=0;i<m;i++,k+=6) {
             int a=(int)d[k+1];
-            if(a<0 || a>=screens.Count) { HasWindowInventory=false;continue; }
-            windows.Add(screens[a] with {Target=(nint)d[k],Frame=new(d[k+2],d[k+3],d[k+4],d[k+5])});
+            if(a<0 || a>=screens.Count || a!=d[k+1]) { HasWindowInventory=false;continue; }
+            var item=screens[a] with {Target=(nint)d[k],Frame=new(d[k+2],d[k+3],d[k+4],d[k+5])};
+            windows.Add(item);
+            if (frontSlot!=0 ? i+1==frontSlot : active!=0 && item.Target==active)
+                Foreground=item.Frame;
         }
+        return true;
     }
     public Reading Read()
     {
@@ -129,10 +172,16 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
     }
 }
 
+internal sealed partial class Scene
+{
+    // Read the same snapshot as this walker, never another fixture or scene.
+    internal Rect? ForegroundFrame => (source as WindowsSource)?.Foreground;
+}
+
 internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSurface,IRestSurface
 {
-    static readonly WalkWindow?[] active=new WalkWindow?[2];
-    public static WalkWindow? Get(int index) => active[index];
+    static readonly WalkWindow?[] active=new WalkWindow?[MeetingSpace.MaxPets];
+    public static WalkWindow? Get(int index) => (uint)index<active.Length ? active[index] : null;
     readonly WalkMotion driver=new(Frame.Union(frames),lane);
     readonly WalkCycle cycle=new(lane);
     readonly DirectDrag drag=new(scene);
@@ -146,11 +195,27 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     private bool presented;
     public double InkTop=>draw.Ink.Top;
     internal void WriteCover(Span<double> data) {
-        var bounds=data.Slice(78+lane*4,4);
+        var bounds=data.Slice(WalkPacket.Ink(lane),4);
         var ink=draw.Ink;
         bounds[0]=ink.X;bounds[1]=ink.Y;bounds[2]=ink.Width;bounds[3]=ink.Height;
+        const int thoughts=WalkPacket.Tickets+MeetingSpace.MaxPets;
+        if(data.Length>=thoughts+MeetingSpace.MaxPets)data[thoughts+lane]=draw.Decorated ? 1:0;
+        // Keep the old packet and its optional diagnostic tail stable.
+        const int indoors=thoughts+2*MeetingSpace.MaxPets;
+        if(data.Length>=indoors+MeetingSpace.MaxPets)data[indoors+lane]=pet.InHome ? 1:0;
+#if PET_QA
+        // Optional diagnostic tail. 0 = none, positive = action + 1,
+        // negative = device emoji. A mixed composition fails loudly.
+        const int contents=thoughts+MeetingSpace.MaxPets;
+        if(data.Length>=contents+MeetingSpace.MaxPets && draw.Decorated)
+        {
+            var frame=draw.Image;
+            data[contents+lane]=frame.Feeling==ThoughtFeeling.None ? frame.ThoughtArt+1 :
+                frame.ThoughtArt<0 ? -(int)frame.Feeling : double.NaN;
+        }
+#endif
         if(data.Length<94)return;
-        int edge=88+lane*2;
+        int edge=WalkPacket.Edges(lane);
         data[edge]=data[edge+1]=double.NaN;
         if(pet is {Ready:true,InTransit:false}) {
             var route=pet.Route;
@@ -159,7 +224,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
             data[edge+1]=route.Clamp(route.Right)-radius;
         }
         // While climbing, the rail is the support even before the feet land.
-        data[92+lane]=pet.Rail is {} rail ? rail.Area.Target : data[lane*24+21];
+        data[WalkPacket.Support(lane)]=pet.Rail is {} rail ? rail.Area.Target : data[WalkPacket.Body(lane)+21];
     }
     internal double WalkFps=>pet.Tempo.Fps;
 #if PET_QA
@@ -175,18 +240,26 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     public void Show()=>active[lane]=this;
     public void Close() {
         drag.End(pet,driver);
-        if(active[lane]==this) active[lane]=null;
+        if(active[lane]==this) {
+            active[lane]=null;
+            Mac.ClearWalkImage(lane);
+        }
         Closed?.Invoke(this,EventArgs.Empty);
     }
-    public bool Pointer(int op,double x,double y,double now) {
+    public bool Pointer(int op,double x,double y,double now,bool homework=true,bool? roomPixel=null) {
         var p=new Point(x,y);
         if(op==31) {
             if(drag.Pressed){drag.End(pet,driver);return false;}
-            return scale>0 && DirectDrag.CanPress(pet) && DirectDrag.Hits(draw,p,scale,pose.Right,alpha) && session.OpenMenu();
+            return presented && scale>0 && DirectDrag.CanPress(pet) && DirectDrag.Hits(draw,p,scale,pose.Right,alpha) && session.OpenMenu(homework);
         }
-        if(op==7)return scale>0 && drag.Press(pet,p,draw,scale,pose,1,now,alpha);
+        if(op==7)return presented && scale>0 && drag.Press(pet,p,draw,scale,pose,1,now,alpha);
         if(op==8 && drag.Track(pet,driver,p,now))return true;
-        if(op==9)drag.Finish(pet,driver,scene,p,now);
+        if(op==9) {
+            var source=WindowsSource.Live;
+            source.DropPixel=roomPixel;
+            try {drag.Finish(pet,driver,scene,p,now);}
+            finally {source.DropPixel=null;}
+        }
         else drag.End(pet,driver);
         return false;
     }
@@ -207,7 +280,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         scene.Update(now);
         if(scene.Area is not {} area)return;
         bool idle=scene.Resting, returned=!idle && cycle.Resting;
-        bool showRest=idle && pet.Options.Lifestyle!=Intensity.Off;
+        bool showRest=(idle || pet.Space.Plan.StayOnFloor || pet.InHome) && pet.Options.Lifestyle!=Intensity.Off;
         if(showRest!=rest.Active)setRest(showRest);
         var dt=last==0?0:MotionV4.Delta(now-last);
         last=now;
@@ -218,7 +291,8 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         scale=r.Path.Scale;
         // Preserve normal foot accessories without moving the seated anchor into the Dock.
         var stage=driver.DisplayArea;
-        draw=SpriteLayout.Plan(stage,r,frames[pose.Index],r.Picture(air.Frame),useBottomReserve:false);
+        draw=SpriteLayout.Plan(stage,r,frames[pose.Index],r.Picture(air.Frame),
+            useBottomReserve:false,actor:pet,now:now,block:scene.Block,foreground:scene.ForegroundFrame);
         // A popup on a neighbouring display can share an edge without covering a pixel.
         // A known Dock panel is clipped to its actual rectangle in Swift.
         pet.Occluded=!r.OnPopup && scene.Block.PopupId==0 && Occlusion.For(scene.Block,draw.Ink).BodyHit;
@@ -226,8 +300,9 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var host=GuideLayout.View(r.Climbing,draw.Box,driver.DisplayArea.Work,scale);
         var guide=GuideLayout.Plan(r.Climbing,host,scale);
         driver.RecordDrawing(draw.Center,draw.ContactY);
-        var bmp=!idle && pet.ReuseImages ? pet.Images.Show(draw.Image) : draw.Image.Image;
-        data[0]=Mac.Hold(lane,draw.Image,bmp);
+        // The short-lived thought or dream already owns its decoded cells.
+        var bmp=!idle && !draw.Decorated && pet.ReuseImages ? pet.Images.Show(draw.Image) : draw.Image.Image;
+        data[0]=Mac.Hold(WalkPacket.Image(lane),draw.Image,bmp);
         presented=true;
         data[1]=draw.Center; data[2]=draw.ContactY; data[3]=scale; data[4]=pose.Right?1:0;
         data[5]=host.X;data[6]=host.Y;data[7]=host.Width;data[8]=host.Height;

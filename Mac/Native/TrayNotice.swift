@@ -15,7 +15,7 @@ final class TrayNotice:NSPanel {
         self.synthetic=synthetic
         let rect=NSRect(x:0,y:0,width:304,height:116)
         super.init(contentRect:rect,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
-        title="메이플 펫"
+        title="메이플 파트너"
         isReleasedWhenClosed=false;hidesOnDeactivate=false;level = .floating
         collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
         isOpaque=false;backgroundColor = .clear;hasShadow=true;animationBehavior = .none

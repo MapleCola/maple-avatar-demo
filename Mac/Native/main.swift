@@ -7,13 +7,26 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     var model:Studio!
     var panel:NSWindow!
     var item:NSStatusItem!
+    private let focusMenu=NSMenu(title:"캐릭터")
     private(set) var notice:TrayNotice?
     var timer:Timer?
     var hz=0
     var desktop=Desktop()
     var layers=[Overlay]()
-    var data=[Double](repeating:0,count:94)
+    private var partnerOrder=PartnerOrder()
+    var data=[Double](repeating:0,count:WalkPacket.size)
     let quickTasks=TaskPanel()
+    let home=PixelHome()
+    private var homeDisplay=HomeDisplay()
+    private var homeMonitors=[CGRect]()
+    private var homeIDs=[UInt32]()
+    private var homeScales=[CGFloat]()
+    private var dragPlacement=RoomPlacement()
+    private(set) var roomPlacement=RoomPlacement()
+    private(set) var homeScreen=CGRect.zero
+    #if QA
+    private(set) var homeUpdates=0
+    #endif
     var lastState=true
     var testing=false
     var isolated=false
@@ -22,15 +35,51 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     #if QA
     var test:Inspection?
     #endif
+    private func sampleCount(_ args:[String])->Int {
+        if args.contains("--six") || (testing && args.contains("--six-check")) {return WalkPacket.maxPets}
+        if let i=args.firstIndex(of:"--count"),i+1<args.count,
+           let n=Int(args[i+1]),(1...WalkPacket.maxPets).contains(n) {return n}
+        return testing || args.contains("--pair") ? 2:1
+    }
+    private func ensureLayers() {
+        // Allocate the familiar two panels initially. Grow through the
+        // highest occupied lane, retaining holes when selections change.
+        let highest=model.info.people.reduce(1){max($0,$1.lane)}
+        while layers.count<=highest {
+            let i=layers.count
+            let o=Overlay(i)
+            o.sprite.synthetic=desktop.synthetic
+            desktop.ownIDs.insert(o.host.windowNumber)
+            o.sprite.onMouse={ [weak self,weak o] op,p in
+                guard let self,let ticket=o?.ticket,ticket>0 else{return false}
+                let now=CACurrentMediaTime()
+                if op==31 {return self.openTasks(i,ticket,p,now)}
+                if op==7 {
+                    self.desktop.update(self.engine,now,false,true)
+                    guard self.canBeginInput(i,at:p) else{return false}
+                }
+                var packet=[Double(i),p.x,p.y,now,Double(ticket)]
+                if op==9 {
+                    self.desktop.update(self.engine,now,false,true)
+                    packet.append(self.roomPixel(at:p) ? 1:0)
+                }
+                return self.engine.send(op,packet)>0
+            }
+            layers.append(o)
+        }
+    }
     func applicationDidFinishLaunching(_ note:Notification) {
         #if QA
         testing=CommandLine.arguments.contains("--qa")
         #endif
         let args=CommandLine.arguments
-        isolated=testing || args.contains("--sample-check") || args.contains("--sample")
+        // A missing or malformed --count is still a sample launch. Never
+        // fall through to the user's saved connection or update check.
+        isolated=testing || ["--sample-check","--sample","--six","--count"].contains(where:args.contains)
+        let samples=sampleCount(args)
         desktop.synthetic=testing || args.contains("--sample-check")
         WindowRules.shared.start(isolated:isolated)
-        do {engine=try Runtime(test:isolated)} catch {
+        do {engine=try Runtime(test:isolated,samples:samples)} catch {
             if !testing {
                 let a=NSAlert();a.messageText="산책을 준비하지 못했어요."
                 a.informativeText="앱의 실행 파일과 Resources 폴더가 함께 있는지 확인해 주세요.";a.runModal()
@@ -38,29 +87,28 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
             NSLog("Startup failed: \(error)");NSApp.terminate(nil);return
         }
         model=Studio(engine,test:isolated)
-        if !testing && isolated && !args.contains("--pair"){model.samples(1)}
+        model.day.refresh={ [weak self] now in
+            guard let self else{return nil}
+            self.desktop.update(self.engine,now,false,true)
+            return self.desktop
+        }
+        model.day.protect={ [weak self] token in self?.desktop.protectActivity(token) }
         model.onVisibility={ [weak self] show in if show{self?.show()}else{self?.hide()} }
         model.updater.restart={ [weak self] in self?.quit() }
         installMenu()
         panel=NSWindow(contentRect:NSRect(origin:.zero,size:ControlRoom.size),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
         panel.delegate=self;panel.isReleasedWhenClosed=false
-        panel.title="메이플 펫"
+        panel.title="메이플 파트너"
         panel.setContentSize(ControlRoom.size);panel.center()
         desktop.inspector=panel.windowNumber
         desktop.ownIDs.insert(quickTasks.windowNumber)
-        for i in 0..<2 {
-            let o=Overlay(i)
-            o.sprite.synthetic=desktop.synthetic
-            desktop.ownIDs.insert(o.host.windowNumber)
-            o.sprite.onMouse={ [weak self] op,p in
-                guard let self else{return false}
-                let now=CACurrentMediaTime()
-                if op==31 {return self.openTasks(i,p,now)}
-                if op==9 {self.desktop.update(self.engine,now,false,true)}
-                return self.engine.send(op,[Double(i),p.x,p.y,now])>0
-            }
-            layers.append(o)
+        desktop.ownIDs.insert(home.windowNumber)
+        home.prepare(synthetic:desktop.synthetic)
+        home.occupied={ [weak self] point in self?.overHome(point) ?? true }
+        home.onMove={ [weak self] point,grip,original,finished in
+            self?.moveHome(point,grip:grip,original:original,finished:finished)
         }
+        ensureLayers()
         NotificationCenter.default.addObserver(self,selector:#selector(recheck),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         if !desktop.synthetic {
             let workspace=NSWorkspace.shared.notificationCenter
@@ -92,7 +140,11 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
                 if rc==KERN_SUCCESS { print("footprintMiB",Double(vm.phys_footprint)/1048576) }
                 print("duration",dt,"cpuPercent",cpu,"enumerations",desktop.scans-scans)
                 let count=layers.filter{$0.host.isVisible && $0.sprite.texture != nil}.count
-                let ok=count==model.info.people.count && data[57]==0 && model.info.people.allSatisfy{$0.sample && $0.loaded>=7}
+                let ok=count==samples && model.info.people.count==samples && data[57]==0 &&
+                    model.info.people.allSatisfy{p in
+                        p.sample && p.loaded>=7 && layers[p.lane].ticket==p.ticket &&
+                        data[WalkPacket.body(p.lane)]>0 && data[WalkPacket.ticket(p.lane)]==Double(p.ticket)
+                    }
                 print("sample-check",ok ? "PASS":"FAIL","windows",count,"frames",model.info.people.map{$0.loaded},"errors",data[57],"scans",desktop.scans,"fps",hz)
                 quit()
                 }
@@ -107,25 +159,45 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         if checkVersion {engine.send(28,[],ControlRoom.version)}
     }
     @objc func power(){let p=ProcessInfo.processInfo;hot=p.isLowPowerModeEnabled || p.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue}
-    @objc func recheck(){desktop.nextRead=0}
+    @objc func recheck(){desktop.nextRead=0;homeMonitors=[]}
     @objc func activated(_ note:Notification) {
         desktop.nextRead=0
         guard let app=note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.processIdentifier != getpid() else{return}
         desktop.activated(app.processIdentifier)
     }
-    private func openTasks(_ lane:Int, _ point:CGPoint, _ now:Double)->Bool {
+    // A window can arrive between painting the sprite and the mouse-down.
+    // Repeat the room's full cover check on the fresh scan, for either button.
+    // A captured drag still owns its mouse-up even behind a protected window.
+    private func canBeginInput(_ lane:Int,at point:CGPoint)->Bool {
+        let scene=desktop.clipScene
+        guard !scene.baseCover.contains(where:{$0.contains(point)}) else{return false}
+        let inside=WalkPacket.indoor(lane)
+        guard data.indices.contains(inside),data[inside]==1 else{return true}
+        return desktop.hasInventory && !homeCover(scene).contains(where:{$0.contains(point)})
+    }
+    private func openTasks(_ lane:Int, _ ticket:Int, _ point:CGPoint, _ now:Double)->Bool {
+        desktop.update(engine,now,false,true)
+        guard canBeginInput(lane,at:point) else{return false}
+        model.day.beginMenu(desktop)
         quickTasks.dismiss(respond:false)
-        guard let pet=model.info.people.first(where:{$0.lane==lane && $0.walking}),
+        guard let pet=model.info.people.first(where:{$0.lane==lane && $0.ticket==ticket && $0.walking}),
               let screen=layers[lane].host.screen ?? NSScreen.main,
-              engine.send(31,[Double(lane),point.x,point.y,now,Double(pet.ticket)])>0 else{return false}
+              engine.send(46,[Double(lane),point.x,point.y,now,Double(pet.ticket)])>0 else{return false}
         model.refresh()
         let actual=CGPoint(x:point.x,y:desktop.ceiling-point.y)
         let selected=NSScreen.screens.first(where:{$0.visibleFrame.contains(actual)}) ?? screen
-        let other=layers[1-lane].host
-        quickTasks.present(pet,model,at:actual,near:layers[lane].host.frame,on:selected,
-                           avoiding:other.isVisible ? other.frame : nil)
-        return true
+        // Position the choices around the touched character. A ladder or
+        // thought bubble can extend far beyond the character's body.
+        func body(_ layer:Overlay)->CGRect {
+            let ink=WalkPacket.ink(layer.lane)
+            let rect=CGRect(x:data[ink],y:data[ink+1],width:data[ink+2],height:data[ink+3])
+            return rect.isEmpty ? layer.host.frame:flip(rect,desktop.ceiling)
+        }
+        let others=layers.compactMap{ $0.lane != lane && $0.host.isVisible ? body($0):nil }
+        quickTasks.present(pet,model,at:actual,near:body(layers[lane]),on:selected,
+                           avoiding:others,blocked:desktop.menuCover,protectsFront:desktop.clipScene.foreground != nil)
+        return quickTasks.isVisible
     }
     @objc func show(){
         guard let panel else{return}
@@ -178,10 +250,36 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     @objc func progress(){model.page=0;show()}
     @objc func account(){model.page=3;show()}
     @objc func grab(){engine.send(14,[model.info.drag ? 0:1]);model.refresh()}
+    @objc func resumeDay(){
+        quickTasks.dismiss(respond:false)
+        model.day.choose(.free)
+    }
     @objc func one(_ sender:NSMenuItem){
         guard let i=model.info.people.firstIndex(where:{$0.ticket==sender.tag}) else{return}
-        model.switchWalk(i)
+        model.switchWalk(i,ticket:sender.tag)
         if !model.info.people.contains(where:{$0.walking}) {show()}
+    }
+    @objc private func choosePet(_ sender:NSMenuItem) {
+        guard let i=model.info.people.firstIndex(where:{$0.ticket==sender.tag}) else{return}
+        model.select(i,ticket:sender.tag)
+        if !panel.isVisible || panel.isMiniaturized {show()}
+    }
+    private func refreshFocusMenu() {
+        // Install actual app shortcuts. No global event monitor is needed.
+        let people=model.info.people
+        if focusMenu.numberOfItems != people.count ||
+            !people.indices.allSatisfy({focusMenu.item(at:$0)?.tag==people[$0].ticket}) {
+            focusMenu.removeAllItems()
+            for (index,pet) in people.enumerated() {
+                let item=focusMenu.addItem(withTitle:menuLabel(pet),action:#selector(choosePet(_:)),keyEquivalent:String(index+1))
+                item.keyEquivalentModifierMask = .command
+                item.target=self;item.tag=pet.ticket
+            }
+        }
+        for (index,pet) in people.enumerated() {
+            let state:NSControl.StateValue=pet.current ? .on:.off
+            if let item=focusMenu.item(at:index),item.state != state {item.state=state}
+        }
     }
     @objc func groupAction(){
         let all=model.info.people.allSatisfy{$0.walking}
@@ -189,6 +287,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         if all {show()}
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
+        if menu===focusMenu {refreshFocusMenu();return}
         menu.removeAllItems()
         func add(_ t:String,_ s:Selector,_ key:String="")->NSMenuItem{
             let m=menu.addItem(withTitle:t,action:s,keyEquivalent:key);m.target=self;return m
@@ -196,39 +295,48 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         _=add("내 캐릭터",#selector(progress))
         _=add("동작 보기",#selector(motions))
         _=add("설정",#selector(controls),",")
+        if model.day.mode != .free {_=add("평소대로",#selector(resumeDay))}
         if let state=model.info.presence,state.available {
             _=add(state.active ? "플레이 캐릭터 지정됨 · 관리":"플레이 중인 캐릭터 지정",#selector(account))
         }
         add("클릭과 드래그",#selector(grab)).state=model.info.drag ? .on:.off
         menu.addItem(.separator())
         for p in model.info.people {
-            add(p.name+(p.walking ? "  ·  중지":"  ·  시작"),#selector(one(_:))).tag=p.ticket
+            add(menuLabel(p)+"  ·  "+p.walkCommand,#selector(one(_:))).tag=p.ticket
         }
         if model.info.people.count>1 {_=add(model.info.people.allSatisfy{$0.walking} ? "모두 중지":"함께 산책",#selector(groupAction))}
         menu.addItem(.separator())
         add("트레이 이동 알림",#selector(toggleNotice)).state=model.info.trayNotice ? .on:.off
         if panel.isVisible {_=add("트레이 모드",#selector(hide))}
-        _=add("메이플 펫 종료",#selector(quit),"q")
+        _=add("메이플 파트너 종료",#selector(quit),"q")
+    }
+    private func menuLabel(_ p:Pet)->String {
+        guard !p.world.isEmpty,
+              model.info.people.contains(where:{$0.name==p.name && $0.ticket != p.ticket}) else{return p.name}
+        return p.name+" · "+p.world
     }
     func installMenu(){
         func actions()->NSMenu {
-            let menu=NSMenu()
-            for (title,action,key) in [("설정 열기",#selector(controls),","),("트레이 모드",#selector(hide),"h"),("메이플 펫 종료",#selector(quit),"q")] {
+            let menu=NSMenu(title:"메이플 파트너")
+            for (title,action,key) in [("설정 열기",#selector(controls),","),("트레이 모드",#selector(hide),"h"),("메이플 파트너 종료",#selector(quit),"q")] {
                 if key=="q"{menu.addItem(.separator())}
                 menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=self
             }
             return menu
         }
         let main=NSMenu()
-        main.addItem(NSMenuItem());main.items[0].submenu=actions()
+        main.addItem(withTitle:"메이플 파트너",action:nil,keyEquivalent:"").submenu=actions()
         let edit=NSMenu(title:"편집")
         for (n,s,k) in [("실행 취소","undo:","z"),("잘라내기","cut:","x"),("복사","copy:","c"),("붙여넣기","paste:","v"),("모두 선택","selectAll:","a")] {
             edit.addItem(withTitle:n,action:Selector(s),keyEquivalent:k)
         }
-        main.addItem(NSMenuItem());main.items[1].submenu=edit;NSApp.mainMenu=main
+        main.addItem(NSMenuItem());main.items[1].submenu=edit
+        focusMenu.delegate=self;refreshFocusMenu()
+        main.addItem(NSMenuItem());main.items[2].submenu=focusMenu
+        NSApp.mainMenu=main
         item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-        item.button?.toolTip="메이플 펫"
-        item.button?.image=NSImage(systemSymbolName:"leaf.fill",accessibilityDescription:"메이플 펫")
+        item.button?.toolTip="메이플 파트너"
+        item.button?.image=NSImage(systemSymbolName:"leaf.fill",accessibilityDescription:"메이플 파트너")
         let quick=NSMenu();quick.delegate=self;item.menu=quick
     }
     func pace(_ fps:Int){
@@ -245,38 +353,154 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         model.viewer(model.page==1 && panel.isVisible && !panel.isMiniaturized)
         let live=model.info.people.contains{$0.walking && $0.blocked != true}
         desktop.mousePosition=desktop.synthetic ? nil:NSEvent.mouseLocation
-        desktop.ignoreCoverClick=layers.contains{$0.sprite.held}
+        desktop.ignoreCoverClick=home.dragging || layers.contains{$0.sprite.held}
         desktop.rising.feet(data)
         if live || lastState {desktop.update(engine,now,hz==10,!lastState);lastState=live}
+        model.day.observe(desktop,now:now)
+        home.flushDrag(now)
+        // Use the last completed poses to agree on a single display before
+        // any walker takes its next step into (or out of) the room.
+        displayHome(live,now:now)
         data[0]=now
-        guard engine.frame(&data) else{pace(10);return}
+        guard engine.frame(&data) else{displayHome(false,now:now);pace(10);return}
+        let changed=data[52] != model.lastRevision
         model.update(data)
+        if changed {ensureLayers();refreshFocusMenu()}
         if let pet=quickTasks.pet {
-            let k=pet.lane*24
-            if !model.info.drag || data[k]<=0 ||
-                !model.info.people.contains(where:{$0.ticket==pet.ticket && $0.menu && $0.walking}) {
+            let k=WalkPacket.body(pet.lane)
+            if !model.info.drag || data[k]<=0 || data[WalkPacket.ticket(pet.lane)] != Double(pet.ticket) ||
+                !model.info.people.contains(where:{$0.lane==pet.lane && $0.ticket==pet.ticket && $0.menu && $0.walking}) {
                 quickTasks.dismiss(respond:false)
+            } else {
+                quickTasks.updateCover(desktop.menuCover,protectsFront:desktop.clipScene.foreground != nil)
+                quickTasks.updatePointer(desktop.mousePosition)
             }
         }
         let pt=desktop.mousePosition.map {CGPoint(x:$0.x,y:desktop.ceiling-$0.y)} ?? desktop.syntheticPointer
+        var sleeping=false,any=false,seated=true
         for o in layers {
             if o.sprite.held && !desktop.synthetic {o.sprite.checkCapture(now)}
+            let k=WalkPacket.body(o.lane)
+            if data[k]>0 {
+                any=true
+                if data[k+23]>0 {sleeping=true}
+                if data[k+16]==0 || data[k+17]>0 || data[k+18] != 0 || data[k+22]>0 {seated=false}
+            }
             o.update(data,engine,desktop.ceiling,pt,gameCover:desktop.gameCover,
                      scene:desktop.clipScene,popup:desktop.rising.cover,popupID:desktop.rising.id,
-                     behindWithoutExit:WindowRules.shared.behindWithoutExit,
-                     ticket:model.info.people.first(where:{$0.lane==o.lane})?.ticket)
-            data[86+o.lane]=o.coverSignal
+                     behindWithoutExit:WindowRules.shared.behindWithoutExit)
+            data[WalkPacket.cover(o.lane)]=o.coverSignal
         }
-        let sleeping=data[23]>0 || data[47]>0
+        partnerOrder.apply(layers,data)
+        if !any && !homeScreen.isEmpty {displayHome(false,now:now)}
+        home.updatePointer(pt)
         // Keep full cadence while any actor needs movement, reaction or drag.
         // A seated actor still blinks and must remain immediately grabbable.
-        func quiet(_ k:Int)->Bool {
-            data[k]==0 || (data[k+16]>0 && data[k+17]==0 && data[k+18]==0 && data[k+22]==0)
-        }
-        let seated=(data[0]>0 || data[24]>0) && quiet(0) && quiet(24)
-        pace(model.showViewer || data[56]>0 ? 30 : !live ? 4 : sleeping ? 10 : seated ? 20 : hot ? 25:40)
+        pace(home.dragging ? 40 : model.showViewer || data[56]>0 ? 30 : !live ? 4 : sleeping ? 10 : any && seated ? 20 : hot ? 25:40)
         #if QA
         test?.check(now)
+        #endif
+    }
+    // The pet and its menu always take priority at a visible body pixel.
+    private func overHome(_ p:CGPoint)->Bool {
+        if quickTasks.isVisible && quickTasks.frame.contains(CGPoint(x:p.x,y:desktop.ceiling-p.y)) {return true}
+        for o in layers {
+            let s=o.sprite
+            if s.held {return true}
+            guard o.host.isVisible,o.last.contains(p),s.z>0,let image=s.texture else{continue}
+            let local=CGPoint(x:p.x-o.last.minX,y:p.y-o.last.minY)
+            guard s.hitBody?.contains(local)==true,!s.gameMask.contains(where:{$0.contains(local)}) else{continue}
+            let x=Int(floor(150+(local.x-s.origin.x)/s.z)),y=Int(floor(200+(local.y-s.origin.y)/s.z))
+            if image.opaque(x:s.right ? 299-x:x,y:y) {return true}
+        }
+        return false
+    }
+    private func updateHomeIDs(_ scene:GameClip.Scene) {
+        guard scene.displays != homeMonitors else{return}
+        homeMonitors=scene.displays
+        if desktop.synthetic {
+            homeIDs=scene.displays.indices.map{UInt32($0+1)}
+            homeScales=scene.displays.map{_ in 1}
+        } else {
+            let screens=NSScreen.screens
+            homeScales=[]
+            homeIDs=scene.displays.map {frame in
+                let screen=screens.first{flip($0.frame,desktop.ceiling)==frame}
+                homeScales.append(screen?.backingScaleFactor ?? 1)
+                return (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            }
+        }
+    }
+    private func homeCover(_ scene:GameClip.Scene)->[CGRect] {
+        var cover=scene.windows.map(\.frame)
+        if let panel=desktop.rising.cover {cover.append(panel)}
+        return cover
+    }
+    // A display or setting can change between the last paint and mouse-up.
+    // Do not use a silhouette left at a previous size or position.
+    private func roomPixel(at point:CGPoint)->Bool {
+        let scene=desktop.clipScene,day=model.day
+        guard desktop.hasInventory,day.homeVisible,home.visiblePixel(point),scene.displays==homeMonitors,
+              let i=scene.work.firstIndex(of:homeScreen),scene.displays.indices.contains(i),
+              scene.displays[i].contains(point),!homeCover(scene).contains(where:{$0.contains(point)}) else{return false}
+        if let moved=day.homeAnchor?.index(in:scene.displays,ids:homeIDs),moved != i {return false}
+        return roomPlacement.resolve(engine,work:homeScreen,display:scene.displays[i],side:day.homeSide,
+                                     percent:model.info.homePercent,position:day.homeAnchor?.position)==home.frame
+    }
+    private func moveHome(_ point:CGPoint,grip:CGPoint,original:HomeAnchor?,finished:Bool) {
+        let day=model.day
+        guard day.homeVisible,!homeScreen.isEmpty else{return}
+        if finished {desktop.update(engine,CACurrentMediaTime(),false,true)}
+        let scene=desktop.clipScene
+        updateHomeIDs(scene)
+        let cover=homeCover(scene)
+        let index=scene.displays.firstIndex(where:{$0.contains(point)}) ?? scene.work.firstIndex(of:homeScreen)
+        guard desktop.hasInventory,let i=index,scene.displays.indices.contains(i),scene.work.indices.contains(i),
+              let room=dragPlacement.resolve(engine,work:scene.work[i],display:scene.displays[i],
+                       side:day.homeSide,percent:model.info.homePercent),
+              let target=HomeAnchor.move(point,grip:grip,size:room.size,in:scene.work[i],
+                                        preserving:day.homeAnchor?.position),
+              home.canDrop(in:target.frame,cover:cover,scale:homeScales[i]) else{
+            // Keep the last reachable location. If a window also covered
+            // that location just before release, fall back to the start.
+            if finished && (!desktop.hasInventory || !home.canDrop(in:home.frame,cover:cover)) {
+                day.placeHome(original)
+            }
+            return
+        }
+        day.placeHome(HomeAnchor(displayID:homeIDs[i],display:scene.displays[i],position:target.point))
+    }
+    private func displayHome(_ live:Bool,now:Double) {
+        var next=CGRect.zero
+        if live && model.day.homeVisible && desktop.hasInventory {
+            let feet=model.info.people.compactMap { pet -> CGPoint? in
+                let k=WalkPacket.body(pet.lane)
+                guard pet.walking,pet.blocked != true,data[k]>0,
+                      Double(pet.ticket)==data[WalkPacket.ticket(pet.lane)] else{return nil}
+                return CGPoint(x:data[k+1],y:data[k+2]-1)
+            }
+            let scene=desktop.clipScene
+            updateHomeIDs(scene)
+            let site=model.day.homeAnchor
+            let automatic=homeDisplay.choose(scene.work,feet:feet,now:now)
+            let target=site?.index(in:scene.displays,ids:homeIDs)
+            if !feet.isEmpty,let i=target ?? automatic.flatMap({scene.work.firstIndex(of:$0)}),
+               scene.work.indices.contains(i),
+               let room=roomPlacement.resolve(engine,work:scene.work[i],display:scene.displays.indices.contains(i) ?
+                                               scene.displays[i]:.zero,side:model.day.homeSide,
+                                               percent:model.info.homePercent,position:site?.position) {
+                if home.update(model.day,frame:room,ceiling:desktop.ceiling,cover:homeCover(scene)) {next=scene.work[i]}
+            }
+        } else {homeDisplay=HomeDisplay()}
+        if next.isEmpty {home.hide()}
+        guard next != homeScreen else{return}
+        guard engine.send(50,[next.minX,next.minY,next.width,next.height])==1 else {
+            home.hide()
+            return
+        }
+        homeScreen=next
+        #if QA
+        homeUpdates+=1
         #endif
     }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
@@ -284,7 +508,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     func applicationWillTerminate(_ note:Notification){
         model?.updater.stop()
-        timer?.invalidate();notice?.dismiss();quickTasks.dismiss(respond:false)
+        timer?.invalidate();notice?.dismiss();quickTasks.dismiss(respond:false);home.hide()
         for o in layers{o.hide()}
         engine?.send(15)
     }

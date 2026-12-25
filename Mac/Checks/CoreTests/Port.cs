@@ -423,8 +423,11 @@ internal static partial class Checks {
         if(!high) a.Actor.Options=b.Actor.Options=new(false);
         var path=WalkTrack.Place(w.Floor,Profile12,0,out _);
         var floor=Ground.Of(Corridor.For(w.Floor,path,false));
+        Check(!FrameRoute.Routes(a.Scene,w.Floor,Profile12,0,100,floor,true).Any(),
+            "unreachable window tops leave no side-only ropes");
+        LowerTops(w);
         var routes=FrameRoute.Routes(a.Scene,w.Floor,Profile12,0,100,floor,true).OrderBy(r=>r.X).ToArray();
-        Check(routes.Select(r=>r.X).SequenceEqual([1758d,1764d,3125d]) && routes.All(r=>r.Top==204 && r.Exit==null),
+        Check(routes.Select(r=>r.X).SequenceEqual([1758d,1764d,3125d]) && routes.All(r=>r.Top==350 && r.Exit?.Y==306),
             $"screen geometry exposes three genuine sides, behind={behind}");
         Check(routes[0].Conflicts(routes[1],298) && !routes[0].Conflicts(routes[2],298),
             "adjacent browser and game rails conflict");
@@ -432,8 +435,7 @@ internal static partial class Checks {
         a.Drop(new Point(1592,1392));
         b.Drop(new Point(1950,1392));
         Check(a.Actor.X==1592 && b.Actor.X==1950,"actors start at the requested foot coordinates");
-        int[] up=[0,0],rope=[0,0],ladder=[0,0],visits=[0,0],walk=[0,0],back=[0,0],chat=[0,0];
-        bool[] released=[false,false];
+        int[] up=[0,0],rope=[0,0],ladder=[0,0],visits=[0,0],walk=[0,0],landings=[0,0],falls=[0,0],chat=[0,0];
         HashSet<double>[] borders=[[],[]];
         int parallel=0,conflict=0,overlap=0,groundCross=0,warp=0;
         var stand=Sample.Make(a.Library.Groups[0][0]);
@@ -458,31 +460,27 @@ internal static partial class Checks {
                 bool crest=c.Pose.Phase==RailPhase.Crest;
                 if(crest)
                 {
-                    if(!revealed || c.Route.Area.Target!=4 || c.Route.Exit is not { } exit ||
-                        exit.Y!=773 || !exit.Supports(c.Route.LandX) || r.Foot.Y<exit.Y-20 ||
+                    if(c.Route.Exit is not { } exit || exit.Id!=c.Route.Area.Target ||
+                        exit.Y!=(exit.Id==4 && revealed ? 773:306) || !exit.Supports(c.Route.LandX) || r.Foot.Y<exit.Y-20 ||
                         r.Foot.Y>c.Route.Top || r.Foot.X<Math.Min(c.Route.X,c.Route.LandX) ||
                         r.Foot.X>Math.Max(c.Route.X,c.Route.LandX) ||
                         Math.Abs(r.Foot.X-prev.Foot.X)>30)
-                        throw new Exception("unverified or discontinuous exposed chat crest");
+                        throw new Exception("unverified or discontinuous crest");
                 }
-                else if(r.Foot.Y<204 || r.Foot.Y>1392 || r.Foot.X!=c.Route.X)
+                else if(r.Foot.Y<246 || r.Foot.Y>1392 || r.Foot.X!=c.Route.X)
                     throw new Exception("clipped or drifting rail");
                 var picture=r.Picture(h.Actor.Rails.Jump);
                 if(picture==null || !picture.Walkable || r.Foot.Mode!=TravelMode.Climb) throw new Exception("standing rail");
                 var layout=SpriteLayout.Plan(w.Floor,r,stand,picture);
+                var host=GuideLayout.View(c,layout.Box,w.Floor.Work,r.Path.Scale);
                 if(layout.Image!=picture || Math.Abs(layout.ContactY-r.Foot.Y)>.51 ||
-                    (GuideLayout.Plan(c,layout.Box,r.Path.Scale)==null)!=crest) throw new Exception("lost guide, pose or contact");
+                    (GuideLayout.Plan(c,host,r.Path.Scale)==null)!=(crest || c.Route.Start<=c.Route.Join)) throw new Exception("lost guide, pose or contact");
             }
-            else if(prev.Climbing is { Route.Exit:null, Pose.Phase:RailPhase.Hold })
+            else if(prev.Climbing is { Pose.Phase:RailPhase.Crest, Route.Exit:{} exit })
             {
-                if(r.Foot.Mode!=TravelMode.Falling || r.Foot.X!=prev.Foot.X || r.Foot.Y!=prev.Foot.Y)
-                    throw new Exception("summit did not transfer to free fall");
-                released[i]=true;
-            }
-            if(released[i] && r.Foot.Mode==TravelMode.Land)
-            {
-                if(r.Foot.Ground.Id==0) back[i]++;
-                released[i]=false;
+                if(r.Foot.Mode==TravelMode.Land && (r.Foot.Ground.Id!=exit.Id || r.Foot.Y!=exit.Y))
+                    throw new Exception("crest missed the selected ledge");
+                if(r.Foot.Mode==TravelMode.Land) landings[i]++;
             }
             if(r.Foot.Mode==TravelMode.Land && prev.Foot.Mode==TravelMode.Jump)
             {
@@ -490,7 +488,8 @@ internal static partial class Checks {
                 if(r.Foot.Ground.Id==4) chat[i]++;
             }
             if(r.Foot.Ground.Id==3 && r.Foot.Mode==TravelMode.Walking && prev.Foot.X!=r.Foot.X) walk[i]++;
-            if(!high && r.Foot.Ground.Id!=0) throw new Exception("high disabled but stepped on an elevated window");
+            if(r.Foot is {Ground.Id:3,Mode:TravelMode.Land} && prev.Foot.Mode==TravelMode.Falling)falls[i]++;
+            if(!high && r.Foot.Mode==TravelMode.Jump) throw new Exception("high disabled but used a high jump");
             if(!revealed && r.Foot.Ground.Id==4) throw new Exception("boarded obscured chat");
         }
         void Pair(bool reveal)
@@ -512,9 +511,9 @@ internal static partial class Checks {
         for(int i=0;i<24000;i++) Pair(false);
         for(int i=0;i<2;i++)
         {
-            Console.WriteLine($"LAYOUT behind={behind} calm={calm} high={high} lane={i} 1200s started={up[i]} rope={rope[i]} ladder={ladder[i]} borders={string.Join(",",borders[i].Order())} returned={back[i]} viewer={visits[i]} viewerTicks={walk[i]}");
-            Check(rope[i]>=2 && ladder[i]>=2 && borders[i].Count>=2 && (high ? visits[i]>1 && walk[i]>100 : visits[i]==0 && walk[i]==0) && back[i]>2,
-                "autonomous two-person climb, return and actual viewer walks");
+            Console.WriteLine($"LAYOUT behind={behind} calm={calm} high={high} lane={i} 1200s started={up[i]} rope={rope[i]} ladder={ladder[i]} borders={string.Join(",",borders[i].Order())} crests={landings[i]} viewer={visits[i]} viewerTicks={walk[i]} drops={falls[i]}");
+            Check(rope[i]>=2 && ladder[i]>=2 && borders[i].Count>=2 && (high ? visits[i]>1 && walk[i]>100 : visits[i]==0 && (walk[i]==0 || falls[i]>0)) && landings[i]>2,
+                "autonomous two-person climb, crest and actual viewer walks");
         }
         Console.WriteLine($"RESERVE behind={behind} simultaneousTicks={parallel} conflicts={conflict} overlap={overlap} cross={groundCross} warp={warp} scans={w.Scans} probes={w.Probes} meetings={a.Space.Count}");
         Check(parallel>0 && conflict==0 && overlap==0 && groundCross==0 && warp==0 && w.Scans<800 && w.Probes<9500,
@@ -539,13 +538,16 @@ internal static partial class Checks {
             var floor=new DesktopArea(new Rect(-3439*dpi,-226*dpi,3439*dpi,1392*dpi),dpi);
             var body=WalkTrack.Place(floor,Profile12,0,out _,false,size);
             var ground=Ground.Of(Corridor.For(floor,body,false));
-            bool exit=combos%2==0;
-            var edge=floor with {Target=1,Frame=new Rect(-2600*dpi,(exit?175:-157)*dpi,1100*dpi,825*dpi)};
+            var blocked=floor with {Target=1,Frame=new Rect(-2600*dpi,-157*dpi,1100*dpi,825*dpi)};
+            if(FrameRoute.Make(blocked,ground,body,Array.Empty<Rect>(),-1,true,null)!=null)
+                throw new Exception("unreachable summit");
+            var edge=floor with {Target=1,Frame=new Rect(-2600*dpi,175*dpi,1100*dpi,825*dpi)};
             var fit=WalkTrack.Place(edge,Profile12,0,out bool valid,false,size);
-            Ground? end=valid && exit ? Ground.Of(Corridor.For(edge,fit,true)):null;
+            if(!valid) throw new Exception("test window too high");
+            Ground end=Ground.Of(Corridor.For(edge,fit,true));
             var r=FrameRoute.Make(edge,ground,body,Array.Empty<Rect>(),combos%4<2?-1:1,
                 combos%3==0,end)!.Value;
-            if (r.Exit.HasValue!=exit || !ground.Supports(r.X) || r.X>=0) throw new Exception("DPI support");
+            if (r.Exit!=end || !ground.Supports(r.X) || r.X>=0) throw new Exception("DPI support");
             var prev=r.At(0);
             for(int i=0;i<=480;i++)
             {
@@ -553,7 +555,6 @@ internal static partial class Checks {
                 if(p.Y<floor.Work.Top+body.AnchorY || p.Y>floor.Work.Bottom+.001 ||
                     !ground.Supports(p.X) || Math.Abs(prev.X-p.X)>24*dpi || Math.Abs(prev.Y-p.Y)>24*dpi)
                     throw new Exception($"discontinuous rail {dpi} {size} {i}");
-                if(!r.Exit.HasValue && p.Y>prev.Y+.001) throw new Exception("climbed down instead of releasing");
                 if(p.Phase is RailPhase.Ladder or RailPhase.Rope or RailPhase.Edge)
                 {
                     int expected=(int)Math.Floor(Math.Abs(ground.Y-p.Y)/16/body.TravelScale)%2;
@@ -562,8 +563,7 @@ internal static partial class Checks {
                 prev=p;
                 samples++;
             }
-            var phase=end.HasValue ? RailPhase.Arrive : RailPhase.Release;
-            if(prev.Phase!=phase || prev.Y!=(end?.Y??r.Top) || prev.X!=r.LandX)
+            if(prev.Phase!=RailPhase.Arrive || prev.Y!=end.Y || prev.X!=r.LandX)
                 throw new Exception("terminal placement");
             combos++;
         }
@@ -583,7 +583,7 @@ internal static partial class Checks {
         for(int percent=5;percent<=95;percent+=5)
         {
             var w=Layout12();
-            double y=sceneIndex==2?306:69;
+            double y=306+sceneIndex*30;
             var edge=w.Edge(6,840,y,1170,762);
             w.Windows=[edge];
             var t=new Hiker(w,lane:sceneIndex==1?1:0,seed:kind+1100,images:cache);
@@ -632,12 +632,12 @@ internal static partial class Checks {
             cases++;
         }
         Check(cases==1083 && phases.Contains(RailPhase.Edge) && phases.Contains(RailPhase.Crest) &&
-            phases.Contains(RailPhase.Ladder) && phases.Contains(RailPhase.Rope) && phases.Contains(RailPhase.Hold),
+            phases.Contains(RailPhase.Ladder) && phases.Contains(RailPhase.Rope) && phases.Contains(RailPhase.Catch),
             "1083 climb interruptions fall from the last pose, release reservations and resume");
         Console.WriteLine($"RAIL recoveries={cases} phases={string.Join(",",phases.Order())}");
 
         var test=Layout12();
-        test.Windows=[test.Edge(11,1200,69,850,1084)];
+        test.Windows=[test.Edge(11,1200,306,850,847)];
         var pending=new Hiker(test,images:cache);
         pending.Wait(()=>pending.Actor.Rail!=null && pending.At.Climbing==null);
         test.Windows=[];
@@ -645,7 +645,7 @@ internal static partial class Checks {
         Check(!pending.Actor.Approach.HasValue && !pending.Actor.Rails.Active &&
             pending.At.Foot.Mode==TravelMode.Walking,"approach cancellation clears target, reservation and images");
         var peer=new Hiker(test,lane:1,images:cache);
-        test.Windows=[test.Edge(11,1200,69,850,1084)];
+        test.Windows=[test.Edge(11,1200,306,850,847)];
         peer.Wait(()=>peer.At.Climbing!=null);
         var still=peer.At;
         Check(peer.Tick(18).Foot==still.Foot,"long suspension preserves rail phase");
@@ -656,6 +656,7 @@ internal static partial class Checks {
     private static void CheckGuideBridge()
     {
         var w=Layout12();
+        LowerTops(w);
         var body=WalkTrack.Place(w.Floor,Profile12,0,out _);
         var ground=Ground.Of(Corridor.For(w.Floor,body,false));
         var library=new Library();
@@ -672,7 +673,7 @@ internal static partial class Checks {
             {
                 var p=r.At(i==400?r.Duration:r.Duration*i/400);
                 var d=new ClimbDrawing(r,p);
-                var picture=p.Phase==RailPhase.Catch?library.Groups[6][0].Frame:library.Groups[rope?9:8][p.Frame].Frame;
+                var picture=p.Phase is RailPhase.Catch or RailPhase.Crest?library.Groups[6][0].Frame:library.Groups[rope?9:8][p.Frame].Frame;
                 var result=new WalkResult(body,new(p.X,0,default,picture),new(ground,p.X,p.Y,TravelMode.Climb,0),false,false,d);
                 var sprite=SpriteLayout.Plan(w.Floor,result,stand,picture);
                 var host=GuideLayout.View(d,sprite.Box,w.Floor.Work,body.Scale);
@@ -681,7 +682,7 @@ internal static partial class Checks {
                 if(!CloseTo(origin.Y+host.Top+200*body.Scale,sprite.ContactY) ||
                     !CloseTo(origin.X+host.Left+150*body.Scale,sprite.Center) || host.Width!=sprite.Box.Width)
                     throw new Exception("guide displaces grip");
-                if(p.Phase==RailPhase.Release)
+                if(p.Phase is RailPhase.Arrive or RailPhase.Crest)
                 {
                     if(line!=null || host!=sprite.Box) throw new Exception("guide outlived rail");
                 }
@@ -696,20 +697,39 @@ internal static partial class Checks {
                             !CloseTo(host.X+g.X*body.Scale,r.X)) throw new Exception("floating bridge");
                         bridged++;
                     }
-                    if(realTop>p.Y+1 || realEnd<p.Y-1) throw new Exception("broken contact");
+                    if(!CloseTo(realTop,r.Join) || !CloseTo(realEnd,r.Start) ||
+                        p.Y>=r.Join && (realTop>p.Y+1 || realEnd<p.Y-1))
+                        throw new Exception("guide disconnected from the lower window edge or the floor");
                 }
                 else throw new Exception("missing guide");
                 frames++;
             }
         }
         Check(frames==2406 && bridged>400,"239px and 476px gaps stay connected during ascent and clear on release");
-        var sample=w.Edge(12,1300,80,740,200);
-        var longRail=FrameRoute.Make(sample,ground,body,Array.Empty<Rect>(),-1,true,null)!.Value;
+        var sample=w.Edge(12,1300,211,740,200);
+        var previous=WalkTrack.Place(w.Floor,Profile12,0,out _,size:80);
+        var previousFloor=Ground.Of(Corridor.For(w.Floor,previous,false));
+        var small=WalkTrack.Place(sample,Profile12,0,out bool fits,true,80);
+        var place=Ground.Of(Corridor.For(sample,small,true));
+        Check(previous.Scale==2 && fits && FrameRoute.Make(sample,previousFloor,previous,
+            Array.Empty<Rect>(),-1,true,place) is {Exit:not null},
+            "80% on this monitor permits boarding the upper edge");
+        Check(body.Scale==2.5 && FrameRoute.Make(sample,ground,body,Array.Empty<Rect>(),-1,true,place)==null,
+            "a larger body rejects an insufficient upper rail margin");
+        var high=w.Edge(12,1300,306,740,240);
+        var summit=WalkTrack.Place(high,Profile12,0,out _,true);
+        var longRail=FrameRoute.Make(high,ground,body,Array.Empty<Rect>(),-1,true,
+            Ground.Of(Corridor.For(high,summit,true)))!.Value;
         var box=new Rect(1157,1220,292,172);
-        Check(GuideLayout.View(new(longRail,longRail.At(0)),box,w.Floor.Work,2)==box &&
-            GuideLayout.View(null,box,w.Floor.Work,2)==box &&
-            GuideLayout.Plan(new(longRail,new(1303,204,RailPhase.Crest,0)),box,2)==null,
-            "excessive gaps, menu and crest do not extend the overlay");
+        var start=new ClimbDrawing(longRail,longRail.At(0));
+        var expanded=GuideLayout.View(start,box,w.Floor.Work,body.Scale);
+        Check(longRail.Start-longRail.Join>320*body.Scale && expanded.Top<=longRail.Join &&
+            GuideLayout.Plan(start,expanded,body.Scale) is {} full &&
+            CloseTo(expanded.Top+full.First*body.Scale,longRail.Join) &&
+            CloseTo(expanded.Top+full.Last*body.Scale,longRail.Start) &&
+            GuideLayout.View(null,box,w.Floor.Work,body.Scale)==box &&
+            GuideLayout.Plan(new(longRail,new(1303,350,RailPhase.Crest,0)),expanded,body.Scale)==null,
+            "long gaps stay connected from floor to window bottom and clear at the crest");
         Console.WriteLine($"RAIL guide={frames} spansGap={bridged} gapPx=239,476");
     }
     private static void CheckSingleWidth()
@@ -722,10 +742,10 @@ internal static partial class Checks {
         a.Tick(); b.Tick();
         var p=WalkTrack.Place(chat,Profile12,0,out bool fits,false);
         WalkTrack.Place(chat,Profile12,1,out bool large,false,150);
-        Check(fits && !large && p.Scale==2,"each size fits or rejects the 474px edge independently");
+        Check(fits && !large && p.Scale==2.5,"each size fits or rejects the 474px edge independently");
         a.Drop(new Point(3170,773));
         for(int i=0;i<8;i++) { a.Tick(); b.Tick(); }
-        Check(a.At.Foot.Ground.Id==4 && a.At.Path.Scale==2,"first drop retains full size on a single-occupant edge");
+        Check(a.At.Foot.Ground.Id==4 && a.At.Path.Scale==2.5,"first drop retains full size on a single-occupant edge");
         double before=a.Actor.X;
         b.Drop(new Point(3170,773));
         Check(b.At.Foot.Ground.Id==0 && b.At.Foot.Mode==TravelMode.Falling &&
@@ -1167,7 +1187,7 @@ internal static partial class Checks {
             "high permission and activity are independent, including offered windows");
 
         var railWorld=Layout12();
-        railWorld.Windows=[railWorld.Edge(1,1100,69,1210,950)];
+        railWorld.Windows=[railWorld.Edge(1,1100,306,1210,713)];
         var rail=Setup(railWorld,busy);
         rail.Wait(()=>rail.Actor.Rail!=null && !rail.At.Climbing.HasValue);
         rail.Actor.Options=busy with { Jumping=Intensity.Off };

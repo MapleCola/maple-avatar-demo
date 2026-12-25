@@ -87,7 +87,7 @@ enum ChecklistArtwork {
         guard !code.isEmpty else{return nil}
         if let entry=cache[code],entry.until>Date() {return await entry.task.value}
         let task=Task { await SymbolTransport.read(code) }
-        // Coalesce requests from two characters. An unavailable image is only
+        // Coalesce requests from every character. An unavailable image is only
         // retried when the list is opened again, after a short quiet period.
         cache[code]=(Date().addingTimeInterval(120),task)
         let picture=await task.value
@@ -222,7 +222,7 @@ private struct TaskInfo:View {
     var body:some View {
         HStack(spacing:18) {
             ZStack {
-                let hue=p.lane==0 ? teal:purple
+                let hue=p.walkTint
                 RoundedRectangle(cornerRadius:16)
                     .fill(LinearGradient(colors:[hue.opacity(0.18),hue.opacity(0.07)],startPoint:.topLeading,endPoint:.bottomTrailing))
                 if let pic=m.portrait {
@@ -258,10 +258,8 @@ private struct TaskInfo:View {
                         .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                 }
                 HStack(spacing:6) {
-                    Image(systemName:p.walking ? "figure.walk":"pause.circle")
-                    Text(p.walking ? "산책 중":"산책 중지")
-                    Text("·")
-                    Text(["활발","조용","느긋"][p.trait])
+                    Image(systemName:p.waitingForGame ? "hourglass":p.walking ? "figure.walk":"pause.circle")
+                    Text(p.waitingForGame ? "플레이 중 · 산책 대기":p.walking ? "산책 중":"산책 중지")
                 }.font(.callout).foregroundStyle(.secondary).padding(.top,3)
             }
         }.frame(maxWidth:.infinity,alignment:.leading)
@@ -362,12 +360,16 @@ private struct QuickTasks:View {
     let ticket:Int
     let reveal:()->Void
     let close:()->Void
+    let back:()->Void
     var body:some View {
         if let p=model.info.people.first(where:{$0.ticket==ticket}) {
             VStack(alignment:.leading,spacing:8){
                 HStack(spacing:7){
-                    Circle().fill(p.lane==0 ? teal:purple).frame(width:9,height:9)
-                    Text(p.name).font(.headline).lineLimit(1).help(p.name)
+                    Button(action:back) {Image(systemName:"chevron.left").frame(width:18,height:18)}
+                        .buttonStyle(.plain).accessibilityLabel("활동으로 돌아가기").help("활동으로 돌아가기 (⌫)")
+                        .accessibilityIdentifier("back-to-activities")
+                    Circle().fill(p.walkTint).frame(width:9,height:9)
+                    Text(p.walkName).font(.headline).lineLimit(1).truncationMode(.middle).help(p.walkName)
                     Spacer(minLength:0)
                     if p.sample {Text("샘플").font(.caption).foregroundStyle(.secondary)}
                     Button(action:close){Image(systemName:"xmark.circle.fill").font(.body).foregroundStyle(.secondary)}
@@ -395,7 +397,27 @@ final class TaskPanel:NSPanel {
     private(set) var pet:Pet?
     private weak var model:Studio?
     private var monitor:Any?
-    override var canBecomeKey:Bool {true}
+    private(set) var menuState:ActivityMenu?
+    private(set) var showingHomework=false
+    private var requestedHomework=false
+    private var lastPointer:CGPoint?
+    #if QA
+    // These probes send events only to their own panels. Keep the user's
+    // current app as key owner. The platform test removes the support to
+    // dismiss the panel. --home-check and --day-check still exercise real
+    // AppKit activation, key loss, Escape and outside-click dismissal.
+    private var localInputProbe:Bool {
+        model?.test==true && (CommandLine.arguments.contains("--activity-menu") ||
+                              CommandLine.arguments.contains("--home-platform") ||
+                              CommandLine.arguments.contains("--six-check"))
+    }
+    #endif
+    override var canBecomeKey:Bool {
+        #if QA
+        if localInputProbe {return false}
+        #endif
+        return true
+    }
     override var canBecomeMain:Bool {false}
 
     init(){
@@ -425,31 +447,141 @@ final class TaskPanel:NSPanel {
                       y:min(max(box.minY,(point.y-height+40).rounded()),box.maxY-height),
                       width:width,height:height)
     }
-    func present(_ p:Pet, _ m:Studio, at point:CGPoint, near target:CGRect, on screen:NSScreen, avoiding peer:CGRect?){
+    static func placement(_ target:CGRect, _ point:CGPoint, in visible:CGRect, avoiding peers:[CGRect]) -> CGRect {
+        let nearby=peers.filter{$0.intersects(visible)}
+        let usual=placement(target,point,in:visible,avoiding:nearby.first)
+        guard nearby.count>1,nearby.contains(where:usual.intersects) || usual.intersects(target) else{return usual}
+        let margin=min(8,min(visible.width,visible.height)/6)
+        let box=visible.insetBy(dx:margin,dy:margin)
+        func candidate(_ x:CGFloat,_ y:CGFloat)->CGRect {
+            CGRect(x:min(max(box.minX,x),box.maxX-usual.width),
+                   y:min(max(box.minY,y),box.maxY-usual.height),
+                   width:usual.width,height:usual.height)
+        }
+        func overlap(_ panel:CGRect,_ body:CGRect)->CGFloat {
+            let r=panel.intersection(body)
+            return r.isEmpty ? 0:r.width*r.height
+        }
+        func rank(_ panel:CGRect)->(CGFloat,CGFloat,CGFloat) {
+            let covered=nearby.reduce(CGFloat(0)){$0+overlap(panel,$1)}
+            let distance=abs(panel.midX-target.midX)+abs(panel.midY-target.midY)
+            return (overlap(panel,target),covered,distance)
+        }
+        // Try the sides first. A crowded row may have room just above it.
+        // Calculate once when the panel opens so it never chases another walker.
+        var best=usual
+        let xs=[target.maxX+8,target.minX-8-usual.width,target.midX-usual.width/2]
+        let ys=[usual.minY,target.maxY+8,target.minY-8-usual.height]
+        for x in xs {for y in ys {
+            let rect=candidate(x.rounded(),y.rounded())
+            if rank(rect)<rank(best){best=rect}
+        }}
+        return best
+    }
+    func present(_ p:Pet, _ m:Studio, at point:CGPoint, near target:CGRect, on screen:NSScreen,
+                 avoiding peers:[CGRect],blocked:[CGRect]=[],protectsFront:Bool=false) {
         model=m
         pet=p
-        let r=Self.placement(target,point,in:screen.visibleFrame,avoiding:peer)
+        requestedHomework=false
+        let menu=ActivityMenu(self,m.day,near:target,at:point,display:screen.visibleFrame,
+                              peers:peers,blocked:blocked)
+        menu.protectsFront=protectsFront
+        menuState=menu
+        menu.show(message:m.day.message)
+        guard pet != nil else{return}
+        monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.keyDown]){ [weak self] event in
+            guard let self else{return event}
+            if event.type == .keyDown {
+                if event.keyCode==53 {self.dismiss();return nil}
+                if self.showingHomework {
+                    if event.keyCode==51 || event.keyCode==117 {self.menuState?.show();return nil}
+                } else if self.menuState?.keyboard(event)==true {return nil}
+            } else if event.window !== self {self.dismiss()}
+            return event
+        }
+        #if QA
+        if localInputProbe {orderFront(nil);return}
+        #endif
+        makeKeyAndOrderFront(nil)
+    }
+    func renderActivities(_ plan:ActivityLayout,view:some View) {
+        title="산책 활동"
+        showingHomework=false
+        hasShadow=false
+        contentView=NSHostingView(rootView:view)
+        setFrame(plan.frame,display:true)
+        updatePointer(lastPointer)
+    }
+    // The host spans the spaces between balloons. Let the underlying app
+    // receive a normal click there, using the existing walk pointer sample.
+    func updatePointer(_ point:CGPoint?) {
+        lastPointer=point
+        let pass = !showingHomework && point.map{menuState?.layout?.contains($0)==false}==true
+        if ignoresMouseEvents != pass {ignoresMouseEvents=pass}
+    }
+    func updateCover(_ regions:[CGRect],protectsFront:Bool=false) {
+        guard let menu=menuState,menu.blocked != regions || menu.protectsFront != protectsFront else{return}
+        menu.blocked=regions
+        menu.protectsFront=protectsFront
+        if protectsFront && GameClip.fullyCovered(menu.target,by:regions) {
+            dismiss(respond:false);return
+        }
+        if showingHomework {
+            if regions.contains(where:frame.intersects) {dismiss(respond:false)}
+        } else if menu.layout?.intersects(menu.obstacles)==true {
+            // Never replace a button under a captured press. Otherwise keep
+            // the current submenu, keyboard focus and choice sizes intact.
+            if !protectsFront || (model?.test != true && NSEvent.pressedMouseButtons & 1 != 0) {
+                dismiss(respond:false)
+            } else {
+                menu.show(menu.maple,message:menu.message,reflow:true)
+            }
+        }
+    }
+    @discardableResult func showHomework()->Bool {
+        guard let p=pet,let m=model,let menu=menuState else{return false}
+        if showingHomework {return true}
+        var r=Self.placement(menu.target,menu.point,in:menu.display,avoiding:menu.peers)
+        if menu.blocked.contains(where:r.intersects) {
+            // A protected window can leave just a strip of usable desktop.
+            // Use the existing scroll view there; never cover the game.
+            var slots=[menu.display]
+            for box in menu.blocked+[menu.target] {
+                slots=GameClip.remove(box,from:slots)
+            }
+            let choices=slots.filter{$0.width>=304 && $0.height>=112}
+                .map{Self.placement(menu.target,menu.point,in:$0,avoiding:menu.peers)}
+            guard let room=choices.max(by:{$0.width*$0.height<$1.width*$1.height}) else{
+                menu.show(message:"숙제를 펼칠 자리가 부족해요. 창을 조금 줄여 주세요.")
+                return false
+            }
+            r=room
+        }
+        if !requestedHomework {
+            guard m.engine.send(45,[Double(p.ticket)])>0 else{
+                menu.show(message:"숙제를 열지 못했어요. 다시 시도해 주세요.")
+                return false
+            }
+            requestedHomework=true
+            m.refresh()
+        }
+        title="숙제"
+        showingHomework=true
+        hasShadow=true
+        ignoresMouseEvents=false
         let list=QuickTasks(model:m,ticket:p.ticket,reveal:{[weak self] in self?.showDetail()},
-                            close:{[weak self] in self?.dismiss()})
-        let view=NSHostingView(rootView:
+                            close:{[weak self] in self?.dismiss()},back:{[weak self] in self?.menuState?.show()})
+        contentView=NSHostingView(rootView:
             ScrollView {list.frame(maxWidth:.infinity,alignment:.leading)}
                 .frame(width:r.width,height:r.height)
                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:15))
                 .overlay(RoundedRectangle(cornerRadius:15).stroke(.secondary.opacity(0.25)))
                 .clipShape(RoundedRectangle(cornerRadius:15)))
-        contentView=view
         setFrame(r,display:true)
-        monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.keyDown]){ [weak self] event in
-            guard let self else{return event}
-            if event.type == .keyDown {
-                if event.keyCode==53 {self.dismiss();return nil}
-            } else if event.window !== self {self.dismiss()}
-            return event
-        }
-        makeKeyAndOrderFront(nil)
+        return true
     }
     func showDetail() {
-        guard let p=pet,let m=model else{return}
+        guard showingHomework,let p=pet,let m=model else{return}
         #if QA
         if m.test {print("menu action: detail")}
         #endif
@@ -459,15 +591,18 @@ final class TaskPanel:NSPanel {
     }
     func dismiss(respond:Bool=true) {
         guard let p=pet,let m=model else{return}
+        let acknowledge=respond && requestedHomework
         #if QA
         if m.test {print("menu dismissed",respond ? "client":"engine","active",NSApp.isActive,"key",isKeyWindow)}
         #endif
         tearDown()
-        m.engine.send(32,[Double(p.lane),Double(p.ticket),respond ? 1:0])
+        m.engine.send(32,[Double(p.lane),Double(p.ticket),acknowledge ? 1:0])
         m.refresh()
     }
     private func tearDown(){
         pet=nil
+        menuState=nil;showingHomework=false;requestedHomework=false
+        lastPointer=nil;ignoresMouseEvents=false
         if let monitor {NSEvent.removeMonitor(monitor);self.monitor=nil}
         orderOut(nil)
         contentView=nil
