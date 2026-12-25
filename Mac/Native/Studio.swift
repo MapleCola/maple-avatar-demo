@@ -3,74 +3,45 @@ import AppKit
 
 let teal=Color(red:0.04,green:0.51,blue:0.45)
 let purple=Color(red:0.50,green:0.32,blue:0.73)
+#if QA
 let levels=["0 끔","1","2","3","4","5 활발"]
+#endif
 struct ControlRoom:View {
     @ObservedObject var model:Studio
-    static let version=Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    // The compatibility bundle has an older installer's version number.
+    static let bundleVersion=Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    static let version=Bundle.main.infoDictionary?["MaplePartnerVersion"] as? String ?? bundleVersion
     static let size=CGSize(width:806,height:552)
     let pages=["내 캐릭터","동작 보기","설정","캐릭터 연결"]
     let icons=["person.crop.square","play.rectangle","slider.horizontal.3","person.crop.circle.badge.plus"]
     var body:some View {
         HStack(spacing:0){
-            VStack(alignment:.leading,spacing:5){
-                Label("메이플 펫",systemImage:"leaf.fill").font(.system(size:17,weight:.bold)).padding(.horizontal,6).padding(.bottom,17)
-                ForEach(0..<4,id:\.self){i in
-                    Button{model.page=i} label:{
-                        HStack(spacing:9){
-                            Image(systemName:icons[i]).frame(width:19)
-                            Text(pages[i]).fontWeight(model.page==i ? .semibold:.regular)
-                            Spacer()
-                        }.padding(.horizontal,10).frame(height:35).contentShape(Rectangle())
-                    }.buttonStyle(.plain).background(RoundedRectangle(cornerRadius:8).fill(model.page==i ? teal.opacity(0.17):Color.clear))
-                }
-                Divider().padding(.vertical,12)
-                Text("캐릭터").font(.caption).foregroundStyle(.secondary).padding(.leading,8)
-                ForEach(Array(model.info.people.enumerated()),id:\.offset){i,p in
-                    HStack(spacing:6){
-                        Button{model.select(i)} label:{
-                            HStack(spacing:7){
-                                Circle().fill(p.lane==0 ? teal:purple).frame(width:9,height:9)
-                                Text(p.name).lineLimit(1).truncationMode(.tail)
-                                if p.waitingForGame {Image(systemName:"hourglass").accessibilityLabel("플레이 중 · 산책 대기")}
-                                Spacer(minLength:0)
-                            }.padding(.leading,9).frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help([p.name,p.world,p.waitingForGame ? "플레이 중 · 산책 대기":""].filter{!$0.isEmpty}.joined(separator:" · ")).accessibilityIdentifier("pet-\(i)")
-                        Button{model.switchWalk(i)} label:{Image(systemName:p.walking ? "pause.fill":"play.fill").font(.system(size:11)).frame(width:24,height:32)}.buttonStyle(.plain)
-                            .help(p.walking ? "산책 멈추기":"산책 시작").accessibilityLabel(p.name+(p.walking ? " 산책 멈추기":" 산책 시작"))
-                    }.padding(.trailing,4).background(RoundedRectangle(cornerRadius:8).fill(i==model.focus ? Color.primary.opacity(0.075):Color.clear))
-                }
-                if model.info.people.count==2 {
-                    let both=model.info.people.allSatisfy{$0.walking}
-                    Button(both ? "모두 중지":"함께 산책"){model.all(!both)}.controlSize(.small).padding(.leading,8).padding(.top,7)
-                }
-                if let state=model.info.presence,state.active {
-                    Button {model.page=3} label:{
-                        Label("플레이 캐릭터 지정됨",systemImage:"gamecontroller")
-                    }.controlSize(.small).padding(.leading,8).help(state.status)
-                }
-                Spacer()
-                if !model.info.saved {Text("설정을 저장하지 못했어요.").foregroundStyle(.orange).font(.caption)}
-                Button{model.onVisibility?(false)} label:{Label("트레이 모드",systemImage:"rectangle.dashed")}.buttonStyle(.plain).padding(7)
-                UpdateControl(updater:model.updater,availableVersion:model.info.availableUpdate ?? "")
-                Text(Self.version+"  ·  Apple Silicon").font(.caption2).foregroundStyle(.secondary).padding(.leading,7)
-            }.padding(.horizontal,13).padding(.vertical,21).frame(width:188).background(.regularMaterial)
+            CharacterSidebar(model:model,pages:pages,icons:icons)
             Divider()
             VStack(alignment:.leading,spacing:12){
                 HStack{
                     Text(pages[model.page]).font(.system(size:22,weight:.bold))
                     Spacer()
-                    if model.page == 1 || model.page == 2 {
-                        Text(model.pet.name).lineLimit(1).font(.headline).foregroundStyle(.secondary)
+                    if model.page == 1 && !model.info.people.isEmpty {
+                        Text(model.pet.walkName).lineLimit(1).truncationMode(.middle)
+                            .font(.headline).foregroundStyle(.secondary).help(model.pet.walkName)
                     }
                 }
-                if !model.pet.problem.isEmpty || model.pet.failed>0 {
+                if model.page != 2, !model.info.people.isEmpty, !model.pet.problem.isEmpty || model.pet.failed>0 {
                     HStack{
                         Text(model.pet.problem.isEmpty ? "일부 동작을 받지 못했어요.":model.pet.problem).lineLimit(2).foregroundStyle(.orange)
                         Spacer()
-                        Button("재시도"){model.engine.send(17,[Double(model.focus)])}
+                        let ticket=model.pet.ticket
+                        Button("재시도"){
+                            if model.pet.ticket==ticket {
+                                model.engine.send(17,[Double(model.focus),Double(ticket)])
+                            }
+                        }
                     }.font(.caption)
                 }
-                switch model.page{
+                switch model.page {
+                case 0 where model.info.people.isEmpty, 1 where model.info.people.isEmpty:
+                    Button("캐릭터 연결"){model.page=3}
                 case 0: Home(m:model).tint(teal)
                 case 1: Gallery(m:model)
                 case 2: ScrollView{WalkControl(m:model).tint(teal).padding(.trailing,4)}
@@ -83,53 +54,50 @@ struct ControlRoom:View {
 struct WalkControl:View{
     @ObservedObject var m:Studio
     @ObservedObject private var rules=WindowRules.shared
-    func line(_ name:String,_ values:[String],_ binding:Binding<Int>)->some View{
+    private func line(_ name:String,_ values:[String],_ binding:Binding<Int>)->some View{
         HStack{
-            Text(name).frame(width:81,alignment:.leading)
-            Picker(name,selection:binding){ForEach(values.indices,id:\.self){i in Text(values[i]).tag(i)}}.pickerStyle(.segmented).labelsHidden()
+            Text(name).frame(width:86,alignment:.leading)
+            Picker(name,selection:binding){
+                ForEach(values.indices,id:\.self){i in Text(values[i]).tag(i)}
+            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel(name)
         }
     }
-    func percent(_ title:String,_ field:WritableKeyPath<Pet,Int>,_ range:ClosedRange<Int>,_ step:Int,_ suffix:String)->some View {
-        let ticket=m.pet.ticket
-        return HStack{
-            Text(title).frame(width:81,alignment:.leading)
-            Slider(value:Binding(get:{Double(m.pet[keyPath:field])},set:{v in
-                m.edit(ticket:ticket){$0[keyPath:field]=Int(v.rounded())}
-            }),in:Double(range.lowerBound)...Double(range.upperBound),step:Double(step))
-                .id(ticket).accessibilityLabel(title)
-            Text("\(m.pet[keyPath:field])"+suffix).monospacedDigit().frame(width:69,alignment:.trailing)
+    private func percent(_ title:String,_ field:KeyPath<Snapshot,Int>,_ range:ClosedRange<Int>,
+                         _ set:@escaping (Int)->Void)->some View {
+        HStack{
+            Text(title).frame(width:86,alignment:.leading)
+            Slider(value:Binding(get:{Double(m.info[keyPath:field])},set:{v in
+                set(Int(v.rounded()))
+            }),in:Double(range.lowerBound)...Double(range.upperBound),step:5)
+                .accessibilityLabel(title)
+                .accessibilityValue("\(m.info[keyPath:field])%")
+            Text("\(m.info[keyPath:field])%").monospacedDigit().frame(width:58,alignment:.trailing)
         }
     }
     var body:some View{
-        VStack(alignment:.leading,spacing:6){
-            Text("이 캐릭터").font(.headline).padding(.bottom,3)
-            line("성격",["활발","조용","느긋"],m.field(\.trait))
-            line("걷기",levels,m.field(\.walk))
-            line("점프",levels,m.field(\.jump)).help("바닥과 창 사이에서 뛰는 빈도")
-            line("밧줄·사다리",levels,m.field(\.climb))
-            line("생활 행동",levels,m.field(\.life))
-            percent("이동 속도",\.speed,75...125,5,"%")
-            percent("크기",\.size,50...150,5,"%")
-            Toggle("높은 창으로 점프",isOn:m.field(\.high)).padding(.vertical,3)
-            if m.info.people.count==2 {
-                Divider().padding(.vertical,4)
-                Text("두 캐릭터").font(.headline)
-                line("관계",["친함","라이벌","어색함"],Binding(get:{m.info.bond},set:{v in m.info.bond=v;m.edit{_ in }}))
-                line("인식 거리",["바로 옆","가까이","조금 멀리"],Binding(get:{m.info.range},set:{v in m.info.range=v;m.edit{_ in }}))
+        VStack(alignment:.leading,spacing:10){
+            Text("모든 캐릭터").font(.headline).accessibilityAddTraits(.isHeader)
+            percent("이동 속도",\.speedPercent,75...125){m.adjustWalk(speed:$0)}
+            percent("캐릭터 크기",\.sizePercent,50...150){m.adjustWalk(size:$0)}
+            line("감정 표시",["기기 이모지","캐릭터 얼굴"],Binding(get:{m.info.useFaceEmotes ? 1:0},
+                set:{m.adjustWalk(faces:$0==1)}))
+            let rates=[4,6,8,10,12]
+            line("모션 속도",rates.map{"\($0) FPS"},Binding(get:{rates.firstIndex(of:m.info.motionFps) ?? 2},set:{i in
+                if rates.indices.contains(i){m.motionSpeed(rates[i])}
+            }))
+            Divider().padding(.vertical,3)
+            HomeLocation(day:m.day) {
+                percent("집 크기",\.homePercent,65...180){m.adjustWalk(home:$0)}
             }
-            Divider().padding(.vertical,4)
+            Divider().padding(.vertical,3)
             HStack {
-                Text("앱 전체").font(.headline)
+                Text("앱 전체").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("창 블랙리스트…"){rules.open()}
                     .tint(nil as Color?)
                     .accessibilityIdentifier("window-exclusions")
                     .sheet(isPresented:$rules.presented){WindowRuleSheet(rules:rules).tint(teal)}
             }
-            let rates=[4,6,8,10,12]
-            line("모션 속도",rates.map{"\($0) FPS"},Binding(get:{rates.firstIndex(of:m.pet.fps) ?? 2},set:{i in
-                if rates.indices.contains(i){m.motionSpeed(rates[i])}
-            }))
             HStack(spacing:20){
                 Toggle("클릭과 드래그",isOn:Binding(get:{m.info.drag},set:{v in
                     m.engine.send(14,[v ? 1:0]);m.refresh()
@@ -138,7 +106,41 @@ struct WalkControl:View{
                     m.engine.send(24,[v ? 1:0]);m.refresh()
                 }))
             }.padding(.vertical,3)
-            Spacer(minLength:0)
+            HStack(spacing:12) {
+                Toggle("자동 업데이트",isOn:Binding(get:{m.info.autoUpdate},set:m.setAutoUpdate))
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("automatic-update")
+                Text("켜면 실행할 때 새 버전을 설치하고 다시 시작해요.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+        }
+    }
+}
+private struct HomeLocation<SizeControl:View>:View {
+    @ObservedObject var day:DayController
+    @ViewBuilder var sizeControl:()->SizeControl
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("집").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Toggle("집 표시",isOn:Binding(get:{day.homeVisible},set:{day.setHomeVisible($0)}))
+                    .accessibilityIdentifier("home-visible")
+            }
+            sizeControl()
+            HStack {
+                Text("집 위치").frame(width:86,alignment:.leading)
+                Picker("집 위치",selection:Binding(get:{day.homeMoved ? 0:day.homeSide},set:{side in
+                    if side != 0 {day.setHome(side:side,visible:true)}
+                })) {
+                    Text("왼쪽").tag(-1)
+                    if day.homeMoved {Text("자유 위치").tag(0).disabled(true)}
+                    Text("오른쪽").tag(1)
+                }.labelsHidden().pickerStyle(.segmented).accessibilityIdentifier("home-location")
+            }
+            Text("집 위치와 표시는 이번 실행에만 적용돼요.")
+                .font(.caption).foregroundStyle(.secondary).padding(.leading,94)
         }
     }
 }
@@ -196,7 +198,15 @@ struct Account:View{
 
     var body:some View{
         VStack(alignment:.leading,spacing:9){
-            HStack{Text("오프라인 샘플").font(.headline);Spacer();Button("한 명"){m.samples(1)};Button("두 명"){m.samples(2)}}
+            HStack(spacing:6){
+                Text("오프라인 샘플").font(.headline)
+                Spacer(minLength:4)
+                ForEach(1...WalkPacket.maxPets,id:\.self){n in
+                    Button("\(n)명"){m.samples(n)}
+                        .help("샘플 로봇 \(n)명으로 산책")
+                        .accessibilityIdentifier("sample-\(n)")
+                }
+            }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:9){
@@ -226,20 +236,33 @@ struct Account:View{
                             Text("산책을 시작한 뒤 이 화면에서 플레이 중인 캐릭터를 제외할 수 있어요.").font(.caption).foregroundStyle(.secondary)
                         }
                         Divider()
-                        HStack{
+                        HStack {
                             Text("산책할 캐릭터").font(.headline)
-                            Text("선택 \(m.choices.count) / 2").font(.caption).foregroundStyle(.secondary)
+                            Text("레벨 순으로 최대 10명 표시").font(.caption).foregroundStyle(.secondary)
                         }
-                        ForEach(m.info.names.indices,id:\.self){i in
-                            Toggle(m.info.names[i],isOn:Binding(get:{m.choices.contains(i)},set:{v in if v{m.choices.insert(i)}else{m.choices.remove(i)}})).disabled(!m.choices.contains(i) && m.choices.count>=2)
+                        ForEach(Array(m.info.names.prefix(m.rosterIndices.count).enumerated()),id:\.offset){i,label in
+                            let full = !m.choices.contains(i) && m.choices.count>=WalkPacket.maxPets
+                            Toggle(label,isOn:Binding(get:{m.choices.contains(i)},set:{m.choose(i,$0)}))
+                                .disabled(full || m.info.busy)
+                                .fixedSize(horizontal:false,vertical:true)
+                                .help(full ? "다른 캐릭터를 선택하려면 먼저 한 명을 해제해 주세요.":label)
+                                .accessibilityIdentifier("roster-\(i)")
                         }
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,10)
             }
             if !m.info.names.isEmpty {
-                HStack {
-                    Button(m.keepingGameSelection ? "내 캐릭터로 돌아가기":"선택한 캐릭터로 산책"){m.useRoster()}
-                        .buttonStyle(.borderedProminent).disabled(m.choices.isEmpty)
+                VStack(alignment:.leading,spacing:5) {
+                    HStack {
+                        Button(m.keepingGameSelection ? "내 캐릭터로 돌아가기":"선택한 캐릭터로 산책"){m.useRoster()}
+                            .buttonStyle(.borderedProminent).disabled(!m.canUseRoster)
+                            .accessibilityIdentifier("walk-roster")
+                        Text("선택 \(m.choices.count) / \(WalkPacket.maxPets)")
+                            .font(.callout.monospacedDigit()).accessibilityIdentifier("roster-count")
+                        if m.choices.count==WalkPacket.maxPets {
+                            Text("바꾸려면 먼저 한 명을 해제해 주세요.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if m.info.presence?.active==true && !m.keepingGameSelection {
                         Text("선택을 바꾸면 플레이 중인 캐릭터 제외를 해제해요.").font(.caption).foregroundStyle(.secondary)
                     }

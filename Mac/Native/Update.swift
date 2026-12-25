@@ -40,19 +40,49 @@ final class PetUpdater:ObservableObject {
     private var poll:Timer?
     private var cancelling=false
     private var quitting=false
+    private var awaitingNotice:Bool
+    private var automaticDownload=false
     private let app=Bundle.main.bundleURL
-    init(_ runtime:Runtime,isolated:Bool){self.runtime=runtime;self.isolated=isolated}
+    init(_ runtime:Runtime,isolated:Bool,automaticAtLaunch:Bool){
+        self.runtime=runtime;self.isolated=isolated
+        // Only the original launch may opt in. A just-installed or reverted
+        // bundle can show the badge without ever starting an install loop.
+        let args=CommandLine.arguments
+        awaitingNotice=automaticAtLaunch && !isolated && !args.contains("--update-receipt") &&
+            !args.contains("--update-reverted") && !args.contains("--qa")
+    }
 
+    func startupNotice(_ version:String?) {
+        // nil is pending or unavailable. An empty result is a completed
+        // check. Consume it once, before any potentially failing work.
+        guard awaitingNotice,let version else{return}
+        awaitingNotice=false
+        guard !version.isEmpty,!ControlRoom.version.isEmpty,
+              version.compare(ControlRoom.version,options:.numeric) == .orderedDescending else{return}
+        begin(automatic:true)
+    }
+    func disableAutomatic() {
+        awaitingNotice=false
+        if automaticDownload {cancel()}
+    }
     func press(){
-        guard !installing else{return}
-        if busy {cancelling=true;runtime.send(27);label="취소 중";return}
+        awaitingNotice=false
+        if busy {cancel();return}
+        begin(automatic:false)
+    }
+    private func cancel(){
+        guard busy,!cancelling else{return}
+        cancelling=true;runtime.send(27);label="취소 중"
+    }
+    private func begin(automatic:Bool){
+        guard !busy,!installing,!quitting else{return}
         let parent=app.deletingLastPathComponent()
         guard !app.path.contains("/AppTranslocation/"),FileManager.default.isWritableFile(atPath:parent.path) else{
             note="쓰기 가능한 폴더로 앱을 옮겨 주세요.";return
         }
         guard let data=try? JSONEncoder().encode([ControlRoom.version,parent.path]),
               runtime.send(25,[],String(decoding:data,as:UTF8.self))==1 else{note="확인 실패 · 다시 시도";return}
-        note="";busy=true;cancelling=false;label="확인 중"
+        note="";automaticDownload=automatic;busy=true;cancelling=false;label="확인 중"
         let timer=Timer(timeInterval:0.2,repeats:true){ [weak self] _ in self?.read() }
         poll=timer
         RunLoop.main.add(timer,forMode:.common)
@@ -60,21 +90,24 @@ final class PetUpdater:ObservableObject {
     }
 
     func finishBeforeQuit()->Bool{
+        awaitingNotice=false;quitting=true
         guard busy else{return false}
-        quitting=true;cancelling=true;runtime.send(27)
+        cancel()
         return true
     }
     func stop(){
+        awaitingNotice=false;quitting=true
         poll?.invalidate();poll=nil
-        if busy {runtime.send(27)}
+        cancel()
     }
     private func read(){
+        guard busy else{return}
         let result=runtime.updateStatus()
         if result?.State=="busy" {
             if !cancelling,let value=result?.Text,label != value {label=value}
             return
         }
-        poll?.invalidate();poll=nil;busy=false;label="업데이트"
+        poll?.invalidate();poll=nil;automaticDownload=false;busy=false;label="업데이트"
         defer {if quitting {NSApp.reply(toApplicationShouldTerminate:true)}}
         guard let result else{note="확인 실패 · 다시 시도";return}
         guard result.State=="ready" else{note=cancelling ? "" : result.Text;return}
@@ -107,7 +140,11 @@ final class PetUpdater:ObservableObject {
         guard id.count==32,id.allSatisfy({$0.isHexDigit}) else{return}
         let stage=app.deletingLastPathComponent().appendingPathComponent(".maple-pet-"+id)
         let file=stage.appendingPathComponent("ready")
-        guard (try? Data(ControlRoom.version.utf8).write(to:file,options:.withoutOverwriting)) != nil else{return}
+        // A legacy installer waits for its actual bundle number (e.g. 1.23.1).
+        // Release lookup and the visible version use the Partner line instead.
+        let installed=ControlRoom.bundleVersion
+        guard !installed.isEmpty,
+              (try? Data(installed.utf8).write(to:file,options:.withoutOverwriting)) != nil else{return}
         note="업데이트 완료"
     }
 }

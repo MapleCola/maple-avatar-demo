@@ -24,6 +24,7 @@ struct Desktop {
     var qaGameWindows=Set<Int>() {didSet {nextRead=0}}
     var qaCoverClick:CGPoint?
     var qaFrontOwner:pid_t? {didSet {nextRead=0}}
+    var qaKeepFront=false {didSet {nextRead=0}}
     #else
     private let qaIdle:Double?=nil
     #endif
@@ -37,12 +38,30 @@ struct Desktop {
     private var empty=0
     private(set) var clipScene=GameClip.Scene()
     var gameCover:[CGRect] {clipScene.gameCover}
+    private(set) var externalFront:GameClip.Token?
+    private(set) var hasInventory=false
+    var menuCover:[CGRect] {clipScene.baseCover.map {flip($0,ceiling)}}
+    mutating func protectActivity(_ token:GameClip.Token?) {
+        guard token != clipScene.activity else{return}
+        clipScene.protect(token)
+        nextRead=0
+    }
+    // In an isolated check, only the app's own mock windows are enumerated.
+    // The inspector, overlay panels, home and menu can never be targets.
+    func external(_ window:GameClip.Window)->Bool {
+        window.normal && window.displayLevel && window.id>0 && window.owner>0 &&
+        window.id != inspector && window.id != wall && !ownIDs.contains(window.id) &&
+        (synthetic || window.owner != getpid())
+    }
     var mousePosition:CGPoint?
     var ignoreCoverClick=false
     private var leftDown=true
     private var click:Int?
     private var activation:pid_t?
     private(set) var activeWindow=0
+    // One-based index in the native geometry packet, not the filtered list
+    // of drawable windows. Even an excluded window with ID 0 has geometry.
+    private var frontSlot=0
     private var pressed:GameClip.Token?
     private var priorPoint:CGPoint?
     private var moving=[GameClip.Token:Double]()
@@ -54,14 +73,19 @@ struct Desktop {
         nextRead=0
     }
 
-    private func frontOwner()->pid_t? {
+    private func frontRequest()->(owner:pid_t?,keep:GameClip.Token?) {
         #if QA
-        if synthetic {return qaFrontOwner}
+        if synthetic {return qaKeepFront ? (nil,clipScene.foreground):(qaFrontOwner,nil)}
         #endif
-        guard !synthetic,!rising.isolated,
-              let pid=NSWorkspace.shared.frontmostApplication?.processIdentifier,pid>0 else{return nil}
-        if pid==getpid() && NSApp.keyWindow?.windowNumber != inspector {return nil}
-        return pid
+        guard !synthetic,!rising.isolated else{return (nil,nil)}
+        // A tray or nonactivating panel can briefly own keyboard focus.
+        // Keep the previous document only while that exact window survives.
+        guard let pid=NSWorkspace.shared.frontmostApplication?.processIdentifier,pid>0 else {
+            return (nil,clipScene.foreground)
+        }
+        if pid==getpid() && NSApp.keyWindow?.windowNumber != inspector &&
+            NSApp.keyWindow?.sheetParent?.windowNumber != inspector {return (nil,clipScene.foreground)}
+        return (pid,nil)
     }
 
     private func visibleWindows()->[[String:Any]]? {
@@ -94,7 +118,7 @@ struct Desktop {
     }
 
     private func fixed(_ w:GameClip.Window)->Bool {
-        w.game || w.excluded || (w.displayLevel && work.contains(where:{!$0.isEmpty && w.frame.contains($0)}))
+        clipScene.protected(w) || w.excluded || (w.displayLevel && work.contains(where:{!$0.isEmpty && w.frame.contains($0)}))
     }
 
     private mutating func trackMasks(_ stack:[GameClip.Window],_ now:Double) {
@@ -111,7 +135,7 @@ struct Desktop {
         if !moving.isEmpty {moving=moving.filter {key,t in now<t && stack.contains(where:{$0.token==key})}}
         for w in stack where fixed(w) {
             let prior=clipScene.windows.first(where:{$0.token==w.token})
-            if prior.map({$0.frame != w.frame}) ?? w.game {moving[w.token]=now+0.2}
+            if prior.map({$0.frame != w.frame}) ?? clipScene.protected(w) {moving[w.token]=now+0.2}
         }
     }
 
@@ -160,7 +184,7 @@ struct Desktop {
             if fixed(old) != fixed(updated) {scanAt=0}
             windows[i]=updated;changed=true;moving[key]=now+0.2
         }
-        if changed {clipScene.update(windows)}
+        if changed {clipScene.update(windows,foreground:clipScene.foreground)}
     }
 
     mutating func update(_ engine:Runtime,_ now:Double,_ resting:Bool,_ force:Bool=false) {
@@ -187,6 +211,7 @@ struct Desktop {
         }
         let screens=NSScreen.screens
         guard let primary=screens.first else{
+            hasInventory=false;externalFront=nil
             engine.send(2)
             scanAt=0;nextRead=now+(resting ? 0.25:0.15)
             return
@@ -207,6 +232,7 @@ struct Desktop {
             previous[2] != d[2] || !previous[8..<d.count].elementsEqual(d.dropFirst(8))
         if refresh {
             scans+=1
+            hasInventory=false;externalFront=nil
             guard let list=visibleWindows() else{
                 if rising.id != 0 {rising.scan(nil,now,resting);engine.send(42)}
                 engine.send(2)
@@ -219,8 +245,9 @@ struct Desktop {
             awaitingRear=false
             var panel:RisingWindow.Panel?
             var primaryPopup=0
-            var front=list.isEmpty ? nil:frontOwner()
-            activeWindow=0
+            let front=frontRequest()
+            var focus:GameClip.Token?
+            activeWindow=0;frontSlot=0
             var stack=[GameClip.Window]()
             var count=0,above=0
             let popup=Int(CGWindowLevelForKey(.popUpMenuWindow))
@@ -263,31 +290,34 @@ struct Desktop {
                 #if QA
                 if qaGameWindows.contains(id) {policy=(policy.excluded || WindowExclusions.blockGame,true,policy.manual)}
                 #endif
-                // A clear click-through helper can span a whole display.
-                // Do not let it claim the screen, hide the active window or
-                // terminate the scan before the real windows underneath.
-                if level==0 && !hit && !policy.manual && !policy.game &&
-                   (full || work.contains(where:{r.contains($0)})) {
+                // A clear helper can also be smaller than the display. Keep
+                // it out of both the visible stack and the engine's seat
+                // probes so a visible room accepts the same drop at any size.
+                if level==0 && !hit && !policy.manual && !policy.game {
                     #if QA
                     traceWindow?(id,level,r,"pass-through")
                     #endif
                     continue
                 }
+                var activity=false
                 if (policy.game || policy.manual || supports || full || level>0), let pid=item[kCGWindowOwnerPID as String] as? pid_t {
-                    stack.append(.init(id:id,owner:pid,frame:r,game:policy.game,normal:level==0 && id != inspector,
-                                       excluded:policy.manual,displayLevel:level==0))
+                    let window=GameClip.Window(id:id,owner:pid,frame:r,game:policy.game,normal:level==0 && id != inspector,
+                                               excluded:policy.manual,displayLevel:level==0)
+                    stack.append(window)
+                    if focus==nil && hit && level==0 && (synthetic || pid != getpid() || id==inspector) &&
+                        (front.owner==pid || front.keep==window.token) {
+                        focus=window.token
+                        frontSlot=count+1
+                        if external(window) {externalFront=window.token}
+                    }
+                    activity=window.token==clipScene.activity
                 }
-                let excluded=supports && policy.excluded
+                let excluded=supports && (policy.excluded || activity)
                 if excluded {supports=false}
                 // No Accessibility permission. Use only the frontmost app's
                 // first interactive normal window in the existing z-order.
                 // A full-size or excluded front window consumes this slot too.
-                if level==0 && (full || excluded || supports),let pid=front,
-                   (synthetic || pid != getpid() || id==inspector),
-                   item[kCGWindowOwnerPID as String] as? pid_t==pid {
-                    front=nil
-                    if supports {activeWindow=id}
-                }
+                if frontSlot==count+1 && supports {activeWindow=id}
                 #if QA
                 traceWindow?(id,level,r,excluded ? "excluded" : id==activeWindow ? "active" : supports ? "support" : full ? "full" : level>0 ? "raised" : "pass-through")
                 #endif
@@ -305,11 +335,13 @@ struct Desktop {
             trackMasks(stack,now)
             clipScene.work=work
             clipScene.displays=screens.map{flip($0.frame,ceiling)}
-            clipScene.update(stack,clickedID:click,activeOwner:activation)
+            clipScene.update(stack,clickedID:click,activeOwner:activation,foreground:focus)
+            hasInventory=true
             click=nil;activation=nil
             d[3]=Double(count);frontCount=count;previous=d
             empty=count==0 ? min(4,empty+1) : 0
-            let quiet=gameCover.isEmpty && (clipScene.fixedCover.isEmpty || idle>0.35 && !down)
+            let quiet=gameCover.isEmpty && clipScene.foreground==nil &&
+                (clipScene.fixedCover.isEmpty || idle>0.35 && !down)
             scanAt=now+(resting && quiet ? 0.8 : count>0 ? 0.149 : 0.18*Double(max(1,empty)))
         }else{
             d=previous
@@ -323,7 +355,11 @@ struct Desktop {
         }
         d.append(Double(surfaceRevision))
         if rising.id != 0 {d.append(contentsOf:rising.packet)}
-        if activeWindow != 0 {d.append(Double(activeWindow))}
+        if frontSlot>0 {
+            // "FRON": active boarding exclusion plus an explicit geometry
+            // slot. The popup trailer and older active-ID form stay distinct.
+            d += [Double(activeWindow),-0x46524F4E,Double(frontSlot)]
+        }
         engine.send(2,d)
         nextRead=now+(resting ? 0.25:0.15)
     }
@@ -357,6 +393,7 @@ final class SpriteView:NSView {
     var origin=CGPoint.zero
     var rail=Rungs()
     var gameMask=[CGRect]()
+    var hitBody:CGRect?
     var onMouse:((Int32,CGPoint)->Bool)?
     private func at(_ e:NSEvent)->CGPoint {
         let p=window?.convertPoint(toScreen:e.locationInWindow) ?? (synthetic ? e.locationInWindow:NSEvent.mouseLocation)
@@ -375,7 +412,7 @@ final class SpriteView:NSView {
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
     private func covered(_ event:NSEvent)->Bool {
         let point=convert(event.locationInWindow,from:nil)
-        return gameMask.contains(where:{$0.contains(point)})
+        return hitBody?.contains(point)==false || gameMask.contains(where:{$0.contains(point)})
     }
     override func mouseDown(with event:NSEvent){
         guard !covered(event) else{return}
@@ -406,6 +443,10 @@ final class SpriteView:NSView {
         }
         if rail.kind>0 {
             let g=rail
+            // The first rung has a centered stroke. Confine even the half
+            // stroke and the last twist to the gap below the window.
+            c.saveGState()
+            c.clip(to:CGRect(x:0,y:g.start,width:bounds.width,height:max(0,g.bottom-g.start)))
             func line(_ a:CGFloat,_ b:CGFloat,_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ color:NSColor) {
                 c.setStrokeColor(color.cgColor);c.setLineWidth(width*z);c.move(to:CGPoint(x:a,y:b));c.addLine(to:CGPoint(x:x,y:y));c.strokePath()
             }
@@ -422,6 +463,7 @@ final class SpriteView:NSView {
                     y+=g.step
                 }
             }
+            c.restoreGState()
         }
         c.interpolationQuality = .none
         c.translateBy(x:origin.x,y:origin.y+100*z)
@@ -438,7 +480,7 @@ final class Overlay {
     let host=FloatPanel(), sprite=SpriteView()
     var accepting=false
     private var passage=GameClip.Passage()
-    private var lastTicket:Int?
+    private(set) var ticket:Int?
     private var popupRide=GameClip.PopupRide()
     private(set) var passingBehind=false
     private var partialCover=0
@@ -450,52 +492,77 @@ final class Overlay {
     init(_ lane:Int) {
         self.lane=lane
         host.contentView=sprite
-        host.title="메이플 펫 \(lane+1)"
+        host.title="메이플 파트너 \(lane+1)"
     }
     func hide(){
         sprite.releaseMouse()
+        ticket=nil
         if host.isVisible {host.orderOut(nil)}
         sprite.texture=nil;sprite.key=0
-        sprite.gameMask=[]
+        sprite.gameMask=[];sprite.hitBody=nil
         passingBehind=false;passage=GameClip.Passage();popupRide=GameClip.PopupRide()
         host.ignoresMouseEvents=true;accepting=false
     }
     func update(_ d:[Double],_ engine:Runtime,_ top:CGFloat,_ pointer:CGPoint,
                 gameCover:[CGRect]=[],scene:GameClip.Scene?=nil,popup:CGRect?=nil,popupID:Int=0,
                 behindWithoutExit:Bool=true,ticket:Int?=nil) {
-        let k=lane*24
+        let k=WalkPacket.body(lane)
+        guard d.count>=k+24 else{hide();return}
         let key=d[k]
         if key==0{if sprite.key != 0 || sprite.held || host.isVisible {hide()};return}
         let x=d[k+1], y=d[k+2], z=d[k+3],right=d[k+4] != 0
         let box=CGRect(x:d[k+5],y:d[k+6],width:d[k+7],height:d[k+8])
-        guard box.width>0 && box.height>0 && box.width<8000 && box.height<8000 else{hide();return}
+        guard z>0 && z.isFinite && box.width>0 && box.height>0 && box.width<8000 && box.height<8000 else{hide();return}
         let origin=CGPoint(x:x-box.minX,y:y-box.minY)
         let rail = d[k+10]==0 ? Rungs():Rungs(kind:Int(d[k+10]),x:d[k+11]-box.minX,start:d[k+12]-box.minY,bottom:d[k+13]-box.minY,rung:d[k+14]-box.minY,step:d[k+15])
-        let ink=78+4*lane
+        let ink=WalkPacket.ink(lane)
         let body=d.count>=ink+4 && d[ink+2]>0 && d[ink+3]>0 ?
             CGRect(x:d[ink],y:d[ink+1],width:d[ink+2],height:d[ink+3]):box
-        if let ticket,ticket != lastTicket {passage=GameClip.Passage();lastTicket=ticket;popupRide=GameClip.PopupRide()}
+        let current=ticket ?? (d.count>=WalkPacket.ticketCount ? Int(exactly:d[WalkPacket.ticket(lane)]):nil)
+        if current != self.ticket {
+            // Never transfer AppKit's pending drag or click to a new walker
+            // that reused the same panel between display ticks.
+            sprite.releaseMouse()
+            passage=GameClip.Passage()
+            popupRide=GameClip.PopupRide()
+            self.ticket=current
+        }
         // On a narrow ledge the two reachable extremes can be much closer
         // than the edges of the screen. During a transfer they may be unknown.
-        let edge=88+lane*2
-        let room=d.count>=94 && d[edge].isFinite && d[edge+1].isFinite ?
+        let edge=WalkPacket.bounds(lane),ground=WalkPacket.support(lane)
+        let extended=d.count>=94 && d.count>ground
+        let room=extended && d[edge].isFinite && d[edge+1].isFinite ?
             GameClip.Room(left:d[edge],right:d[edge+1]):nil
-        let support=Int(d.count>=94 ? d[92+lane]:d[k+21])
+        let support=Int(extended ? d[ground]:d[k+21])
         let held=sprite.held || d[k+18]==6 // TravelMode.Held
-        var cover=scene.map {passage.regions($0,body:body,support:support,held:held,
+        let onLedge=GameClip.onLedge(support,ground:d[k+21],mode:d[k+18],guide:d[k+10])
+        var cover=scene.map {passage.regions($0,body:body,support:support,held:held,onLedge:onLedge,
                                              room:room,behindWithoutExit:behindWithoutExit)} ?? gameCover
+        // Use the room's depth while on its steps. Even a window that has
+        // never moved must cover seated bodies, thoughts and hit testing.
+        let indoors = !held && d.count>WalkPacket.indoor(lane) && d[WalkPacket.indoor(lane)]==1
+        if indoors,let scene {
+            for window in scene.windows where window.frame.intersects(box) && !cover.contains(window.frame) {
+                cover.append(window.frame)
+            }
+        }
         let riding=d[k+18]==1 && (support==popupID || d[k+21]==Double(popupID)) ? popupID:0
         if popupRide.masks(popupID,riding:riding,held:held),let popup {cover.append(popup)}
         passingBehind = !held && cover.contains(where:{!body.intersection($0).isEmpty})
-        partialCover=passingBehind && popup==nil ? (scene.map {passage.partialCover($0,body:body)} ?? 0):0
-        let mask=GameClip.localMask(cover,in:box)
+        partialCover=passingBehind && !indoors && popup==nil ? (scene.map {passage.partialCover($0,body:body)} ?? 0):0
+        let hideThought=d.count>WalkPacket.thought(lane) && d[WalkPacket.thought(lane)]==1 && GameClip.fullyCovered(body,by:cover)
+        let mask=hideThought ? [CGRect(origin:.zero,size:box.size)]:GameClip.localMask(cover,in:box)
+        sprite.hitBody=body.offsetBy(dx:-box.minX,dy:-box.minY)
         let redraw=sprite.gameMask != mask || sprite.key != key || sprite.origin != origin || sprite.z != z || sprite.right != right || sprite.rail != rail || box.size != last.size
-        if sprite.key != key {sprite.texture=engine.texture(key,lane);sprite.key=key}
+        if sprite.key != key {
+            guard let t=engine.texture(key,WalkPacket.image(lane)) else{hide();return}
+            sprite.texture=t;sprite.key=key
+        }
         if redraw {sprite.gameMask=mask;sprite.origin=origin;sprite.z=z;sprite.right=right;sprite.rail=rail;sprite.needsDisplay=true}
         let hitX=Int(floor(150+(pointer.x-x)/z))
         let hitY=Int(floor(200+(pointer.y-y)/z))
         // A drag already owned by the pet must reach mouseUp, even fully hidden.
-        let handle=sprite.held || (d[k+9]>0 && box.contains(pointer) && !cover.contains(where:{$0.contains(pointer)}) &&
+        let handle=sprite.held || (d[k+9]>0 && body.contains(pointer) && !cover.contains(where:{$0.contains(pointer)}) &&
                                    sprite.texture?.opaque(x:right ? 299-hitX:hitX,y:hitY)==true)
         if accepting != handle {host.ignoresMouseEvents = !handle;accepting=handle}
         if box != last || top != lastCeiling || !host.isVisible {

@@ -7,7 +7,7 @@ internal static partial class Checks
     {
         foreach(bool climbing in new[]{false,true}) {
             var w=Layout12();
-            w.Windows=climbing ? [w.Edge(101,1100,69,1210,950)] : [w.Edge(102,0,1220,3439,150)];
+            w.Windows=climbing ? [w.Edge(101,1100,306,1210,713)] : [w.Edge(102,0,1220,3439,150)];
             var h=new Hiker(w);
             h.Actor.Options=new(true,8,Intensity.High,climbing?Intensity.Off:Intensity.High,
                 Intensity.Off,climbing?Intensity.High:Intensity.Off);
@@ -116,7 +116,7 @@ internal static partial class Checks
                 var w=Layout12();
                 w.Windows=layout switch {
                     2=>[w.Edge(101,0,1220,3439,150)],
-                    3=>[w.Edge(102,1100,69,1210,950)],
+                    3=>[w.Edge(102,1100,306,1210,713)],
                     _=>[]
                 };
                 var h=new Hiker(w,seed:seed,images:cache);
@@ -127,6 +127,7 @@ internal static partial class Checks
                 for(int frame=0;frame<12000;frame++) {
                     var before=h.At.Foot.Mode;
                     var r=h.Tick();
+                    if(layout==3)RepeatVerticalTrip(w,r);
                     if(!h.Actor.CanWalk && h.Actor.Walked>0 ||
                        !h.Actor.CanJump && r.Foot.Mode is TravelMode.Skip or TravelMode.Prepare or TravelMode.Jump ||
                        !h.Actor.CanClimb && (r.Climbing.HasValue || h.Actor.Rail.HasValue) ||

@@ -15,15 +15,19 @@ internal readonly record struct CoverPolicy(bool Game,bool Excluded)
     public bool Blocks(bool blockGame) => Excluded || Game && blockGame;
     public CoverPolicy ForOwner(uint owner,uint selectedOwner) =>
         owner!=0 && owner==selectedOwner ? this with {Excluded=true} : this;
+    // A genuinely focused app may use a custom title bar, WS_POPUP or a
+    // per-pixel layered surface. Protect its DWM bounds conservatively.
+    public static bool CanFocus(int style,int extended) =>
+        (style&0x40000000)==0 && (extended&0x08000000)==0;
 
     // LWA_ALPHA is uniform. A colour key or per-pixel transparency gives us
     // no evidence that the whole rectangle belongs to a visible app.
-    public bool AcceptLayer(bool global,byte alpha,uint flags,out bool needsFullWindow)
+    public bool AcceptLayer(bool global,byte alpha,uint flags,out bool needsFullWindow,bool active=false)
     {
         needsFullWindow=false;
         bool uniform=global && (flags&2)!=0;
         if (uniform && alpha<11) return false;
-        if (Game || Excluded) return true;
+        if (Game || Excluded || active) return true;
         if (!global || (flags&1)!=0) return false;
         needsFullWindow=uniform && alpha<255;
         return true;
@@ -33,9 +37,9 @@ internal readonly record struct CoverPolicy(bool Game,bool Excluded)
 // A cover may hide another window without itself being a walking surface or
 // an eligible event (for example a maximized window with no way around it).
 internal readonly record struct CoverWindow(nint Id,uint Owner,Rect Bounds,bool Game=false,bool Ordinary=true,
-    bool Maximized=false,bool Excluded=false,Rect Monitor=default)
+    bool Maximized=false,bool Excluded=false,Rect Monitor=default,bool Active=false)
 {
-    public bool Priority => Maximized || Excluded;
+    public bool Priority => Maximized || Excluded || Active;
     public Rect Mask => Maximized && Monitor.Width>0 && Monitor.Height>0 ? Monitor : Bounds;
 
     // Work may end before a side or bottom taskbar. Once a window owns
@@ -72,6 +76,9 @@ internal sealed class WindowPassage
     private readonly List<GameLayer> layers=new();
     private readonly List<Rect> exposure=new();
     private Rect[] cuts=[];
+    // Context menus still use the ordinary protected regions. The room and
+    // its occupants are lower than all apps, not a new desktop-wide rule.
+    internal Rect[] MenuCuts => cuts;
     private Rect lastInk=Rect.Empty;
     private nint front;
     private bool initialized;
@@ -81,20 +88,29 @@ internal sealed class WindowPassage
     public nint PartialCover { get; private set; }
 
     public Rect[] Update(IReadOnlyList<CoverWindow> windows,nint foreground,Rect ink,nint support=0,bool held=false,
-        nint clicked=0,PassageRoom? room=null,bool behindWithoutExit=true)
+        nint clicked=0,PassageRoom? room=null,bool behindWithoutExit=true,Rect[]? indoorCuts=null,
+        bool onSupport=true)
     {
         bool changed=layers.Count!=windows.Count, any=false;
         nint candidate=0;
         bool multiple=false;
+        bool reachedSupport=false;
         Passing=false;
         current.Clear();
         for (int i=0;i<windows.Count;i++)
         {
             var window=windows[i];
+            // The pet stands above its physical support in this front-to-back
+            // list. Only earlier ordinary windows may cover it. Keep every
+            // layer for game visibility and always refresh the passage history.
+            if(onSupport && support!=0 && window.Id==support)reachedSupport=true;
             var key=(window.Id,window.Owner);
             bool known=previous.TryGetValue(key,out var old);
             bool behind=false;
-            if (!held && window.Ordinary && !window.Game && !window.Priority && window.Id!=0 &&
+            // Track an ordinary pass independently so a change of focus
+            // mid-crossing does not pop the pet in front of the old window.
+            if (!reachedSupport && indoorCuts==null && !held && window.Ordinary && !window.Game &&
+                !window.Maximized && !window.Excluded && window.Id!=0 &&
                 window.Id!=support && GameMask.Overlaps(window.Bounds,ink))
             {
                 if (room?.HasExit(window.Bounds)==false)
@@ -133,17 +149,18 @@ internal sealed class WindowPassage
         if (layers.Count>windows.Count) layers.RemoveRange(windows.Count,layers.Count-windows.Count);
         if (!any) cuts=[];
         else if (changed) cuts=GameMask.Visible(layers);
-        ClassifyBody(ink);
-        PartialCover=OverlapsBody && !CoversBody && !multiple ? candidate : 0;
+        var effective=indoorCuts ?? cuts;
+        ClassifyBody(ink,effective);
+        PartialCover=indoorCuts==null && OverlapsBody && !CoversBody && !multiple ? candidate : 0;
         (previous,current)=(current,previous);
         // GetForegroundWindow may report a transient zero during activation.
         if (foreground!=0) front=foreground;
         initialized=true;
         lastInk=ink;
-        return cuts;
+        return effective;
     }
 
-    private void ClassifyBody(Rect ink)
+    private void ClassifyBody(Rect ink,Rect[] cuts)
     {
         OverlapsBody=CoversBody=false;
         foreach (var cut in cuts)
@@ -215,7 +232,7 @@ internal static class GameMask
             if (!layer.Game || !Valid(layer.Bounds)) continue;
             int first=result.Count;
             result.Add(layer.Bounds);
-            // Explicit exclusions and maximized monitors are always in
+            // Focus, explicit exclusions and maximized monitors are always in
             // front of the pet, even beneath a smaller foreground window.
             // Keep native Z order within each group and avoid duplicate cuts.
             for (int j=0; j<frontToBack.Count && result.Count>first; j++)

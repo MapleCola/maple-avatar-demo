@@ -427,18 +427,18 @@ internal interface IScheduleSource : IDisposable
     Task<ScheduleData> Read(CancellationToken token);
 }
 
-internal sealed class SchedulerSource(PetSpec spec, Nexon? injected = null) : IScheduleSource
+internal sealed class SchedulerSource(PetSpec spec, Nexon? injected = null, Nexon.RequestPool? requests = null) : IScheduleSource
 {
     private Nexon? client = injected;
     internal bool CompleteSample { get; set; }
     public Task<ScheduleData> Read(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (spec.Character is { } real) return (client ??= new Nexon()).ReadScheduler(real, token);
-        return Task.FromResult(Sample(spec.Violet, CompleteSample));
+        if (spec.Character is { } real) return (client ??= new Nexon(requests: requests)).ReadScheduler(real, token);
+        return Task.FromResult(Sample(spec.SampleIndex % 2 != 0, CompleteSample));
     }
 
-    // Both offline pets use the same parser and state machine as a real account.
+    // Offline pets use the same parser and state machine as a real account.
     // No credential, account identifier, or actual player's record is stored here.
     internal static ScheduleData Sample(bool violet, bool complete)
     {

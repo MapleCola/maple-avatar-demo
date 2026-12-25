@@ -8,7 +8,7 @@ struct RisingWindow {
         var rect:CGRect
     }
     private var panel:Panel?
-    private var first:CGPoint?,second:CGPoint?
+    private var grounded=[CGPoint]()
     private var deadline=0.0,next=0.0,observed=0.0
     private var lastCost=0.0,olderCost=0.0
     private var still=0
@@ -26,11 +26,12 @@ struct RisingWindow {
     #endif
 
     mutating func feet(_ data:[Double]) {
-        func foot(_ k:Int)->CGPoint? {
-            guard data.count>k+18,data[k]>0,data[k+18]==0 else{return nil}
-            return CGPoint(x:data[k+1],y:data[k+2])
+        grounded.removeAll(keepingCapacity:true)
+        for lane in 0..<WalkPacket.maxPets {
+            let k=WalkPacket.body(lane)
+            guard data.count>k+18,data[k]>0,data[k+18]==0 else{continue}
+            grounded.append(CGPoint(x:data[k+1],y:data[k+2]))
         }
-        first=foot(0);second=foot(24)
     }
 
     private static func atBottom(_ r:CGRect,_ work:CGRect)->Bool {
@@ -61,13 +62,11 @@ struct RisingWindow {
             return
         }
         let r=found.rect,floor=found.work.maxY
-        func under(_ p:CGPoint?)->Bool {
-            guard let p else{return false}
-            return abs(p.y-floor)<=12 && p.x>=r.minX && p.x<=r.maxX
-        }
         close()
         panel=found;observed=now
-        if !resting && floor-r.minY<=12 && (under(first) || under(second)) {
+        if !resting && floor-r.minY<=12 && grounded.contains(where:{
+            abs($0.y-floor)<=12 && $0.x>=r.minX && $0.x<=r.maxX
+        }) {
             eligible=true;deadline=now+0.4;next=now+0.022
         }
     }

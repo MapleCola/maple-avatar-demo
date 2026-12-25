@@ -13,6 +13,11 @@ final class Inspection {
     var windowCheck=WindowRuleCheck()
     var gameCoverCheck:GameCoverCheck?
     var activeCheck:ActiveWindowCheck?
+    var sixPassed=true
+    var activityMenuPassed=true
+    var dayPassed=true,daySends=0
+    let roomCheck=RoomCheck()
+    let visitCheck=HouseVisitCheck()
     var modes=[Set<Int>(),Set<Int>()]
     var rests=[Set<Int>(),Set<Int>()]
     var seats=[0,0]
@@ -39,7 +44,7 @@ final class Inspection {
         a.desktop.wall=wall.windowNumber;a.desktop.qaIdle=0
         gameCoverCheck=GameCoverCheck(args)
         if args.contains("--active-window") {activeCheck=ActiveWindowCheck()}
-        let dual=args.contains("--two") || gameCoverCheck?.needsSecondWindow==true || activeCheck != nil
+        let dual=args.contains("--two") || args.contains("--day-check") || gameCoverCheck?.needsSecondWindow==true || activeCheck != nil
         let story=args.contains("--story")
         let f=dual ? CGRect(x:work.minX+work.width*0.08,y:work.minY+32,width:work.width*0.40,height:work.height*(story ? 0.32:0.40)).integral :
             CGRect(x:work.minX+work.width*0.24,y:work.minY+18,width:work.width*0.52,height:work.height*0.335).integral
@@ -352,7 +357,9 @@ final class Inspection {
             shot(view,["walk","motion","tasks","account"][second-1])
             if second<4 {a.model.page=second}
             else {
-                verify(a.panel.title=="메이플 펫" && a.model.info.trayNotice,"defaults")
+                verify(a.panel.title=="메이플 파트너" && a.model.info.trayNotice,"defaults")
+                verify(a.item.button?.toolTip=="메이플 파트너" && menuItem("메이플 파트너 종료") != nil &&
+                    NSApp.mainMenu?.items.first?.submenu?.item(withTitle:"메이플 파트너 종료") != nil,"partner menus")
                 a.panel.performClose(nil)
             }
         case 5:
@@ -478,8 +485,32 @@ final class Inspection {
             return
         }
         if let platform {platform.run(self,t);return}
+        if args.contains("--peer-order") {
+            if last<0 && t>0.3 {last=0;verifyPartnerOrder()}
+            return
+        }
         if args.contains("--pull-down") {pullDown(t);return}
         if args.contains("--window-check") {windowCheck.run(self,t);return}
+        if args.contains("--activity-menu") {
+            if last != Int(t) {last=Int(t);checkActivityMenu(last)}
+            return
+        }
+        if args.contains("--day-check") {
+            if last != Int(t) {last=Int(t);checkDay(last)}
+            return
+        }
+        if args.contains("--room-controls") {
+            if last != Int(t) {last=Int(t);roomCheck.run(self,last)}
+            return
+        }
+        if args.contains("--house-visit") {
+            if last != Int(t) {last=Int(t);visitCheck.run(self,last)}
+            return
+        }
+        if args.contains("--six-check") {
+            if last != Int(t) {last=Int(t);checkSix(last)}
+            return
+        }
         if args.contains("--presence-check") {
             if last != Int(t) {last=Int(t);checkPresence(last)}
             return

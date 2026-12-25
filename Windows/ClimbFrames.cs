@@ -56,33 +56,30 @@ internal sealed class ClimbFrames(Library library)
     public bool Ready => Active && Enabled(motion==9) && Air.Frame?.Walkable==true &&
         Frame(0)?.Walkable==true && Frame(1)?.Walkable==true;
 
-    // A service can send a valid PNG containing the default standing pose.
-    // Also allow for equipment outside the normal walking envelope.
-    public FrameRoute? Fit(FrameRoute route,double scale)
+    // The jump is shared by both grips, so it can already rule out a
+    // crest before the selected ladder or rope pictures are requested.
+    public bool FitsKnown(FrameRoute route,double scale)
     {
-        if(!Loaded(route.Rope) || !Enabled(route.Rope)) return null;
-        var slots=library.Groups[route.Rope?9:8];
-        var first=slots[0].Frame!;
-        var second=slots[1].Frame!;
+        if(route.Exit is not {} g || !(scale>0) || route.Rise<80*route.Scale ||
+            route.Top+28*route.Scale>route.Area.Frame.Bottom) return false;
         var work=route.Area.Work;
         double high=work.Top+4*route.Area.Dpi;
-        bool FitsWidth(Frame frame)
+        bool Fits(Frame frame,double foot)
         {
             var b=frame.Bounds;
             double radius=Math.Ceiling(Math.Max(150-b.X,b.X+b.Width-150)*scale);
-            return Math.Min(route.X,route.LandX)-radius>=work.Left &&
+            return foot>=high+Math.Ceiling((200-b.Y)*scale) &&
+                Math.Min(route.X,route.LandX)-radius>=work.Left &&
                 Math.Max(route.X,route.LandX)+radius<=work.Right;
         }
-        if(!FitsWidth(first) || !FitsWidth(second) || !FitsWidth(Jump!)) return null;
-        double minimum=high+Math.Ceiling((200-Math.Min(first.Bounds.Y,second.Bounds.Y))*scale);
-        double jump=high+Math.Ceiling((200-Jump!.Bounds.Y)*scale);
-        if(route.Start-route.Grab<jump) return null;
-        if(route.Exit is { } g && (g.Y-10*route.Scale<jump || route.Top<minimum))
-            route=route with {Exit=null,LandX=route.X};
-        double top=Math.Max(minimum,route.Top);
-        if (route.Start-top<80*route.Scale || top+28*route.Scale>route.Area.Frame.Bottom) return null;
-        return route with {Top=top};
+        if(Jump is {} air && !Fits(air,Math.Min(route.Start-route.Grab,g.Y-10*route.Scale))) return false;
+        foreach(var slot in library.Groups[route.Rope?9:8])
+            if(slot.Frame is {} grip && !Fits(grip,route.Top)) return false;
+        return true;
     }
+    // Require all three pictures and the same clear landing at launch.
+    public FrameRoute? Fit(FrameRoute route,double scale) =>
+        Loaded(route.Rope) && Enabled(route.Rope) && FitsKnown(route,scale) ? route : null;
     public Frame? Frame(int index) => Active ? library.Groups[motion][index].Frame : null;
     public void Fail() => blocked=true;
     public void Retry() => blocked=false;

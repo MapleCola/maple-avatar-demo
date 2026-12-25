@@ -7,19 +7,32 @@ using System.Threading.Tasks;
 namespace Avatar;
 
 // A selection lives only for this process. Never put a key in UI labels or record output.
-internal sealed class PetSpec(Selection? character, bool violet = false)
+internal sealed class PetSpec
 {
-    public Selection? Character => character;
-    public bool Violet => violet;
-    public string Name => character?.Name ?? (violet ? "보라 로봇" : "민트 로봇");
-    public string Caption => character == null ? Name : $"{Name} · {character.World}";
+    public Selection? Character { get; }
+    public int SampleIndex { get; }
+    public bool Violet => SampleIndex == 1;
+    public string Name => Character?.Name ?? Sample.Name(SampleIndex);
+    public string Caption => Character == null ? Name : $"{Name} · {Character.World}";
 
-    public bool Matches(PetSpec other) => character is null
-        ? other.Character is null && Violet == other.Violet
-        : character.Id == other.Character?.Id && character.Key == other.Character.Key
-            && character.Name == other.Character.Name && character.World == other.Character.World;
+    public PetSpec(Selection? character, bool violet = false)
+    {
+        Character = character;
+        SampleIndex = violet ? 1 : 0;
+    }
+    private PetSpec(int sampleIndex) => SampleIndex = sampleIndex;
 
-    public static PetSpec[] Samples(bool pair) => pair ? [new(null), new(null, true)] : [new(null)];
+    public bool Matches(PetSpec other) => Character is null
+        ? other.Character is null && SampleIndex == other.SampleIndex
+        : Character.Id == other.Character?.Id && Character.Key == other.Character.Key
+            && Character.Name == other.Character.Name && Character.World == other.Character.World;
+
+    public static PetSpec[] Samples(bool pair) => Samples(pair ? 2 : 1);
+    public static PetSpec[] Samples(int count)
+    {
+        if (count is < 1 or > MeetingSpace.MaxPets) throw new ArgumentOutOfRangeException(nameof(count));
+        return Enumerable.Range(0, count).Select(i => new PetSpec(i)).ToArray();
+    }
 }
 
 internal interface IPetFeed : IDisposable
@@ -31,18 +44,19 @@ internal interface IPetFeed : IDisposable
     bool PrepareExtras => false;
 }
 
-internal sealed class SampleFeed(bool violet) : IPetFeed
+internal sealed class SampleFeed(int sampleIndex) : IPetFeed
 {
+    public SampleFeed(bool violet) : this(violet ? 1 : 0) { }
     public int DelayMs => 0;
     public Task<Frame> Read(Slot slot, CancellationToken token) =>
-        Task.Run(() => Sample.Make(slot, violet), token);
+        Task.Run(() => Sample.Make(slot, sampleIndex), token);
     public void Dispose() { }
 }
 
 internal sealed class CharacterFeed(Selection selection, Nexon api) : IPetFeed
 {
     private bool connected;
-    public int DelayMs => 225;
+    public int DelayMs => Nexon.RequestIntervalMs;
     public bool PrepareSeat=>true;
     public bool PrepareExtras=>true;
 
@@ -92,16 +106,26 @@ internal sealed class PetSession : IDisposable
     // The UI keeps a reference to the exact session, never the selected row
     // index. The selection can change while a refresh is still in flight.
     public bool MenuOpen => Actor.Checking;
-    public bool OpenMenu()
+    private bool showingHomework;
+    public bool OpenMenu(bool homework=true)
     {
         if (disposed || !Walking || MenuOpen || !DirectDrag.CanPress(Actor)) return false;
         Actor.BeginMenu();
+        if(homework) BeginHomework();
+        return true;
+    }
+    public bool BeginHomework()
+    {
+        if(disposed || !MenuOpen) return false;
+        showingHomework=true;
         Homework.Menu(true);
         return true;
     }
     public void CloseMenu(bool respond=true)
     {
         if (!MenuOpen) return;
+        respond &= showingHomework;
+        showingHomework=false;
         if (!respond) Actor.Home.Cancel();
         Actor.EndMenu(respond && Homework.HasRemaining);
         Homework.Menu(false);
@@ -129,7 +153,7 @@ internal sealed class PetSession : IDisposable
         if (!disposed && Walking) Actor.CompleteSchedule();
     }
 
-    public int Lane { get; }
+    public int Lane => Actor.Lane;
     public string ProfileId { get; }
     public Walker Actor { get; }
     public GreetingFrames Greetings { get; }
@@ -161,14 +185,19 @@ internal sealed class PetSession : IDisposable
         Greetings = new GreetingFrames(Rest);
         Actor = new Walker(lane, space, Greetings, () => Schedule()) {
             Refuge = preferences.Refuge(ProfileId),
-            Trait = preferences.Personality(ProfileId), SpeedPercent = preferences.Speed(ProfileId),
-            SizePercent = preferences.Size(ProfileId), Options = preferences.Options(ProfileId)
+            // A profile's automatic rhythm stays recognizable across launches.
+            // Legacy explicit controls are kept on disk for earlier versions.
+            Trait = space.Plan.Automatic ? (Temper)(Convert.ToByte(ProfileId[..2],16)%3) : preferences.Personality(ProfileId),
+            SpeedPercent = space.Plan.Automatic || preferences.HasGlobalAppearance ?
+                preferences.SpeedPercent : preferences.Speed(ProfileId),
+            SizePercent = space.Plan.Automatic || preferences.HasGlobalAppearance ?
+                preferences.SizePercent : preferences.Size(ProfileId),
+            Options = space.Plan.Automatic ? WalkOptions.Default : preferences.Options(ProfileId)
         };
         Actor.Interactive += PreloadJump;
         Actor.MenuLost += OnMenuLost;
         if(feed.PrepareExtras || feed is SampleFeed) Actor.Life.PrepareMore=PrepareMore;
         Spec = spec;
-        Lane = lane;
         this.feed = feed;
         this.makeWindow = makeWindow;
     }
@@ -302,6 +331,10 @@ internal sealed class PetSession : IDisposable
         }
         if(load==null && (Rest.RetryPending || Ambient()!=null || LocalPose()!=null))Schedule();
     }
+    internal void PrepareEmotes()
+    {
+        if(Walking && Actor.Space.Plan.UseFaceEmotes && load==null && Ambient()!=null)Schedule();
+    }
     private Slot? Ambient()
     {
         if(!Walking || optionalProblem!=null || Rest.Blocked || Actor.Options.Lifestyle==Intensity.Off ||
@@ -311,6 +344,13 @@ internal sealed class PetSession : IDisposable
         if(Greetings.Slots[4].Pending)return Greetings.Slots[4];
         if(Rest.Sitting!=null)
             for(int i=0;i<3;i++)if(Rest.Expressions[i].Pending)return Rest.Expressions[i];
+        // Finish the two expressions the usual greeting kit loads on
+        // demand. Share its slots, cancellation and request-limit handling.
+        if(Actor.Space.Plan.UseFaceEmotes)
+        {
+            if(Greetings.Slots[(int)Greeting.Glare].Pending)return Greetings.Slots[(int)Greeting.Glare];
+            if(Greetings.Slots[(int)Greeting.Cheer].Pending)return Greetings.Slots[(int)Greeting.Cheer];
+        }
         while(loadedThrough<allowance) {
             foreach(var s in Library.Groups[Extras[loadedThrough]])if(s.Pending)return s;
             loadedThrough++;
@@ -330,6 +370,9 @@ internal sealed class PetSession : IDisposable
             if(id!=7 && id!=6 && Actor.Options.Lifestyle==Intensity.Off)return null;
             foreach(var slot in Library.Groups[id])
                 if(slot.Pending)return slot;
+            // The offline robot used to have closed eyes painted over
+            // every prone expression. Keep its ordinary nap asleep too.
+            if(id==4 && Rest.ProneEyes[1].Pending)return Rest.ProneEyes[1];
             localCursor++;
         }
         return null;
@@ -385,7 +428,12 @@ internal sealed class PetSession : IDisposable
                     var frame = await feed.Read(slot, ct);
                     ct.ThrowIfCancellationRequested();
                     if (grip) Actor.Faces.Complete(slot, version, frame);
-                    else if (slot.Emotion != "E00") Greetings.Store(slot, frame);
+                    else if (slot.Emotion != "E00")
+                    {
+                        Greetings.Store(slot, frame);
+                        if(slot.Frame is {} expression)
+                            IndoorPortrait.Prepare(expression,Library.Groups[slot.Motion.Id][slot.Index].Frame);
+                    }
                     else
                     {
                         Library.Store(slot, frame);
@@ -571,121 +619,195 @@ internal sealed class PetGroup : IDisposable
     public PlayPresence Presence { get; }
     private PetSession? restingOriginal;
     private int restingSlot;
-    private bool switching;
+    private bool switching, disposed;
 
     public PetGroup(Func<PetSpec, IPetFeed>? feeds = null, Func<Frame[], int, IWalkSurface>? windows = null,
         Preferences? preferences = null, Func<PetSpec, IScheduleSource>? scheduleFactory = null, TimeProvider? time = null,
-        Random? encounters = null)
+        Random? encounters = null, bool automatic = false)
     {
         Space = new MeetingSpace(encounters);
+        Space.Plan.Automatic=automatic;
         Presence = new PlayPresence(this);
         Settings = preferences ?? new Preferences();
         Space.MotionFps=Settings.MotionFps;
-        schedules = scheduleFactory ?? (spec => new SchedulerSource(spec));
+        Space.Plan.SetAppearance(Settings.HomePercent,Settings.UseFaceEmotes);
+        var requests = new Nexon.RequestPool();
+        schedules = scheduleFactory ?? (spec => new SchedulerSource(spec, requests: requests));
         clock = time;
-        open = feeds ?? (s => s.Character is { } c ? new CharacterFeed(c, new Nexon()) : new SampleFeed(s.Violet));
+        open = feeds ?? (s => s.Character is { } c
+            ? new CharacterFeed(c, new Nexon(requests: requests)) : new SampleFeed(s.SampleIndex));
         var scene = new Scene(desktop);
         makeWindow = windows ?? ((frames, lane) => new WalkWindow(frames, lane, scene));
     }
 
     private PetSession Create(PetSpec spec, int lane)
     {
-        var pet = new PetSession(spec, lane, open(spec), makeWindow, Space, Settings, schedules(spec), clock);
-        pet.Changed += Report;
-        pet.DetailRequested += Reveal;
-        return pet;
+        var feed = open(spec);
+        IScheduleSource? source = null;
+        try
+        {
+            source = schedules(spec);
+            var pet = new PetSession(spec, lane, feed, makeWindow, Space, Settings, source, clock);
+            pet.Changed += Report;
+            pet.DetailRequested += Reveal;
+            return pet;
+        }
+        catch
+        {
+            source?.Dispose();
+            feed.Dispose();
+            throw;
+        }
     }
 
     public void Configure(PetSpec[] specs, bool showViewer, bool startWalk, Roster? roster = null)
     {
-        if (specs.Length is < 1 or > 2 || specs.Length == 2 &&
-            (specs[0].Matches(specs[1]) || (specs[0].Character is { } first && first.Id == specs[1].Character?.Id)))
-            throw new ArgumentException("서로 다른 캐릭터를 한 명 또는 두 명 선택하세요.");
-        restingOriginal?.Dispose();
-        restingOriginal = null;
+        ObjectDisposedException.ThrowIf(disposed,this);
+        if (specs.Length is < 1 or > MeetingSpace.MaxPets ||
+            specs.Select(Settings.Identity).Distinct().Count() != specs.Length)
+            throw new ArgumentException($"서로 다른 캐릭터를 1∼{MeetingSpace.MaxPets}명 선택하세요.");
+
+        // Reserve every surviving lane before filling gaps. The original and its
+        // stand-in share one lane until both are explicitly selected together.
         var previous = Pets;
         var kept = previous.Where(p => specs.Any(p.Spec.Matches)).ToList();
-        var slots = new List<PetSession>();
-        foreach (var spec in specs)
+        var used = kept.Select(p => p.Lane).ToHashSet();
+        int Vacant() => Enumerable.Range(0,MeetingSpace.MaxPets).First(lane => !used.Contains(lane));
+        int parkedLane = -1;
+        if (restingOriginal != null && specs.Any(restingOriginal.Spec.Matches))
         {
-            var pet = kept.FirstOrDefault(p => p.Spec.Matches(spec));
-            if (pet == null)
-            {
-                int lane = kept.Concat(slots).Any(p => p.Lane == 0) ? 1 : 0;
-                pet = Create(spec,lane);
-            }
-            else
-            {
-                pet.Spec=spec; // Same identity and credentials, possibly a newer level or job.
-                if (spec.Character != null)
-                {
-                    pet.Homework.Reconnected();
-                    pet.Actor.Home.Cancel();
-                }
-            }
-            slots.Add(pet);
+            parkedLane = used.Contains(restingOriginal.Lane) ? Vacant() : restingOriginal.Lane;
+            used.Add(parkedLane);
+            kept.Add(restingOriginal);
         }
-        foreach (var removed in previous.Except(kept)) removed.Dispose();
-        Pets = slots;
-        if (!kept.Contains(Current)) Current = slots[0];
-        Presence.Bind(roster,specs);
-        RefreshPair();
-        if (showViewer || startWalk) Settings.Save();
-        viewer = showViewer;
-        foreach (var pet in Pets)
+        var slots = new List<PetSession>(specs.Length);
+        try
         {
-            pet.BlockWalk(false);
-            if (startWalk) pet.SetWalk(true);
-            pet.View(viewer && pet == Current);
+            foreach (var spec in specs)
+            {
+                var pet = kept.FirstOrDefault(p => p.Spec.Matches(spec)) ?? Create(spec,Vacant());
+                slots.Add(pet);
+                used.Add(pet.Lane);
+            }
         }
-    }
+        catch
+        {
+            foreach (var created in slots.Except(kept)) created.Dispose();
+            throw;
+        }
 
-    private void RefreshPair()
-    {
-        if (Pets.Count != 2) return;
-        Space.Relationship = Settings.Relation(Pets[0].ProfileId, Pets[1].ProfileId);
-        Space.Range = Settings.Distance(Pets[0].ProfileId, Pets[1].ProfileId);
-    }
-
-    // Only one character is being played. Park that exact session so that
-    // restoring the user's selection also restores its cached art and settings.
-    internal void Substitute(int slot, PetSpec? replacement)
-    {
-        var slots = Pets.ToArray();
-        int focus = Array.IndexOf(slots,Current);
         switching = true;
         try
         {
             if (restingOriginal != null)
             {
-                var outgoing = slots[restingSlot];
-                restingOriginal.SetWalk(outgoing.ResumeOriginal);
-                outgoing.Dispose();
+                if (parkedLane < 0) restingOriginal.Dispose();
+                else
+                {
+                    restingOriginal.SetWalk(previous[restingSlot].ResumeOriginal);
+                    if (parkedLane != restingOriginal.Lane) restingOriginal.Actor.ChangeDetachedLane(parkedLane);
+                    if (Current == previous[restingSlot] && !kept.Contains(Current)) Current = restingOriginal;
+                }
+                restingOriginal = null;
+            }
+            foreach (var removed in previous.Except(kept)) removed.Dispose();
+            for (int i=0;i<slots.Count;i++)
+            {
+                var pet = slots[i];
+                if (!kept.Contains(pet)) continue;
+                pet.Spec = specs[i]; // Same credentials, possibly a newer level or job.
+                if (pet.Spec.Character != null)
+                {
+                    pet.Homework.Reconnected();
+                    pet.Actor.Home.Cancel();
+                }
+            }
+            Pets = slots;
+            if (!kept.Contains(Current)) Current = slots[0];
+            RefreshPairs();
+            if (showViewer || startWalk) Settings.Save();
+            viewer = showViewer;
+            foreach (var pet in Pets)
+            {
+                pet.BlockWalk(false);
+                if (startWalk) pet.SetWalk(true);
+                pet.View(viewer && pet == Current);
+            }
+        }
+        finally { switching = false; }
+        Presence.Bind(roster,specs);
+        Report(Current);
+    }
+
+    private void RefreshPairs()
+    {
+        for (int i=0;i<Pets.Count;i++)
+            for (int j=i+1;j<Pets.Count;j++) ApplyPair(Pets[i],Pets[j]);
+    }
+
+    private void ApplyPair(PetSession a, PetSession b)
+    {
+        // A live encounter decides its own reaction. Don't create or overwrite
+        // a persistent relationship when assembling the group.
+        if(Space.Plan.Automatic) return;
+        var bond = Settings.Relation(a.ProfileId,b.ProfileId);
+        var range = Settings.Distance(a.ProfileId,b.ProfileId);
+        Space.SetPair(a.Lane,b.Lane,bond,range);
+        if (Pets.Count == 2)
+        {
+            Space.Relationship = bond;
+            Space.Range = range;
+        }
+    }
+
+    // Keep the original session and its cached art. When the user switches
+    // between selected characters, move the same substitute to the new lane.
+    internal void Substitute(int slot, PetSpec? replacement)
+    {
+        var slots = Pets.ToArray();
+        int focus = Array.IndexOf(slots,Current);
+        var outgoing = restingOriginal == null ? null : slots[restingSlot];
+        var next = replacement == null ? null :
+            outgoing != null && outgoing.Spec.Matches(replacement) ? outgoing : Create(replacement,slots[slot].Lane);
+        switching = true;
+        try
+        {
+            if (restingOriginal != null)
+            {
+                restingOriginal.SetWalk(outgoing!.ResumeOriginal);
+                if (outgoing == next) Park(outgoing);
+                else outgoing.Dispose();
                 slots[restingSlot] = restingOriginal;
                 restingOriginal = null;
             }
-            if (replacement != null)
+            if (next != null)
             {
                 restingOriginal = slots[slot];
                 restingSlot = slot;
-                restingOriginal.Detail(false);
-                restingOriginal.View(false);
-                restingOriginal.BlockWalk(true);
-                slots[slot] = Create(replacement,restingOriginal.Lane);
+                Park(restingOriginal);
+                if (next.Lane != restingOriginal.Lane) next.Actor.ChangeDetachedLane(restingOriginal.Lane);
+                slots[slot] = next;
             }
             Pets = slots;
             Current = slots[focus];
-            RefreshPair();
+            RefreshPairs();
+            if (next != null) next.SetWalk(restingOriginal!.WantsWalk);
             for (int i=0;i<slots.Length;i++)
             {
                 var pet = slots[i];
-                pet.BlockWalk(i==slot && replacement==null);
-                if (i==slot && restingOriginal!=null) pet.SetWalk(restingOriginal.WantsWalk);
+                pet.BlockWalk(i==slot && next==null);
                 pet.View(viewer && pet==Current);
             }
             Settings.Save();
         }
         finally { switching = false; }
+    }
+
+    private static void Park(PetSession pet)
+    {
+        pet.Detail(false);
+        pet.View(false);
+        pet.BlockWalk(true);
     }
 
     // Both present and future members of this space use the same reference.
@@ -695,42 +817,137 @@ internal sealed class PetGroup : IDisposable
         Space.MotionFps=fps;
     }
 
+    private PetSession Member(int index)
+    {
+        if ((uint)index >= Pets.Count) throw new ArgumentOutOfRangeException(nameof(index));
+        return Pets[index];
+    }
+
+    private (PetSession A,PetSession B) Pair(int first,int second)
+    {
+        if (first == second) throw new ArgumentException("서로 다른 두 캐릭터를 선택하세요.");
+        return (Member(first),Member(second));
+    }
+
+    public Bond Relation(int first,int second)
+    {
+        var (a,b) = Pair(first,second);
+        return Space.Plan.Automatic ? Settings.StoredRelation(a.ProfileId,b.ProfileId) :
+            Settings.Relation(a.ProfileId,b.ProfileId);
+    }
+
+    public NoticeRange Distance(int first,int second)
+    {
+        var (a,b) = Pair(first,second);
+        return Settings.Distance(a.ProfileId,b.ProfileId);
+    }
+
+    public void SetGlobalAppearance(int speed,int size,int homePercent,bool useFaceEmotes)
+    {
+        ObjectDisposedException.ThrowIf(disposed,this);
+        Settings.SetGlobalAppearance(speed,size,homePercent,useFaceEmotes);
+        Space.Plan.SetAppearance(homePercent,useFaceEmotes);
+        void Apply(PetSession pet)
+        {
+            pet.Actor.SpeedPercent=speed;
+            pet.Actor.SizePercent=size;
+            if(useFaceEmotes)pet.PrepareEmotes();
+        }
+        foreach (var pet in Pets) Apply(pet);
+        // A parked player shares a lane with the replacement, not its actor.
+        if (restingOriginal != null) Apply(restingOriginal);
+        Settings.Save();
+        if (Pets.Count>0) Report(Current);
+    }
+
+    public void SetAppearance(int index,int speed,int size)
+    {
+        if(!MotionV4.ValidSpeed(speed))throw new ArgumentOutOfRangeException(nameof(speed));
+        if(!WalkTrack.ValidSize(size))throw new ArgumentOutOfRangeException(nameof(size));
+        var pet=Member(index);
+        if (Space.Plan.Automatic || Settings.HasGlobalAppearance)
+        {
+            SetGlobalAppearance(speed,size,Settings.HomePercent,Settings.UseFaceEmotes);
+            return;
+        }
+        Settings.Speed(pet.ProfileId,speed);
+        Settings.Size(pet.ProfileId,size);
+        pet.Actor.SpeedPercent=speed;
+        pet.Actor.SizePercent=size;
+        Settings.Save();
+        Report(pet);
+    }
+
+    public void SetPet(int index,Temper trait,int speed,int size,WalkOptions options)
+    {
+        var pet = Member(index);
+        ValidatePet(trait,speed,size,options);
+        ApplyPet(pet,trait,speed,size,options);
+        Settings.Save();
+        Report(pet);
+    }
+
+    private static void ValidatePet(Temper trait,int? speed,int? size,WalkOptions? options)
+    {
+        if (!Enum.IsDefined(trait) || speed.HasValue && !MotionV4.ValidSpeed(speed.Value) ||
+            size.HasValue && !WalkTrack.ValidSize(size.Value) ||
+            options.HasValue && !Stride.ValidFps(options.Value.FramesPerSecond))
+            throw new ArgumentException("캐릭터의 산책 설정을 확인하세요.");
+    }
+
+    private void ApplyPet(PetSession pet,Temper trait,int? speed,int? size,WalkOptions? options)
+    {
+        Settings.Assign(pet.ProfileId,trait);
+        pet.Actor.Trait = trait;
+        if (options is { } walk)
+        {
+            Settings.Options(pet.ProfileId,walk);
+            pet.Actor.Options = walk.Validated();
+        }
+        if (size is { } scale)
+        {
+            Settings.Size(pet.ProfileId,scale);
+            pet.Actor.SizePercent = scale;
+        }
+        if (speed is { } rate)
+        {
+            Settings.Speed(pet.ProfileId,rate);
+            pet.Actor.SpeedPercent = rate;
+        }
+    }
+
+    public void SetPair(int first,int second,Bond bond,NoticeRange range)
+    {
+        var (a,b) = Pair(first,second);
+        UpdatePair(a,b,bond,range);
+        Settings.Save();
+        Report(Current);
+    }
+
+    private void UpdatePair(PetSession a,PetSession b,Bond bond,NoticeRange? range)
+    {
+        if (range.HasValue && !Enum.IsDefined(range.Value)) throw new ArgumentOutOfRangeException(nameof(range));
+        Settings.Assign(a.ProfileId,b.ProfileId,bond);
+        if (range is { } distance) Settings.Distance(a.ProfileId,b.ProfileId,distance);
+        ApplyPair(a,b);
+    }
+
     public void SetSocial(Temper first, Temper second, Bond bond, int? speed1 = null, int? speed2 = null,
         int? size1 = null, int? size2 = null, WalkOptions? options1 = null, WalkOptions? options2 = null,
-        NoticeRange? range = null)
+        NoticeRange? range = null, int firstIndex = 0, int secondIndex = 1)
     {
-        for (int i = 0; i < Pets.Count; i++)
+        // Validate both rows before committing either. A single-pet editor keeps
+        // the legacy default indices and supplies no second row.
+        ValidatePet(first,speed1,size1,options1);
+        if (Pets.Count == 1 && firstIndex == 0 && secondIndex == 1)
+            ApplyPet(Pets[0],first,speed1,size1,options1);
+        else
         {
-            var pet = Pets[i];
-            if ((i == 0 ? options1 : options2) is { } options)
-            {
-                Settings.Options(pet.ProfileId, options);
-                pet.Actor.Options = options;
-            }
-            if ((i == 0 ? size1 : size2) is { } size)
-            {
-                Settings.Size(pet.ProfileId, size);
-                pet.Actor.SizePercent = size;
-            }
-            if ((i == 0 ? speed1 : speed2) is { } speed)
-            {
-                Settings.Speed(pet.ProfileId, speed);
-                pet.Actor.SpeedPercent = speed;
-            }
-        }
-        Settings.Assign(Pets[0].ProfileId, first);
-        Pets[0].Actor.Trait = first;
-        if (Pets.Count == 2)
-        {
-            Settings.Assign(Pets[1].ProfileId, second);
-            Settings.Assign(Pets[0].ProfileId, Pets[1].ProfileId, bond);
-            Pets[1].Actor.Trait = second;
-            Space.Relationship = bond;
-            if (range is { } distance)
-            {
-                Settings.Distance(Pets[0].ProfileId, Pets[1].ProfileId, distance);
-                Space.Range = distance;
-            }
+            var (a,b) = Pair(firstIndex,secondIndex);
+            ValidatePet(second,speed2,size2,options2);
+            UpdatePair(a,b,bond,range);
+            ApplyPet(a,first,speed1,size1,options1);
+            ApplyPet(b,second,speed2,size2,options2);
         }
         Settings.Save();
         Report(Current);
@@ -757,6 +974,8 @@ internal sealed class PetGroup : IDisposable
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         RegisterGallery(0);
         Presence.Dispose();
         restingOriginal?.Dispose();
@@ -764,5 +983,7 @@ internal sealed class PetGroup : IDisposable
         DetailRequested = null;
         Changed = null;
         foreach (var pet in Pets) pet.Dispose();
+        Pets = [];
+        Current = null!;
     }
 }

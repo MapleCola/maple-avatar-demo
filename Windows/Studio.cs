@@ -3,10 +3,35 @@ using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace Avatar;
 
 internal enum StudioPage { Home, Motions, Walk, Connect }
+
+// Samples keep their own colors when the walking order changes.
+internal static class PetColors
+{
+    private static readonly (Brush Accent, Brush Portrait)[] Colors =
+    [
+        Pair(0x006F62, 0xD0EFE6, 0xEDF9F6), Pair(0x714BA8, 0xE3DEF2, 0xF4F1FA),
+        Pair(0x135E97, 0xD8ECFF, 0xF0F8FF), Pair(0x9A490D, 0xFFE7CE, 0xFFF6EE),
+        Pair(0x416F1A, 0xE5F1CC, 0xF6FBEF), Pair(0xA13965, 0xFFE1EA, 0xFFF3F7)
+    ];
+
+    private static (Brush, Brush) Pair(int accent, int start, int end)
+    {
+        static Color Rgb(int n) => Color.FromRgb((byte)(n >> 16), (byte)(n >> 8), (byte)n);
+        var ink = new SolidColorBrush(Rgb(accent));
+        var tint = new LinearGradientBrush(Rgb(start), Rgb(end), new Point(0,0), new Point(1,1));
+        ink.Freeze();
+        tint.Freeze();
+        return (ink, tint);
+    }
+    private static int Index(PetSession pet) => pet.Spec.Character == null ? pet.Spec.SampleIndex : pet.Lane;
+    internal static Brush Accent(PetSession pet) => Colors[Index(pet)].Accent;
+    internal static Brush Portrait(PetSession pet) => Colors[Index(pet)].Portrait;
+}
 
 public partial class Gallery
 {
@@ -25,6 +50,7 @@ public partial class Gallery
         tabs = [HomeButton, GalleryButton, SocialButton, ConnectButton];
         HomeButton.IsChecked = true;
         SettingsPage.TrayAlerts.Click += (_, _) => ToggleTrayNotice();
+        SettingsPage.AutoUpdate.Click += (_, _) => ToggleAutoUpdate();
         SettingsPage.TrayButton.Click += HideViewerClick;
         SettingsPage.CheckUpdate.Click += UpdateClick;
         // The app-wide controls mirror the shortcuts in the sidebar.
@@ -53,7 +79,7 @@ public partial class Gallery
         if (closed || suspended) return;
         WalkWait.Visibility = Visibility.Collapsed;
         PageTitle.Text = (string)tabs[(int)page].Content;
-        Mode.Visibility = page is StudioPage.Connect or StudioPage.Home ? Visibility.Collapsed : Visibility.Visible;
+        Mode.Visibility = page == StudioPage.Motions ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == StudioPage.Walk ? Visibility.Visible : Visibility.Collapsed;
         MotionPage.Visibility = page == StudioPage.Motions ? Visibility.Visible : Visibility.Collapsed;
         HomePage.Visibility = page == StudioPage.Home ? Visibility.Visible : Visibility.Collapsed;

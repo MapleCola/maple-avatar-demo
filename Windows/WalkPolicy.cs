@@ -48,7 +48,8 @@ internal static class WalkPolicy
     internal readonly record struct Step(double Launch, double Land, double Limit, double Score);
 
     public static Step? Approach(double x, bool right, Ground from, Ground to, double scale,
-        double minFoot, double workHeight, bool allowHigh, nint last, nint older, bool offered)
+        double minFoot, double workHeight, bool allowHigh, nint last, nint older, bool offered,
+        Walker? actor=null,double radius=0)
     {
         double rise = from.Y - to.Y;
         if (scale <= 0 || rise <= 15 * scale || to.Right - to.Left < 32 * scale || from.Id == to.Id) return null;
@@ -67,6 +68,10 @@ internal static class WalkPolicy
                 launch = from.Clamp(land - dir * 50 * scale);
             if (Math.Abs(launch-land) < 12 * scale && !offered) continue;
             if (JumpArc.Plan(launch,from.Y,land,to.Y,scale,minFoot,limit) == null) continue;
+            // In a group the cheapest landing may be occupied. Consider the
+            // remaining legal take-offs before rejecting an entire wide ledge.
+            if (actor!=null && (Passage.StopAtPeer(actor,launch)!=launch ||
+                !Passage.CanUse(actor,to,land,radius))) continue;
             double cost = Cost(x,right,launch,land,to,scale,high,last,older)
                 + Math.Abs(Math.Abs(land-launch) / scale - 52) * .06;
             if (best == null || cost < best.Value.Score) best = new Step(launch,land,limit,cost);

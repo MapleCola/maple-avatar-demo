@@ -33,6 +33,40 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         new(Motion.All[7], 0, "E06.2"),
         new(Motion.All[0], 0, "E02.0")
     ];
+    // A04.0 E00 is shared with the gallery and the ordinary nap. Only
+    // request the one extra eyelid selected for this visit to the room.
+    internal Slot Prone=>library.Groups[4][0];
+    internal Slot[] ProneEyes { get; } =
+    [
+        new(Motion.All[4],0,"E06.0"),new(Motion.All[4],0,"E06.1")
+    ];
+    private Slot? sleepFace;
+    private Frame? Lying=>Prone is { Duplicate:null,Frame:{Walkable:true,Art:4,Expression:0} prone } ? prone:null;
+    private Slot? NeedProne=>sleepFace==null ? null:Prone.Pending ? Prone:
+        Lying!=null && sleepFace.Pending ? sleepFace:null;
+
+    internal void BeginSleep(int lid,bool prone)
+    {
+        EndSleep();
+        if(!prone)return;
+        sleepFace=ProneEyes[lid];
+        if(NeedProne==null)return;
+        Retry(onDemand:true,seatedRequest:true);
+        if(!Blocked)loadFace?.Invoke();
+    }
+    internal void EndSleep()
+    {
+        if(sleepFace==null)return;
+        sleepFace.Frame?.ReleaseImage();
+        Prone.Frame?.ReleaseImage();
+        sleepFace=null;
+    }
+    internal Frame? Sleeping(int lid,bool peek)
+    {
+        if(sleepFace?.Frame is {} face && Lying is {} awake)
+            return peek ? awake:face;
+        return peek ? Sitting : Expressions[lid].Frame ?? Expressions[1-lid].Frame ?? Sitting;
+    }
     // The standing and seated versions of an emotion can contain different
     // pixels. The greeting kit shares only the standing smile with idle.
     private Slot[]? gestures;
@@ -86,7 +120,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         blocked.Error = null;
         // A released A07 expression must not be replayed by a later standing
         // tap. An active seat or tap retains its own requested slot in Next.
-        replay = seatedRequest || Array.IndexOf(seated,blocked)>=0 ? null : blocked;
+        replay = seatedRequest || Array.IndexOf(seated,blocked)>=0 || blocked.Motion.Id==4 ? null : blocked;
         blocked = null;
         RetryMessage = null;
     }
@@ -94,6 +128,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     {
         Active = active;
         if (active) return;
+        EndSleep();
         ReleaseSeatedFace();
         Seat.Frame?.ReleaseImage();
         foreach (var slot in Expressions) slot.Frame?.ReleaseImage();
@@ -107,6 +142,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         if (restingFace is { Pending:true } && Sitting!=null) return restingFace;
         if (!Active) return null;
         if (Seat.Pending) return Seat;
+        if (NeedProne is {} nap)return nap;
         if (Sitting!=null)
             for (int i = 0; i < 3; i++)
             {
@@ -118,12 +154,16 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
 
     // Reject a different pose returned for an A07 emotion, even when the
     // server decoded it into a second bitmap with identical pixels.
-    private Slot? OtherPose(Frame frame)
+    private Slot? OtherPose(Frame frame,int pose)
     {
         foreach (var group in library.Groups)
             foreach (var slot in group)
-                if (slot.Motion.Id!=7 && slot.Frame?.Fingerprint==frame.Fingerprint) return slot;
+                if (slot.Motion.Id!=pose && slot.Frame?.Fingerprint==frame.Fingerprint) return slot;
         foreach (var slot in Gestures)
+            if (slot.Frame?.Fingerprint==frame.Fingerprint) return slot;
+        foreach (var slot in pose==7 ? ProneEyes:Expressions)
+            if (slot.Frame?.Fingerprint==frame.Fingerprint) return slot;
+        if(pose==4)foreach (var slot in seated)
             if (slot.Frame?.Fingerprint==frame.Fingerprint) return slot;
         return null;
     }
@@ -132,7 +172,9 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     // Check once when storing it, never by scanning the gallery on each tick.
     internal void CheckPose(Slot source)
     {
-        if (source.Motion.Id==7 || source.Frame is not {} frame) return;
+        if (source.Frame is not {} frame) return;
+        if(source.Motion.Id!=4)foreach(var slot in ProneEyes)Check(slot);
+        if(source.Motion.Id==7)return;
         foreach (var slot in seated) Check(slot);
         for (int i=0;i<3;i++) Check(Expressions[i]);
         void Check(Slot slot)
@@ -147,13 +189,14 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     public void Store(Slot slot, Frame frame)
     {
         if (!slot.Pending) return;
-        if (slot == Seat) library.Store(slot, frame);
-        else if (slot.Motion.Id==7)
+        if (slot==Seat || slot==Prone) library.Store(slot, frame);
+        else if (slot.Motion.Id is 7 or 4)
         {
-            if (!frame.Walkable || frame.Fingerprint==Seat.Frame?.Fingerprint)
+            int pose=slot.Motion.Id;
+            if (!frame.Walkable || frame.Fingerprint==(pose==7 ? Seat:Prone).Frame?.Fingerprint)
                 slot.Error="표정 이미지 오류";
-            else if (OtherPose(frame) is {} other) slot.Duplicate=other.Code;
-            else if (frame.Art>=0 && frame.Art!=7) slot.Error="표정 이미지 오류";
+            else if (OtherPose(frame,pose) is {} other) slot.Duplicate=other.Code;
+            else if (frame.Art>=0 && frame.Art!=pose) slot.Error="표정 이미지 오류";
             else slot.Frame=frame;
         }
         else if (slot.Motion.Id == 0 && frame.Fingerprint == library.Groups[0][0].Frame?.Fingerprint)
@@ -175,7 +218,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
             RetryMessage = error.Kind == Problem.Limit ? "표정·자세 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요." :
                 "표정·자세 그림을 받지 못했어요. 연결을 확인하고 다시 시도해 주세요.";
         }
-        if (slot == Seat)
+        if (slot==Seat || slot==Prone)
         {
             if (!Blocked) library.Fail(slot, error.Message);
         }
@@ -188,6 +231,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         blocked = replay = null;
         RetryMessage = null;
         foreach (var slot in Expressions) slot.Frame = null;
+        foreach (var slot in ProneEyes) slot.Frame = null;
         foreach (var slot in seated) slot.Frame = null;
     }
 }

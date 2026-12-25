@@ -111,67 +111,58 @@
  </UserControl.Resources>
  <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Margin="0,1,4,2">
-   <TextBlock Text="이 캐릭터" Style="{StaticResource Section}" Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
-   <DockPanel Margin="0,0,0,8">
-    <Label Content="성격" Target="{Binding ElementName=Trait}"/>
-    <ListBox Name="Trait"/>
-   </DockPanel>
-   <DockPanel Margin="0,0,0,8">
-    <Label Content="걷기" Target="{Binding ElementName=Walk}"/>
-    <ListBox Name="Walk"/>
-   </DockPanel>
-   <DockPanel Margin="0,0,0,8">
-    <Label Content="점프" Target="{Binding ElementName=Jump}"/>
-    <ListBox Name="Jump" ToolTip="바닥과 창 사이에서 뛰는 빈도"/>
-   </DockPanel>
-   <DockPanel Margin="0,0,0,8">
-    <Label Content="밧줄·사다리" Target="{Binding ElementName=Climb}"/>
-    <ListBox Name="Climb"/>
-   </DockPanel>
-   <DockPanel Margin="0,0,0,9">
-    <Label Content="생활 행동" Target="{Binding ElementName=Life}"/>
-    <ListBox Name="Life"/>
-   </DockPanel>
+   <TextBlock Text="모든 캐릭터" Style="{StaticResource Section}" Margin="0,0,0,7" AutomationProperties.HeadingLevel="Level2"/>
    <DockPanel>
     <Label Content="이동 속도" Target="{Binding ElementName=Speed}"/>
     <TextBlock DockPanel.Dock="Right" Name="SpeedText" Style="{StaticResource ValueText}"/>
-    <Slider Name="Speed" Minimum="75" Maximum="125"/>
+    <Slider Name="Speed" Minimum="75" Maximum="125" AutomationProperties.Name="모든 캐릭터 이동 속도"/>
    </DockPanel>
    <DockPanel Margin="0,4,0,0">
-    <Label Content="크기" Target="{Binding ElementName=PetSize}"/>
+    <Label Content="캐릭터 크기" Target="{Binding ElementName=PetSize}"/>
     <TextBlock DockPanel.Dock="Right" Name="SizeText" Style="{StaticResource ValueText}"/>
-    <Slider Name="PetSize" Minimum="50" Maximum="150"/>
+    <Slider Name="PetSize" Minimum="50" Maximum="150" AutomationProperties.Name="모든 캐릭터 크기"/>
    </DockPanel>
-   <CheckBox Name="High" Content="높은 창으로 점프" Margin="0,8,0,0"/>
-   <StackPanel Name="PairBar">
-    <Border Height="1" Margin="0,13" Background="{StaticResource Line}"/>
-    <DockPanel Margin="0,0,0,7">
-     <Button Name="Compare" DockPanel.Dock="Right" FontSize="12" Padding="9,3" MinHeight="26" Content="두 명 함께 편집"/>
-     <TextBlock Text="두 캐릭터" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
-    </DockPanel>
-    <DockPanel Margin="0,0,0,8">
-     <Label Content="관계" Target="{Binding ElementName=Relation}"/>
-     <ListBox Name="Relation" AutomationProperties.Name="둘의 관계"/>
-    </DockPanel>
-    <DockPanel>
-     <Label Content="인식 거리" Target="{Binding ElementName=Distance}"/>
-     <ListBox Name="Distance" AutomationProperties.Name="서로 알아보는 거리"/>
-    </DockPanel>
-   </StackPanel>
-   <Border Height="1" Margin="0,13" Background="{StaticResource Line}"/>
-   <DockPanel Margin="0,0,0,9">
-    <Button Name="WindowRulesButton" DockPanel.Dock="Right" Content="창 블랙리스트…" FontSize="13" MinHeight="28" Padding="10,4"/>
-    <TextBlock Text="앱 전체" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
+   <DockPanel Margin="0,6,0,0">
+    <Label Content="감정 표시" Target="{Binding ElementName=Emotes}"/>
+    <ListBox Name="Emotes" AutomationProperties.Name="모든 캐릭터 감정 표시"/>
+   </DockPanel>
+   <DockPanel Margin="0,6,0,0">
+    <Label Content="모션 속도" Target="{Binding ElementName=Rate}"/>
+    <ListBox Name="Rate" AutomationProperties.Name="모든 캐릭터 모션 속도"/>
+   </DockPanel>
+   <Border Height="1" Margin="0,11" Background="{StaticResource Line}"/>
+   <DockPanel Margin="0,0,0,5">
+    <CheckBox Name="ShowHome" Content="집 표시" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+    <TextBlock Text="집" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
    </DockPanel>
    <DockPanel>
-    <Label Content="모션 속도" Target="{Binding ElementName=Rate}"/>
-    <ListBox Name="Rate" AutomationProperties.Name="전체 캐릭터 모션 속도"/>
+    <Label Content="집 크기" Target="{Binding ElementName=HomeSize}"/>
+    <TextBlock DockPanel.Dock="Right" Name="HomeSizeText" Style="{StaticResource ValueText}"/>
+    <Slider Name="HomeSize" Minimum="65" Maximum="180" AutomationProperties.Name="집 크기"/>
    </DockPanel>
-   <WrapPanel Margin="0,10,0,0">
+   <DockPanel Margin="0,6,0,0">
+    <Label Content="집 위치" Target="{Binding ElementName=House}"/>
+    <ListBox Name="House" AutomationProperties.Name="이번 실행의 집 위치"/>
+   </DockPanel>
+   <WrapPanel Margin="91,4,0,0">
+    <TextBlock x:Name="CustomLocation" Text="자유 위치" FontWeight="SemiBold" Foreground="{StaticResource Green}"
+      FontSize="12" Margin="0,0,8,0" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+    <TextBlock Style="{StaticResource Note}" Text="집 위치와 표시는 이번 실행에만 적용돼요."/>
+   </WrapPanel>
+   <Border Height="1" Margin="0,11" Background="{StaticResource Line}"/>
+   <DockPanel>
+    <Button Name="WindowRulesButton" DockPanel.Dock="Right" Content="창 블랙리스트…" FontSize="13" MinHeight="28" Padding="10,4"/>
+    <TextBlock Text="앱 전체" Style="{StaticResource Section}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+   </DockPanel>
+   <WrapPanel Margin="0,13,0,0">
     <CheckBox Name="MoveButton" Content="클릭과 드래그" Margin="0,0,18,0"
      ToolTip="끄면 캐릭터 위의 마우스 입력을 아래 창으로 보냅니다."/>
     <CheckBox Name="TrayAlerts" Content="트레이 이동 알림"/>
    </WrapPanel>
+   <CheckBox Name="AutoUpdate" Content="자동 업데이트" Margin="0,12,0,0"
+     AutomationProperties.HelpText="{Binding Text, ElementName=AutoUpdateHint}"/>
+   <TextBlock Name="AutoUpdateHint" Style="{StaticResource Note}" Margin="17,3,0,0"
+     Text="켜면 실행할 때 새 버전을 설치하고 다시 시작해요."/>
    <WrapPanel Margin="0,11,0,5">
     <Button Name="TrayButton" Content="트레이 모드" FontSize="13" Margin="0,0,8,4"/>
     <Button Name="CheckUpdate" FontSize="13" Margin="0,0,0,4">

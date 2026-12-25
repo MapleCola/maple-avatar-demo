@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Windows;
@@ -38,12 +39,11 @@ public partial class Gallery : Window
     private bool parked, exiting;
     internal bool Walking => group.Pets.Any(p => p.Walking);
     private bool Requested => group.Pets.Any(p => p.WantsWalk);
-    private readonly Button[] labels = new Button[2], actions = new Button[2];
-    private readonly TextBlock[] names = new TextBlock[2], states = new TextBlock[2];
-    private readonly Border[] rows = new Border[2];
+    private sealed record Card(PetSession Pet, Border Row, Button Label, Button Action, TextBlock Name, TextBlock State);
+    private readonly List<Card> cards = [];
     private bool Ready => Library.Groups[Player.Current].All(s => !s.Pending);
 
-    public Gallery() : this(new PetGroup(), (g, commands) => new WalkTray(g, commands)) { }
+    public Gallery() : this(new PetGroup(automatic:true), (g, commands) => new WalkTray(g, commands)) { }
 
     internal Gallery(PetGroup sessions, Func<PetGroup, TrayCommands, IDisposable> trayFactory, SavedKey? savedKey = null,
         Action<Gallery>? present = null)
@@ -57,6 +57,7 @@ public partial class Gallery : Window
         group.Changed += OnPetChanged;
         group.DetailRequested += OpenDetails;
         group.Space.ModeChanged += UpdateCards;
+        SettingsPage.Saved += UpdateCards;
         group.Presence.Changed += UpdateGame;
         group.Presence.Replacing += BeforeReplacement;
         group.Presence.Replaced += AfterReplacement;
@@ -97,8 +98,10 @@ public partial class Gallery : Window
         }
         InitializePages();
         timer.Tick += OnTick;
+        // A maximized settings window still covers the display. The native
+        // ledge picker separately rejects maximized windows as walkable edges.
         void RegisterSupport() => group.RegisterGallery(!closed && IsVisible &&
-            WindowState == WindowState.Normal ? new System.Windows.Interop.WindowInteropHelper(this).Handle : 0);
+            WindowState != WindowState.Minimized ? new System.Windows.Interop.WindowInteropHelper(this).Handle : 0);
         SourceInitialized += (_, _) => RegisterSupport();
         IsVisibleChanged += (_, _) => { RegisterSupport(); UpdateTimer(); };
         StateChanged += (_, _) =>
@@ -132,6 +135,7 @@ public partial class Gallery : Window
             group.Changed -= OnPetChanged;
             group.DetailRequested -= OpenDetails;
             group.Space.ModeChanged -= UpdateCards;
+            SettingsPage.Saved -= UpdateCards;
             group.Presence.Changed -= UpdateGame;
             group.Presence.Replacing -= BeforeReplacement;
             group.Presence.Replaced -= AfterReplacement;
@@ -181,7 +185,7 @@ public partial class Gallery : Window
         if (updateJob != null)
         {
             quitAfterDownload = true;
-            updateJob.Cancel();
+            CancelUpdate();
             return;
         }
         exiting = true;
@@ -210,7 +214,7 @@ public partial class Gallery : Window
         {
             if (suspended) ResumeViewer();
             if (MessageBox.Show(this, "트레이 아이콘을 만들 수 없습니다. 앱을 종료할까요?",
-                "메이플 펫", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+                "메이플 파트너", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
                 Dispatcher.InvokeAsync(ExitApp);
             return;
         }
@@ -242,33 +246,38 @@ public partial class Gallery : Window
 
     private void BuildCards()
     {
-        for (int i = 0; i < 2; i++)
+        PetCards.Children.Clear();
+        cards.Clear();
+        PetCount.Text = $"캐릭터 · {group.Pets.Count}명";
+        for (int i = 0; i < group.Pets.Count; i++)
         {
             int k = i;
+            var pet = group.Pets[k];
+            bool CurrentRow() => k < group.Pets.Count && group.Pets[k] == pet;
             var card = new DockPanel();
-            var action = actions[i] = new Button {
+            var action = new Button {
                 Width = 32, Style = (Style)FindResource("Flat"), FontFamily = new FontFamily("Segoe UI Symbol"),
                 FontSize = 12, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center
             };
             action.Click += (_, _) =>
             {
-                var pet = group.Pets[k];
-                pet.SetWalk(!pet.WantsWalk);
+                if (CurrentRow()) pet.SetWalk(!pet.WantsWalk);
             };
             DockPanel.SetDock(action, Dock.Right);
             card.Children.Add(action);
             var row = new StackPanel();
-            names[i] = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
-            states[i] = new TextBlock { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
-            row.Children.Add(names[i]);
-            row.Children.Add(states[i]);
-            var label = labels[i] = new Button { Content = row, Style = (Style)FindResource("Flat"),
+            var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+            var state = new TextBlock { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+            row.Children.Add(name);
+            row.Children.Add(state);
+            var label = new Button { Content = row, Style = (Style)FindResource("Flat"),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(6,4,2,4) };
-            label.Click += (_, _) => FocusPet(k);
+            label.Click += (_, _) => { if (CurrentRow()) FocusPet(k); };
             card.Children.Add(label);
-            rows[i] = new Border { Child = card, CornerRadius = new CornerRadius(8), Margin = new Thickness(0,1,0,1),
+            var border = new Border { Child = card, CornerRadius = new CornerRadius(8), Margin = new Thickness(0,1,0,1),
                 Padding = new Thickness(3,0,2,0) };
-            PetCards.Children.Add(rows[i]);
+            cards.Add(new Card(pet, border, label, action, name, state));
+            PetCards.Children.Add(border);
         }
     }
 
@@ -281,21 +290,19 @@ public partial class Gallery : Window
         last = time.Elapsed.TotalSeconds;
         if (!suspended)
         {
-            if (page == StudioPage.Walk) SettingsPage.Bind(group);
             if (page == StudioPage.Home) HomePage.Bind(Active);
             Refresh();
         }
     }
 
-    private static readonly Brush Violet = new SolidColorBrush(Color.FromRgb(113, 75, 168));
-
     private void UpdateCards()
     {
         if (closed || configuring) return;
-        bool pair = group.Pets.Count == 2;
-        Mode.Text = Active.Spec.Name;
-        Mode.ToolTip = Active.Spec.Caption;
-        WalkButton.Visibility = pair ? Visibility.Visible : Visibility.Collapsed;
+        if (cards.Count != group.Pets.Count || cards.Where((row, i) => row.Pet != group.Pets[i]).Any())
+            BuildCards();
+        Mode.Text = page == StudioPage.Motions ? Active.Spec.Name : "";
+        Mode.ToolTip = page == StudioPage.Motions ? Active.Spec.Caption : null;
+        WalkButton.Visibility = cards.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         WalkButton.Content = group.Pets.All(p => p.WantsWalk) ? "모두 중지" : "함께 산책";
         if (page == StudioPage.Walk) SettingsPage.Sync(group);
         SettingsPage.MoveButton.IsChecked = group.Space.DirectDrag;
@@ -304,27 +311,26 @@ public partial class Gallery : Window
         string? problem = Active.WalkError ?? failure ?? Active.ExpressionError ??
             (Library.Failed > 0 ? "일부 동작을 받지 못했어요." : null);
         ProblemText.Text = problem;
-        ProblemBar.Visibility = problem != null && page != StudioPage.Connect ? Visibility.Visible : Visibility.Collapsed;
-        for (int i = 0; i < rows.Length; i++)
+        ProblemBar.Visibility = problem != null && page is StudioPage.Home or StudioPage.Motions
+            ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var (pet, row, label, action, name, status) in cards)
         {
-            bool show = i < group.Pets.Count;
-            rows[i].Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            if (!show) continue;
-            var pet = group.Pets[i];
             var error = pet.WalkError ?? pet.Failure;
             bool waiting = pet.BlockedByPresence && pet.WantsWalk;
             var state = waiting ? "플레이 중 · 산책 대기" : pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
-            var command = pet.Walking || waiting ? "산책 중지" : pet.WantsWalk ? "준비 취소" : error != null ? "다시 시도" : "산책 시작";
-            names[i].Text = pet.Spec.Name;
-            names[i].FontWeight = Active == pet ? FontWeights.SemiBold : FontWeights.Normal;
-            states[i].Text = "●  " + (waiting ? state : SocialText.Traits[(int)pet.Actor.Trait] + " · " + state);
-            states[i].Foreground = !pet.Walking && error != null ? Brushes.Firebrick : pet.Lane == 0 ? Accent : Violet;
-            rows[i].Background = Active == pet ? (Brush)FindResource("Tint") : Brushes.Transparent;
-            labels[i].ToolTip = error ?? pet.Spec.Caption;
-            actions[i].Content = pet.WantsWalk ? "Ⅱ" : "▶";
-            actions[i].ToolTip = command;
-            AutomationProperties.SetName(labels[i], $"{pet.Spec.Caption} · {state}" + (Active == pet ? " · 선택됨" : ""));
-            AutomationProperties.SetName(actions[i], $"{pet.Spec.Name} {command}");
+            var command = waiting ? "산책 대기 취소" : pet.Walking ? "산책 중지" : pet.WantsWalk ? "준비 취소" :
+                error != null ? "다시 시도" : "산책 시작";
+            name.Text = pet.Spec.Name;
+            bool selected = page != StudioPage.Walk && Active == pet;
+            name.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            status.Text = "●  " + state;
+            status.Foreground = !pet.Walking && error != null ? Brushes.Firebrick : PetColors.Accent(pet);
+            row.Background = selected ? (Brush)FindResource("Tint") : Brushes.Transparent;
+            label.ToolTip = error ?? $"{pet.Spec.Caption} · {state}";
+            action.Content = pet.WantsWalk ? "Ⅱ" : "▶";
+            action.ToolTip = command;
+            AutomationProperties.SetName(label, $"{pet.Spec.Caption} · {state}" + (selected ? " · 선택됨" : ""));
+            AutomationProperties.SetName(action, $"{pet.Spec.Name} {command}");
         }
     }
 
@@ -348,7 +354,7 @@ public partial class Gallery : Window
         }
         try
         {
-            group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length == 2, roster:roster);
+            group.Configure(choices, !onlyWalk && page == StudioPage.Motions, startWalk || onlyWalk || choices.Length > 1, roster:roster);
             if (selectFirst) group.Focus(group.Pets[0]);
         }
         finally { configuring = false; }

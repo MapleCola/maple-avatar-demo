@@ -4,7 +4,7 @@ import sys,shutil
 src=Path('../Windows')
 out=Path(sys.argv[1])
 out.mkdir(exist_ok=True,parents=True)
-for name in 'Checklist CornerRest CornerMeeting Climb ClimbFrames DirectDrag DragPlacement Excursion FavoritePlace FrameRoute GripFaces HomeResponse Homework Intensity LocalLife LifeScenes Dream Motivation Meeting MotionTempo MotionV4 NapSpacing Nexon Pets Playback Preferences Presence PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit UserPace VisibleEdges WalkGoals PopupLift WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames'.split():
+for name in 'ActivityPlan Cottage DeviceEmoji Checklist CornerRest CornerMeeting Climb ClimbFrames DirectDrag DragPlacement Excursion FavoritePlace FrameRoute GripFaces GroupRest HomeRoom HouseVisit IndoorPortrait IndoorWalk LedgeRepeat HomeResponse Homework Intensity LocalLife LifeScenes Dream Thought Motivation Meeting MapleMeeting MotionTempo MotionV4 NapSpacing Nexon Pets Playback Preferences Presence PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit UserPace VisibleEdges WalkGoals PopupLift WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames'.split():
     f=name+'.cs'
     t=(src/f).read_text()
     if name=='Desktop':

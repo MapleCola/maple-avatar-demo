@@ -3,6 +3,8 @@
  <UserControl.Resources><ResourceDictionary Source="StudioStyles.xaml"/></UserControl.Resources>
  <DockPanel Margin="0,0,5,0">
   <StackPanel DockPanel.Dock="Bottom">
+   <TextBlock x:Name="Summary" Style="{StaticResource Note}" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"
+      Visibility="{Binding ElementName=Picker,Path=Visibility}"/>
    <Button x:Name="Confirm" Style="{StaticResource Primary}" Margin="0,10,0,0" HorizontalAlignment="Left"
     Visibility="Collapsed" IsEnabled="False" Click="ConfirmClick" Content="선택한 캐릭터로 산책"/>
    <TextBlock Text="Data based on NEXON Open API" Style="{StaticResource Note}" FontSize="11" Margin="0,10,0,0"/>
@@ -10,9 +12,8 @@
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel Margin="0,2,5,0">
     <DockPanel>
-     <Button DockPanel.Dock="Right" Content="샘플 2명" Click="PairClick" Margin="8,0,0,0"/>
-     <Button DockPanel.Dock="Right" Content="샘플 1명" Click="SampleClick"/>
-     <TextBlock Text="오프라인 샘플" Style="{StaticResource Section}"/>
+     <TextBlock Text="오프라인 샘플" VerticalAlignment="Center" Style="{StaticResource Section}"/>
+     <UniformGrid x:Name="SampleButtons" Rows="1" Margin="10,0,0,0"/>
     </DockPanel>
     <Border Height="1" Background="{StaticResource Line}" Margin="0,16"/>
     <StackPanel x:Name="Entry">
@@ -72,8 +73,7 @@
       <Button x:Name="Change" DockPanel.Dock="Right" Click="ChangeKey" Content="다른 키 입력" Padding="10,4" FontSize="13"/>
       <TextBlock Text="캐릭터 선택" Style="{StaticResource Section}"/>
      </DockPanel>
-     <TextBlock x:Name="Summary" Style="{StaticResource Note}" Margin="0,5,0,8" AutomationProperties.LiveSetting="Polite"/>
-     <Border Padding="39,6,0,6" Background="#F1F6F5" CornerRadius="7">
+     <Border Padding="39,6,0,6" Margin="0,8,0,0" Background="#F1F6F5" CornerRadius="7">
       <Grid TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="12">
        <Grid.ColumnDefinitions><ColumnDefinition Width="65"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width=".85*"/><ColumnDefinition Width="1.15*"/></Grid.ColumnDefinitions>
        <TextBlock Text="레벨 ↓"/><TextBlock Grid.Column="1" Text="캐릭터명"/>
@@ -109,6 +109,7 @@
            <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
            <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Green}"/>
           </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#006255"/></Trigger>
          </ControlTemplate.Triggers>
         </ControlTemplate>
        </Setter.Value>

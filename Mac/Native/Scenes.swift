@@ -197,7 +197,7 @@ final class Painted:NSView {
         let mint=NSColor(srgbRed:0.56,green:1,blue:0.89,alpha:1)
         let lilac=NSColor(srgbRed:0.89,green:0.82,blue:1,alpha:1)
         let intro=legend[1].isEmpty && legend[2].isEmpty && subviews.isEmpty
-        let header=intro ? "메이플 펫    /    macOS 시험판    /    " : "메이플 펫    /    macOS  "+ControlRoom.version+"    /    "
+        let header=intro ? "메이플 파트너    /    macOS 시험판    /    " : "메이플 파트너    /    macOS  "+ControlRoom.version+"    /    "
         label(header+legend[3],center,27,17,.white.withAlphaComponent(0.9),.medium)
         label(legend[0],center,57,34,.white,.bold)
         if !subviews.isEmpty || intro {return}

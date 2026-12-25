@@ -130,6 +130,7 @@ internal static partial class Checks
 
     static async Task AllScheduleScenarios()
     {
+        await CheckActivityMenu();
         await CheckHomework();
         foreach(string end in new[]{"lost","error","targets","reconnect","queued"})
         {

@@ -1,7 +1,6 @@
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
 namespace Avatar;
@@ -26,10 +25,6 @@ public partial class Gallery
     private void BeforeReplacement()
     {
         configuring=true;
-        // Finish the old gesture before rebinding either slider to a new pet.
-        if ((SettingsPage.Speed.IsMouseCaptureWithin || SettingsPage.PetSize.IsMouseCaptureWithin) &&
-            Mouse.Captured is Thumb thumb && thumb.IsDragging) thumb.CancelDrag();
-        SettingsPage.FinishDrag();
         HomePage.Unbind();
         timer.Stop();
         ClearImages();
@@ -40,7 +35,7 @@ public partial class Gallery
         configuring=false;
         if (closed) return;
         last=time.Elapsed.TotalSeconds;
-        SettingsPage.Bind(group);
+        SettingsPage.Sync(group);
         if (!suspended && page==StudioPage.Home) HomePage.Bind(Active);
         OnPetChanged(Active);
     }

@@ -8,6 +8,8 @@ internal sealed class CornerRest
 {
     internal const double Grace=12, TogetherAfter=30;
     public int Side { get; private set; }
+    internal int PartnerLane { get; private set; }=-1;
+    private CornerRest? partner;
     public bool Active => Side!=0;
     public bool Waiting { get; private set; }
     public bool Seated { get; private set; }
@@ -15,8 +17,13 @@ internal sealed class CornerRest
     public double Elapsed { get; private set; }
     public bool LongWait => Elapsed>=TogetherAfter;
     private double absent, nextProbe, lastProbe;
-    private bool missing,joined;
-    private double target,faceIn,faceAge;
+    private bool missing,queued;
+    private double step,faceIn,faceAge;
+    private double departure=double.PositiveInfinity;
+    internal bool Departing { get; private set; }
+    internal bool Queued=>queued;
+    public double Target { get; private set; }
+    internal double NextStep=>step;
     private bool showing,smiling;
     private int blinkCount;
     private DesktopArea? front;
@@ -24,9 +31,13 @@ internal sealed class CornerRest
     public void Clear()
     {
         Side=0;
-        Waiting=Seated=missing=joined=showing=smiling=false;
+        PairWith(null);
+        Target=step=0;
+        Waiting=Seated=missing=queued=showing=smiling=false;
         Since=double.NaN;
         Elapsed=absent=nextProbe=lastProbe=0;
+        departure=double.PositiveInfinity;
+        Departing=false;
         faceIn=faceAge=blinkCount=0;
         front=null;
     }
@@ -36,7 +47,8 @@ internal sealed class CornerRest
     public bool Update(Excursion trips, Scene scene, DesktopArea area, Walker actor,
         Ground ground, bool solo, bool grounded, bool away, double dt, double now)
     {
-        if (!grounded || !actor.CanWalk || !actor.CanJump && !actor.CanClimb ||
+        if (!grounded || actor.Space.At(actor.Lane)!=actor || !actor.Ready || actor.InTransit ||
+            !actor.CanWalk || !actor.CanJump && !actor.CanClimb ||
             actor.Options.Lifestyle==Intensity.Off || actor.Occluded || actor.PassingBehind ||
             actor.Space.IsHeld(actor) || actor.FinishingDrop || actor.AwaitingLanding ||
             actor.Booking.HasValue || actor.Rail.HasValue || actor.Approach.HasValue ||
@@ -47,12 +59,28 @@ internal sealed class CornerRest
         }
         if (away || actor.Touching || actor.PointerDown || actor.Space.Moving)
         {
-            if (Waiting) ResetExpression();
+            if (Waiting)
+            {
+                ResetExpression();
+                if (scene.Resting) {departure=double.PositiveInfinity;Departing=false;}
+            }
             else Clear();
             return Waiting;
         }
-        if (actor.Space.Reacting && !Active) return false;
+        if (actor.Space.IsReacting(actor) && !Active) return false;
+        // Let a seated exchange finish. After sustained input resume the
+        // ordinary walk, giving the next empty-window survey a fresh grace.
         var delta=MotionV4.Delta(dt);
+        if (Waiting && !double.IsFinite(departure) && (Departing || scene.ActiveAfterRest(Since)))
+            ReserveDepartures(actor,scene,now);
+        if (Departing && !actor.Space.IsReacting(actor) && now>=departure)
+        {
+            // A gesture was already due when the walker reached its corner.
+            // Let the first steps after waking use a fresh lifestyle clock.
+            actor.Life.Reschedule();
+            Clear();
+            return false;
+        }
         if (missing) absent+=delta;
         if (now>=nextProbe || front!=scene.Front && now-lastProbe>=.32 ||
             !Active && absent>=Grace && !actor.Life.Busy)
@@ -72,43 +100,12 @@ internal sealed class CornerRest
             nextProbe=now+(Active || absent>=Grace ? 1:3);
         }
         if (!missing || absent<Grace) return false;
+        if (Departing) return true;
         if (!Active && actor.Life.Busy) return false;
-        var peer=actor.Space.Other(actor);
-        if (peer is not {Ready:true,InTransit:false} || !actor.Route.Aligned(peer.Route)) peer=null;
-        if (!Active)
-        {
-            actor.NewPath();
-            Side=actor.Refuge.PreferredCorner;
-            if (Side==0) Side=actor.X<actor.Route.Center ? -1:1;
-            if (peer!=null)
-            {
-                // Keep their left-to-right order, never cross a sleeping or
-                // stationary neighbour to get to a previously favoured side.
-                Side=OnLeft(actor,peer) ? -1:1;
-                if (peer.Corner.Active && peer.Corner.Side==Side) Side=-Side;
-            }
-        }
+        if (!Active) actor.NewPath();
         if (Waiting) Elapsed+=delta;
-        if (LongWait && peer is {Corner.LongWait:true} &&
-            actor.Route.Right-actor.Route.Left>=2*(actor.Route.Radius+peer.Route.Radius)+24*actor.Route.Dpi)
-        {
-            // Both walkers independently choose the same anchor, even when
-            // their callbacks are delivered in reverse order.
-            var first=Since<peer.Corner.Since || Since==peer.Corner.Since && actor.Lane==0 ? actor : peer;
-            var second=first==actor ? peer : actor;
-            int preferred=first.Refuge.PreferredCorner;
-            if (preferred==0) preferred=second.Refuge.PreferredCorner;
-            Side=preferred!=0 ? preferred : first.Corner.Side;
-            joined=true;
-        }
-        var gap=8*actor.Route.Dpi;
-        // Ground already includes this walker's radius. The inner pet
-        // leaves the outer pet's entire width plus a small clear gap.
-        if (joined && peer is {Corner.LongWait:true} && OnLeft(actor,peer)!=(Side<0))
-            gap+=2*peer.Route.Radius+6*actor.Route.Dpi;
-        target=ground.Clamp(Side<0 ? ground.Left+gap : ground.Right-gap);
-        target=Passage.StopAtPeer(actor,target);
-        if (Math.Abs(target-actor.X)>.001 && Waiting)
+        Plan(actor,ground);
+        if ((queued || Math.Abs(Target-actor.X)>.001) && Waiting)
         {
             Waiting=Seated=false;
             ResetExpression();
@@ -116,8 +113,95 @@ internal sealed class CornerRest
         return true;
     }
 
-    private static bool OnLeft(Walker a,Walker b) => a.X<b.X || a.X==b.X && a.Lane==1;
-    public double Target=>target;
+    // Latch the whole line before the first walker vacates it. Confirmation
+    // may come near the end of the shared 15-second observation window.
+    private static void ReserveDepartures(Walker actor,Scene scene,double now)
+    {
+        Span<int> line=stackalloc int[MeetingSpace.MaxPets];
+        int count=0;
+        bool replying=false;
+        for(int i=0;i<MeetingSpace.MaxPets;i++)
+        {
+            if(actor.Space.At(i) is not { Ready:true,CanWalk:true,Corner.Waiting:true } peer ||
+               peer.Corner.Side!=actor.Corner.Side || !actor.Route.Aligned(peer.Route) ||
+               double.IsFinite(peer.Corner.departure) ||
+               !peer.Corner.Departing && !scene.ActiveAfterRest(peer.Corner.Since)) continue;
+            replying|=actor.Space.IsReacting(peer);
+            int j=count++;
+            while(j>0 && (peer.X-actor.Space.At(line[j-1])!.X)*actor.Corner.Side<0)
+            {
+                line[j]=line[j-1];
+                j--;
+            }
+            line[j]=i;
+        }
+        for(int i=0;i<count;i++)
+        {
+            var rest=actor.Space.At(line[i])!.Corner;
+            rest.Departing=true;
+            if (!replying)
+            {
+                rest.departure=now+3*i;
+                rest.PairWith(null);
+            }
+        }
+    }
+
+    internal bool Approaching=>Active || missing && absent>=Grace-.25;
+
+    // A detached seat can disappear while the other pet is asleep. Drop
+    // both ends now, before a replacement is assigned the same lane.
+    private void PairWith(Walker? peer)
+    {
+        if(partner==peer?.Corner) return;
+        if(partner?.partner==this)
+        {
+            partner.partner=null;
+            partner.PartnerLane=-1;
+        }
+        partner=peer?.Corner;
+        PartnerLane=peer?.Lane ?? -1;
+    }
+
+    private void Plan(Walker actor,Ground ground)
+    {
+        Span<int> lanes=stackalloc int[MeetingSpace.MaxPets];
+        var row=new RestRow(actor,lanes,false);
+        var dpi=actor.Route.Dpi;
+        int split=row.Split();
+        if(row.RestSide!=0)split=row.RestSide<0 ? row.Count:0;
+        else if(row.Count==1)
+        {
+            if(Side==0) Side=actor.Refuge.PreferredCorner;
+            if(Side==0) Side=actor.X<actor.Route.Center ? -1:1;
+            if(row.LeftBlocked && !row.RightBlocked) Side=1;
+            if(row.RightBlocked && !row.LeftBlocked) Side=-1;
+            split=Side<0 ? 1:0;
+        }
+        else if(row.Count==2 && LongWait && row.Space>=24*dpi)
+        {
+            var peer=row[1-row.Index];
+            if(peer.Corner.LongWait)
+            {
+                var first=Since<peer.Corner.Since || Since==peer.Corner.Since && actor.Lane<peer.Lane ? actor:peer;
+                var second=first==actor ? peer:actor;
+                int preferred=first.Refuge.PreferredCorner;
+                if(preferred==0) preferred=second.Refuge.PreferredCorner;
+                if(preferred==0) preferred=first.Corner.Side;
+                split=preferred<0 ? 2:0;
+            }
+        }
+        Side=row.Index<split ? -1:1;
+        // Count from the inside, so each pair has a free side for departure.
+        int rank=Side<0 ? split-1-row.Index:row.Index-split;
+        int mate=row.Index+(rank%2==0 ? Side:-Side);
+        PairWith(row.Space>=0 && mate>=0 && mate<row.Count && (mate<split)==(Side<0)
+            && row[mate].Corner.Active ? row[mate]:null);
+        Target=ground.Clamp(row.Corner(Side));
+        step=row.StepToward(Target);
+        queued=Math.Abs(step-Target)>.001;
+    }
+
 
     // An interrupted smile or blink must not resume after a long exchange.
     internal void ResetExpression()
@@ -168,19 +252,21 @@ internal sealed partial class Walker
     private Performance AtCorner(WalkTrack path,double dt,double now)
     {
         pause=bout=0;
-        if (Math.Abs(X-Corner.Target)>.001)
+        if (Math.Abs(X-Corner.NextStep)>.001)
         {
             standing=0;
-            right=Corner.Target>X;
+            right=Corner.NextStep>X;
             double before=stride.Distance;
-            X=stride.Walk(X,Corner.Target,path.TravelScale,dt,Tempo.Fps);
+            X=stride.Walk(X,Corner.NextStep,path.TravelScale,dt,Tempo.Fps);
             if (stride.Distance>before) lastStep=now;
             Remaining=Math.Abs(Corner.Target-X);
             return new(X,0,new Pose(3+stride.Index,right,0),
                 Life.WalkingFrame(stride.Index,stride.Distance,options.Lifestyle));
         }
         Remaining=0;
-        var peer=space.Other(this);
+        if(Corner.Queued)
+            return new(X,0,new Pose(0,right,0),null);
+        var peer=space.At(Corner.PartnerLane);
         right=peer is {Corner.Waiting:true} && peer.Corner.Side==Corner.Side &&
             Route.Aligned(peer.Route) ? peer.X>X : Corner.Side<0;
         standing+=dt*Tempo.Scale;

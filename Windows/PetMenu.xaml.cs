@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -17,34 +19,62 @@ internal partial class PetMenu : Window
     private readonly Point anchor;
     private readonly Rect sprite;
     private readonly WindowsSource display = new();
+    private Rect frame = Rect.Empty;
+    private HwndSource? source;
+    private bool placing, blocked;
+    private readonly List<Button> buttons = [];
+    private ActivityPlan Plan => pet.Actor.Space.Plan;
+    private bool maple, homework, issue;
     private bool closing, revealing, respond = true;
 
-    internal PetMenu(WalkWindow owner, PetSession target, Point pointer, Rect ink)
+    internal PetMenu(WalkWindow? owner, PetSession target, Point pointer, Rect ink)
     {
         pet = target;
         anchor = pointer;
         sprite = ink;
         InitializeComponent();
-        Owner = owner;
-        Lane.Fill = pet.Lane == 0 ? (Brush)FindResource("Green") : new SolidColorBrush(Color.FromRgb(113, 75, 168));
+        if (owner != null) Owner = owner;
+        Lane.Fill = PetColors.Accent(pet);
         SampleHint.Visibility = pet.Homework.Sample ? Visibility.Visible : Visibility.Collapsed;
         NameText.Text = pet.Spec.Caption;
         NameText.ToolTip = NameText.Text;
-        AutomationProperties.SetName(this, NameText.Text + " 숙제");
+        Tasks.Content = MenuGlyph(ActivityBubble.Tasks,17);
+        Back.Content = MenuGlyph(ActivityBubble.Back,17);
+        ChecklistBack.Content = MenuGlyph(ActivityBubble.Back,17);
+        Release.Content = MenuGlyph(ActivityBubble.Release,17);
+        Tasks.ToolTip = NameText.Text + " 숙제 보기 (H)";
+        AutomationProperties.SetName(this, NameText.Text + " 활동");
         AutomationProperties.SetName(Details, NameText.Text + " 자세히 보기");
         Width = MenuWidth;
         Height = MenuHeight;
-        SourceInitialized += (_, _) => PositionWindow();
+        SourceInitialized += (_, _) =>
+        {
+            source = PresentationSource.FromVisual(this) as HwndSource;
+            source?.AddHook(HitMenu);
+            PositionWindow();
+        };
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(PositionWindow, DispatcherPriority.Loaded);
         Loaded += (_, _) =>
         {
-            if (closing) return;
+            if (closing || blocked) return;
             PositionWindow();
-            Details.Focus();
+            FocusChoice();
             CaptureOutside();
         };
         // Clicking a child button temporarily takes over WPF mouse capture.
-        PreviewMouseUp += (_, _) => Dispatcher.InvokeAsync(CaptureOutside, DispatcherPriority.Input);
+        PreviewMouseUp += (_, e) =>
+        {
+            if (!CoveredClick(e)) Dispatcher.InvokeAsync(CaptureOutside, DispatcherPriority.Input);
+        };
+        PreviewMouseDown += (_, e) =>
+        {
+            // A gap between the balloons is not a choice or a new drag.
+            if (!CoveredClick(e) && e.OriginalSource == this)
+            {
+                e.Handled = true;
+                Dismiss();
+            }
+        };
         Mouse.AddPreviewMouseDownOutsideCapturedElementHandler(this, (_, _) => Dismiss());
         Deactivated += (_, _) =>
         {
@@ -55,17 +85,50 @@ internal partial class PetMenu : Window
         Closing += (_, _) => closing = true;
         Closed += (_, _) =>
         {
+            if (source is { IsDisposed:false }) source.RemoveHook(HitMenu);
+            source = null;
             if (IsMouseCaptureWithin) Mouse.Capture(null);
             Schedule.Unbind();
-            pet.CloseMenu(respond);
+            pet.CloseMenu(respond && homework);
         };
-        Schedule.Bind(target, compact: true);
+        ShowChoices(false);
     }
 
     private void CaptureOutside()
     {
-        if (!closing && IsVisible && Mouse.Captured == null)
+        // The checklist is modal to the pet. The activity arc is not: its
+        // center, gaps and everything beyond it belong to the desktop.
+        if (homework && !closing && !blocked && IsVisible && Mouse.Captured == null)
             Mouse.Capture(this, CaptureMode.SubTree);
+    }
+
+    internal static bool IsButtonHit(IInputElement? hit)
+    {
+        for (var visual=hit as Visual; visual!=null; visual=VisualTreeHelper.GetParent(visual) as Visual)
+            if (visual is Button) return true;
+        return false;
+    }
+
+    private nint HitMenu(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        // Ignore even the semi-transparent pixels of the selection glow.
+        // A child already holding a press must still get its release.
+        if (message!=0x84 || homework || IsMouseCaptureWithin || !IsLoaded || closing) return 0;
+        long packed=lParam.ToInt64();
+        var point=new Point(unchecked((short)packed),unchecked((short)(packed>>16)));
+        if (!blocked && !(Owner is WalkWindow walk && GameMask.Covers(walk.MenuCuts,point)) &&
+            IsButtonHit(InputHitTest(PointFromScreen(point)))) return 0;
+        handled=true;
+        return -1; // HTTRANSPARENT
+    }
+
+    private bool CoveredClick(MouseButtonEventArgs e)
+    {
+        if (closing || blocked) return true;
+        if (Owner is not WalkWindow owner || !GameMask.Covers(owner.MenuCuts,PointToScreen(e.GetPosition(this)))) return false;
+        e.Handled = true;
+        Dismiss(false);
+        return true;
     }
 
     // The cursor and sprite already use physical pixels. Converting Left/Top
@@ -85,30 +148,261 @@ internal partial class PetMenu : Window
             Math.Clamp(Math.Round(anchor.Y - height / 2), work.Top, work.Bottom - height), width, height);
     }
 
+    internal void CheckCover(Rect[] cuts)
+    {
+        if (closing || blocked || placing || frame.IsEmpty) return;
+        foreach (var cut in cuts)
+            if (GameMask.Overlaps(frame,cut))
+            {
+                if (Mouse.LeftButton == MouseButtonState.Pressed) Dismiss(false);
+                else PositionWindow();
+                return;
+            }
+    }
+
     private void PositionWindow()
     {
-        if (closing || new WindowInteropHelper(this).Handle == 0) return;
+        if (closing || blocked || placing || new WindowInteropHelper(this).Handle == 0) return;
+        placing = true;
+        try { Place(); }
+        finally { placing = false; }
+    }
+
+    private void Place()
+    {
         var area = display.At(anchor);
         if (area == null)
         {
             var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)anchor.X, (int)anchor.Y));
             var work = monitor.WorkingArea;
-            area = new DesktopArea(new Rect(work.X,work.Y,work.Width,work.Height), VisualTreeHelper.GetDpi(Owner).DpiScaleX);
+            area = new DesktopArea(new Rect(work.X,work.Y,work.Width,work.Height), VisualTreeHelper.GetDpi(Owner ?? this).DpiScaleX);
         }
-        var peer = pet.Actor.Space.Other(pet.Actor);
-        double? other = peer is { Ready: true, Occluded: false } && peer.Route.Platform.Work == area.Value.Work
-            ? peer.X : null;
-        var bounds = Position(area.Value, anchor, sprite, other);
+        var neighbors = new List<Rect>();
+        for (int i=0;i<MeetingSpace.MaxPets;i++)
+        {
+            var peer = pet.Actor.Space.At(i);
+            if (peer == pet.Actor || peer is not { Ready:true, Occluded:false, PassingBehind:false } ||
+                peer.Route.Platform.Work != area.Value.Work) continue;
+            double radius = peer.Route.Radius;
+            double height = 108 * peer.SizePercent / 100.0 * area.Value.Dpi;
+            neighbors.Add(new Rect(peer.X - radius, peer.Route.Platform.Floor - height, 2*radius, height));
+        }
+        var cuts = Owner is WalkWindow window ? window.MenuCuts : Array.Empty<Rect>();
+        Rect bounds;
+        if (homework)
+        {
+            var peer = pet.Actor.Space.Other(pet.Actor);
+            double? other = peer is { Ready: true, Occluded: false } && peer.Route.Platform.Work == area.Value.Work
+                ? peer.X : null;
+            bounds = Position(area.Value, anchor, sprite, other);
+            if (Array.Exists(cuts, cut=>GameMask.Overlaps(bounds,cut)))
+            {
+                Rect room = Rect.Empty;
+                foreach (var open in ActivityBubbles.ClearAreas(area.Value.Work,cuts))
+                {
+                    if (open.Width < 318*area.Value.Dpi || open.Height < 175*area.Value.Dpi) continue;
+                    var candidate = Position(area.Value with {Work=open},anchor,sprite,other);
+                    if (room.IsEmpty || candidate.Width*candidate.Height > room.Width*room.Height) room=candidate;
+                }
+                if (room.IsEmpty) { NoRoom(); return; }
+                bounds=room;
+            }
+        }
+        else
+        {
+            var layout = ActivityBubbles.ClearLayout(area.Value,sprite,maple,neighbors,cuts,issue,
+                keepShape:Owner is WalkWindow {ActiveFrame:not null});
+            if (layout == null) { NoRoom(); return; }
+            ApplyLayout(layout);
+            bounds = layout.Frame;
+        }
+        frame = bounds;
         Width = bounds.Width / area.Value.Dpi;
         Height = bounds.Height / area.Value.Dpi;
         const uint keepOrderAndFocus = 0x0004 | 0x0010 | 0x0200;
-        WalkWindow.SetWindowPos(new WindowInteropHelper(this).Handle, 0, (int)bounds.Left, (int)bounds.Top,
-            (int)bounds.Width, (int)bounds.Height, keepOrderAndFocus);
+        if(!WalkWindow.SetWindowPos(new WindowInteropHelper(this).Handle, 0, (int)bounds.Left, (int)bounds.Top,
+            (int)bounds.Width, (int)bounds.Height, keepOrderAndFocus))NoRoom();
+    }
+
+    private void NoRoom()
+    {
+        // SourceInitialized may still be inside Show(). Suppress input and
+        // drawing immediately and complete closing after that call returns.
+        blocked = true;
+        IsHitTestVisible = false;
+        Opacity = 0;
+        if (IsMouseCaptureWithin) Mouse.Capture(null);
+        Dispatcher.InvokeAsync(() => Dismiss(false), DispatcherPriority.Send);
+    }
+
+    private void ApplyLayout(ActivityBubbles layout)
+    {
+        Stage.Width = layout.Canvas.Width;
+        Stage.Height = layout.Canvas.Height;
+        static void PlaceControl(FrameworkElement element, Rect rect)
+        {
+            element.Width = rect.Width;
+            element.Height = rect.Height;
+            Canvas.SetLeft(element, rect.Left);
+            Canvas.SetTop(element, rect.Top);
+        }
+        PlaceControl(LeftTools, layout.LeftTools);
+        PlaceControl(RightTools, layout.RightTools);
+        if (!layout.Notice.IsEmpty) PlaceControl(ErrorBox, layout.Notice);
+        for (int i=0; i<buttons.Count; i++)
+        {
+            var btn = buttons[i];
+            var rect = layout.Choices[i];
+            Canvas.SetLeft(btn, rect.X);
+            Canvas.SetTop(btn, rect.Y);
+            btn.Width = rect.Width;
+            btn.Height = rect.Height;
+            btn.Tag = Outline(rect, layout.Pet, layout.Choices);
+        }
+    }
+
+    private static FrameworkElement MenuGlyph(string symbol, double side)
+    {
+        if (WindowsEmoji.MenuIcon(symbol) is { } drawing)
+            return new Image { Source=drawing, Stretch=Stretch.Uniform, Width=side, Height=side,
+                IsHitTestVisible=false, Focusable=false };
+        // Let local Windows symbol fallback handle an absent color font.
+        return new TextBlock { Text=symbol, FontFamily=new FontFamily("Segoe UI Emoji, Segoe UI Symbol"),
+            FontSize=side, FontWeight=FontWeights.Normal, IsHitTestVisible=false, Focusable=false };
+    }
+
+    // The tail and body have one continuous outline, including at high DPI.
+    internal static Geometry Outline(Rect rect, Point target, IReadOnlyList<Rect> choices)
+    {
+        const double radius = ActivityBubbles.Radius;
+        var center = new Point(rect.Width/2,rect.Height/2);
+        var body = new EllipseGeometry(center,radius,radius);
+        var dir = ActivityBubbles.TailDirection(rect,target);
+        Point At(double reach,double across) =>
+            new(center.X+dir.X*reach-dir.Y*across,center.Y+dir.Y*reach+dir.X*across);
+        var a = At(radius-4,-8);
+        var b = At(radius-4,8);
+        var tip = At(ActivityBubbles.TailReach(rect,dir,choices),0);
+        var tail = new StreamGeometry();
+        using (var c = tail.Open())
+        {
+            c.BeginFigure(a, true, true);
+            c.LineTo(tip, true, false);
+            c.LineTo(b, true, false);
+        }
+        var shape = Geometry.Combine(body, tail, GeometryCombineMode.Union, null);
+        shape.Freeze();
+        return shape;
+    }
+
+    private void FocusChoice()
+    {
+        var choices = maple ? ActivityBubble.Maple : ActivityBubble.Main;
+        int index = Array.FindIndex(choices,item=>item.Selected(Plan.Mode));
+        if (buttons.Count > 0) buttons[Math.Max(0,index)].Focus();
+    }
+
+    private void ShowChoices(bool forMaple)
+    {
+        maple = forMaple;
+        homework = issue = false;
+        if (Mouse.Captured==this) Mouse.Capture(null);
+        Checklist.Visibility = Visibility.Collapsed;
+        ChoicesView.Visibility = Visibility.Visible;
+        Tasks.Visibility = maple ? Visibility.Collapsed : Visibility.Visible;
+        Back.Visibility = maple ? Visibility.Visible : Visibility.Collapsed;
+        Release.Visibility = Plan.Mode == DayMode.Free ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(this, NameText.Text + (maple ? " 메이플 활동" : " 활동"));
+        ErrorBox.Visibility = Visibility.Collapsed;
+        Hint.Text = "";
+        foreach (var button in buttons) Stage.Children.Remove(button);
+        buttons.Clear();
+        var choices = maple ? ActivityBubble.Maple : ActivityBubble.Main;
+        for (int i=0; i<choices.Length; i++)
+        {
+            var item = choices[i];
+            bool selected = item.Selected(Plan.Mode);
+            string action = selected && item.Mode.HasValue ? "다시 누르면 평소대로 돌아가요" : item.Hint;
+            var button = new Button {
+                Style=(Style)FindResource("Speech"), Content=MenuGlyph(item.Symbol,27),
+                BorderThickness=new Thickness(selected ? 4 : 2),
+                ToolTip=$"{item.Label} ({i+1}) · {action}"
+            };
+            if (selected)
+            {
+                button.Background = new SolidColorBrush(Color.FromRgb(255,242,162));
+                button.BorderBrush = new SolidColorBrush(Color.FromRgb(133,82,5));
+                button.Effect = new System.Windows.Media.Effects.DropShadowEffect {
+                    Color=Color.FromRgb(255,190,39), Opacity=.84, ShadowDepth=0, BlurRadius=8
+                };
+                AutomationProperties.SetItemStatus(button,"현재 활동");
+            }
+            AutomationProperties.SetName(button,item.Label + (selected ? " · 현재 활동" : ""));
+            AutomationProperties.SetAcceleratorKey(button,(i+1).ToString());
+            AutomationProperties.SetHelpText(button,action);
+            button.Click += (_,_) => Select(item);
+            buttons.Add(button);
+            Stage.Children.Add(button);
+        }
+        if (IsLoaded)
+        {
+            PositionWindow();
+            FocusChoice();
+        }
+    }
+
+    private void Select(ActivityBubble item)
+    {
+        if (closing || blocked || homework || !pet.MenuOpen) return;
+        if (item.Action(Plan.Mode) is { } action) Choose(action);
+        else ShowChoices(true);
+    }
+
+    private void Choose(DayMode action)
+    {
+        if (closing || blocked || homework || !pet.MenuOpen) return;
+        if (!DesktopActivities.TryChoose(Plan, action, out string message))
+        {
+            issue = true;
+            Hint.Text = message;
+            Hint.ToolTip = message;
+            ErrorBox.Visibility = Visibility.Visible;
+            PositionWindow();
+            return;
+        }
+        Dismiss(false);
+    }
+
+    private void ResetActivity(object sender, RoutedEventArgs e) => Choose(DayMode.Free);
+
+    private void OpenTasks(object sender, RoutedEventArgs e)
+    {
+        if (closing || blocked || homework || maple || !pet.BeginHomework()) return;
+        homework = true;
+        ChoicesView.Visibility = Visibility.Collapsed;
+        Checklist.Visibility = Visibility.Visible;
+        AutomationProperties.SetName(this, NameText.Text + " 숙제");
+        Schedule.Bind(pet, compact:true);
+        ChecklistScroll.ScrollToTop();
+        PositionWindow();
+        Details.Focus();
+        CaptureOutside();
+    }
+
+    private void GoBack(object sender, RoutedEventArgs e)
+    {
+        if (closing) return;
+        if (homework)
+        {
+            Schedule.Unbind();
+            pet.Homework.Menu(false);
+        }
+        ShowChoices(false);
     }
 
     private void ShowDetails(object sender, RoutedEventArgs e)
     {
-        if (closing) return;
+        if (closing || blocked || !homework || !pet.MenuOpen) return;
         // Let home acquire the same snapshot before dropping menu interest.
         revealing = true;
         try { pet.ShowDetails(); }
@@ -121,9 +415,16 @@ internal partial class PetMenu : Window
 
     private void KeyPress(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape) return;
+        if (e.Key == Key.Escape) { e.Handled = true; Dismiss(); return; }
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Back && (maple || homework)) { e.Handled = true; GoBack(sender,e); return; }
+        if (homework) return;
+        if (e.Key == Key.H && !maple) { e.Handled = true; OpenTasks(sender,e); return; }
+        var options = maple ? ActivityBubble.Maple : ActivityBubble.Main;
+        int index = e.Key >= Key.NumPad1 ? e.Key-Key.NumPad1 : e.Key-Key.D1;
+        if ((uint)index >= options.Length) return;
         e.Handled = true;
-        Dismiss();
+        if (!e.IsRepeat) Select(options[index]);
     }
 
     private void DismissClick(object sender, RoutedEventArgs e) => Dismiss();

@@ -8,33 +8,33 @@ namespace Avatar;
 // Rungs are anchored to the window, so a moving overlay does not carry them with it.
 internal readonly record struct GuideLayout(bool Rope,double X,double First,double Last,double Rung,double Pitch)
 {
+    // The rope is attached to the lower edge, never to the moving grip.
+    // Above it the same hand-over-hand animation grips the window itself.
+    private static bool Visible(ClimbDrawing d,double scale) =>
+        !d.Pose.Finished && d.Pose.Phase!=RailPhase.Crest && scale>0 && double.IsFinite(scale) &&
+        double.IsFinite(d.Route.Start) && double.IsFinite(d.Route.Join) && d.Route.Start>d.Route.Join;
+
     public static Rect View(ClimbDrawing? drawing,Rect host,Rect work,double scale)
     {
-        if (drawing is not { } d || d.Pose.Finished || d.Pose.Phase==RailPhase.Crest ||
-            scale<=0) return host;
-        double gap=d.Route.Start-d.Route.Join;
-        if (gap>0 && gap<=320*scale && d.Pose.Y>d.Route.Join-64*scale)
-        {
-            // A fixed, bounded bridge to the bottom of the real window. Grow
-            // only vertically, preserving all physical sprite and badge origins.
-            double top=Math.Max(work.Top,Math.Floor(d.Route.Join-180*scale));
-            double end=Math.Min(work.Bottom,d.Route.Start);
-            if (top<end) host.Union(new Rect(host.Left,top,host.Width,end-top));
-        }
+        if (drawing is not { } d || !Visible(d,scale) || host.IsEmpty || work.IsEmpty)return host;
+        // Keep the current monitor as the bound even for long spans. Union
+        // changes neither the sprite's world-space origin nor its hit area.
+        double top=Math.Max(work.Top,Math.Floor(d.Route.Join-180*scale));
+        double end=Math.Min(work.Bottom,Math.Ceiling(d.Route.Start));
+        if(top<end)host.Union(new Rect(host.Left,top,host.Width,end-top));
         return host;
     }
     public static GuideLayout? Plan(ClimbDrawing? drawing,Rect host,double scale)
     {
-        if(drawing is not { } d || d.Pose.Finished || d.Pose.Phase==RailPhase.Crest || scale<=0) return null;
-        double y=d.Pose.Y,join=d.Route.Join,start=d.Route.Start;
-        double u=Math.Clamp((y-join+64*scale)/(64*scale),0,1);
-        double top=Math.Max(host.Top,Math.Max(d.Route.Top-50*scale,Math.Min(join,y-95*scale)));
-        double bottom=Math.Min(host.Bottom,Math.Min(start,y+5*scale+u*Math.Max(0,start-y-5*scale)));
+        if(drawing is not { } d || !Visible(d,scale) || host.IsEmpty)return null;
+        double top=Math.Max(host.Top,d.Route.Join);
+        double bottom=Math.Min(host.Bottom,d.Route.Start);
         if(top>=bottom || d.Route.X<host.Left || d.Route.X>host.Right) return null;
-        double pitch=(d.Route.Rope ? 6 : 12)*scale;
+        double spacing=d.Route.Rope ? 6:12;
+        double pitch=spacing*scale;
         double rung=d.Route.Join+Math.Ceiling((top-d.Route.Join)/pitch)*pitch;
         return new(d.Route.Rope,(d.Route.X-host.Left)/scale,(top-host.Top)/scale,
-            (bottom-host.Top)/scale,(rung-host.Top)/scale,pitch/scale);
+            (bottom-host.Top)/scale,(rung-host.Top)/scale,spacing);
     }
 }
 
@@ -49,6 +49,7 @@ internal sealed class ClimbGuide : FrameworkElement
     private static readonly Pen Outline=Stroke(0x423126,3.5), Core=Stroke(0xF2B960,2),
         Twine=Stroke(0xFFF1B9,1), Shade=Stroke(0xA8592C,1);
     private readonly ScaleTransform transform=new();
+    private readonly RectangleGeometry outside=new();
     private GuideLayout? layout;
     public ClimbGuide()
     {
@@ -75,6 +76,10 @@ internal sealed class ClimbGuide : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if(layout is not { } g) return;
+        // A rung is centered on the join. Clip its upper half as well as
+        // any twist at the foot so the ornament never crosses either end.
+        outside.Rect=new Rect(0,g.First,Width,g.Last-g.First);
+        dc.PushClip(outside);
         void Line(Pen p,double x1,double y1,double x2,double y2) =>
             dc.DrawLine(p,new Point(g.X+x1,y1),new Point(g.X+x2,y2));
         void Cable(double x)
@@ -99,5 +104,6 @@ internal sealed class ClimbGuide : FrameworkElement
                 Line(Twine,-11,y-.5,11,y-.5);
             }
         }
+        dc.Pop();
     }
 }

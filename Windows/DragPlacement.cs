@@ -42,8 +42,9 @@ internal sealed class Grip(Point pointer, double center, double baseline, double
         int x=(int)Math.Floor(150+(cursor.X-drawing.Center)/scale);
         int y=(int)Math.Floor(200+(cursor.Y-drawing.ContactY)/scale);
         if (mirror) x=299-x;
-        if (x<0 || x>=drawing.Image.Image.PixelWidth || y<0 || y>=drawing.Image.Image.PixelHeight) return false;
-        drawing.Image.Image.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
+        var body=drawing.Image.Body.Image;
+        if (x<0 || x>=body.PixelWidth || y<0 || y>=body.PixelHeight) return false;
+        body.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
         return (pixel[0] >> 24)!=0;
     }
 }
@@ -64,11 +65,14 @@ internal static class DropPlacement
         double overlap=allowSnap ? TitleDepth*floor.Dpi : 0;
         double distance=double.PositiveInfinity;
         DropSite best=new(floor,ground,Math.Abs(foot.Y-ground.Y)<=tolerance);
+        // Gathering for work, a video or a rest keeps even a deliberate
+        // release on the floor. A protected game can still occlude rear ledges.
+        if (actor?.Space.Plan.StayOnFloor==true) return best;
         foreach (var edge in VisibleEdges.All(scene,floor,bounds,lane,solo,size,manual:allowSnap))
         {
             var area = edge.Area;
             var target = edge.Part;
-            if (area.Target == exclude || !target.Supports(foot.X) ||
+            if (area.Target == exclude || actor?.Space.Plan.Protects(area.Target)==true || !target.Supports(foot.X) ||
                 !allowSnap && actor!=null && actor.Space.Avoids(area.Target) ||
                 actor!=null && !Passage.CanUse(actor,target,foot.X,edge.Radius) ||
                 scene.Block.Covers(new Rect(foot.X-edge.Radius,target.Y-edge.Body,

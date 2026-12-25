@@ -78,9 +78,9 @@ internal sealed class DirectDrag(Scene? desktop=null)
         {
             // Commit before either walker can take its next step. End alone is cancellation.
             var ground=motion.Drop(scene,actor,now);
-            // A transient panel cannot accept a manual drop. Merely moving
-            // sideways over it would otherwise look like a drop to the floor.
-            if ((!fromPopup || screen.Y-start.Y>=threshold) &&
+            // Moving sideways off an edge can also land on the floor.
+            // Count only an intentional downward drag, for every support.
+            if (screen.Y-start.Y>=threshold &&
                 dragWindow is { } window && window!=0 && ground.Id!=window &&
                 (ground.Id==0 || ground.Y>atPress!.Value.ContactY))
                 actor.Space.PulledDown(window,now,scene,ownerAtGrip);

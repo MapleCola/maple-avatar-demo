@@ -25,7 +25,7 @@ public partial class CharacterPage : UserControl
         Pet = pet;
         NameText.Text = pet.Spec.Name;
         AutomationProperties.SetName(Portrait, pet.Spec.Name + " 외형");
-        PortraitBox.Background = (System.Windows.Media.Brush)PortraitBox.FindResource(pet.Lane == 0 ? "MintPortrait" : "VioletPortrait");
+        PortraitBox.Background = PetColors.Portrait(pet);
         var character = pet.Spec.Character;
         if (character == null) CharacterInfo.Text = "오프라인 샘플   ·   모의 진행도";
         else
@@ -46,8 +46,8 @@ public partial class CharacterPage : UserControl
     internal void RefreshImage()
     {
         if (Pet == null) return;
-        var activity = Pet.Walking ? "산책 중" : Pet.WantsWalk ? "준비 중" : "산책 중지";
-        Temperament.Text = $"{activity}   ·   {SocialText.Traits[(int)Pet.Actor.Trait]}";
+        Temperament.Text = Pet.BlockedByPresence && Pet.WantsWalk ? "플레이 중 · 산책 대기" :
+            Pet.Walking ? "산책 중" : Pet.WantsWalk ? "준비 중" : "산책 중지";
         var frame = Pet.Portrait;
         if (frame != null)
         {

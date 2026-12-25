@@ -7,11 +7,19 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Avatar.ico</ApplicationIcon>
-    <AssemblyName>메이플 펫</AssemblyName>
-    <AssemblyTitle>메이플 펫</AssemblyTitle>
-    <Version>1.23.0</Version>
+    <AssemblyName>메이플 파트너</AssemblyName>
+    <AssemblyTitle>메이플 파트너</AssemblyTitle>
+    <Version>0.23.0</Version>
     <RootNamespace>Avatar</RootNamespace>
+    <Product>메이플 파트너</Product>
+  </PropertyGroup>
+  <!-- Older installers require both the original EXE leaf and its ProductName. -->
+  <PropertyGroup Condition="'$(LegacyPetUpdate)' == 'true'">
+    <AssemblyName>메이플 펫</AssemblyName>
     <Product>메이플 펫</Product>
+    <!-- Only the one-time Pet installer compares the Win32 file version.
+         Partner displays and compares its own assembly version, 0.23.0. -->
+    <FileVersion Condition="'$(Version)' == '0.23.0'">1.23.1.0</FileVersion>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Tests/**/*.cs" />

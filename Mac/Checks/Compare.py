@@ -26,9 +26,24 @@ def snap():
 def check_settings():
  from tempfile import TemporaryDirectory
  from itertools import product
+ def defaults():
+  state=snap()
+  assert state['saved'] and all(t['high'] and [t[k] for k in ('walk','jump','life','climb')]==[3]*4 for t in state['people'])
+ def stored(path,w,j,l,c):
+  doc=json.loads(Path(path.decode()).read_text())
+  assert len(doc['Options'])==2 and len(doc['Traits'])==2
+  values=[1,2,3,0,5,4]
+  for profile,data in doc['Options'].items():
+   index=doc['Traits'][profile]
+   assert index in [0,1] and doc['Speeds'][profile]==[100,115][index]
+   baseline=(w,j,l,c)
+   expected=[values[(5-x if index else x)] for x in baseline]
+   assert [data[k] for k in ('Walking','Jumping','Lifestyle','Climbing')]==expected
+   assert data['HighJump']==bool(index)
  def verify(w,j,l,c):
   state=snap()
   assert state['saved'] and len(state['people'])==2
+  assert [p['high'] for p in state['people']]==[False,True]
   assert [(p['walk'],p['jump'],p['life'],p['climb']) for p in state['people']]==[(w,j,l,c),(5-w,5-j,5-l,5-c)]
  with TemporaryDirectory(prefix='pet-options-') as folder:
   path=bytes(Path(folder)/'options.json')
@@ -42,6 +57,12 @@ def check_settings():
    send(29,[1]);send(15,[]);reopen()
    assert snap()['rememberNewKey'] and not snap()['busy']
    assert api(29,(d*1)(2),1,None,0)<0
+   assert snap()['autoUpdate'] is False
+   for enabled in (True,False):
+    send(55,[int(enabled)]);send(15,[]);reopen()
+    assert snap()['autoUpdate'] is enabled and snap()['saved'] and snap()['rememberNewKey']
+   assert api(55,(d*1)(2),1,None,0)<0 and not snap()['autoUpdate']
+   print('PASS startup update opt-in, persistence, opt-out and invalid input')
    def both(fps):
     assert [p['fps'] for p in snap()['people']]==[fps,fps]
    both(8)
@@ -66,11 +87,11 @@ def check_settings():
    saved['Badges']={k:7 for k in saved['Options']}
    Path(path.decode()).write_text(json.dumps(saved))
    reopen();both(8)
-   assert snap()['people'][1]['life']==5 and snap()['people'][1]['climb']==3
+   defaults()
    assert all('badges' not in p for p in snap()['people'])
    send(23,[6])
    assert 'Badges' not in json.loads(Path(path.decode()).read_text())
-   print('PASS obsolete overhead options dropped, activity values retained')
+   print('PASS obsolete overhead options dropped and legacy activity settings inactive')
    print('PASS shared tempo: 5 rates, solo/pair, older or damaged preferences and restart')
    send(6,[0,0,100,100,10,1,4,0,0,1,0]) # legacy combined switch
    assert snap()['people'][0]['climb']==snap()['people'][0]['jump']==0
@@ -81,13 +102,33 @@ def check_settings():
    assert after['life']==before['life'] and 'badges' not in after
    assert api(6,(d*9)(),9,None,0)<0
    for w,j,l,c in product(range(6),repeat=4):
-    send(6,[0,0,100,100,10,1,w,j,0,1,0,l,c])
-    send(6,[1,1,100,100,10,1,5-w,5-j,0,1,0,5-l,5-c])
+    send(6,[0,0,100,100,10,0,w,j,0,1,0,l,c])
+    send(6,[1,1,115,100,10,1,5-w,5-j,0,1,0,5-l,5-c])
     verify(w,j,l,c)
-    send(15,[]);reopen();verify(w,j,l,c)
+    send(15,[])
+    stored(path,w,j,l,c)
+    reopen();defaults()
+    assert [p['speed'] for p in snap()['people']]==[100,100] # conflicting legacy values restore neutral global speed
+    stored(path,w,j,l,c)
     both(6)
+   data=json.loads(Path(path.decode()).read_text())
+   old={k:data[k] for k in ('Traits','Options','Pairs','Ranges')}
+   defaults()
+   subjects=snap()['people'];h=[p['ticket'] for p in subjects]
+   send(47,[0,75,150,h[0]])
+   assert [(p['speed'],p['size']) for p in snap()['people']]==[(75,150)]*2
+   send(47,[1,125,50,h[1]])
+   assert [(p['speed'],p['size']) for p in snap()['people']]==[(125,50)]*2
+   send(15,[]);reopen()
+   defaults()
+   assert [p['trait'] for p in snap()['people']]==[p['trait'] for p in subjects]
+   assert [(p['speed'],p['size']) for p in snap()['people']]==[(125,50)]*2
+   assert api(47,(d*4)(0,110,85,h[0]),4,None,0)==0
+   after=json.loads(Path(path.decode()).read_text())
+   assert all(after[k]==v for k,v in old.items()),'appearance modified hidden settings'
+   print('PASS appearance-only restart, inactive legacy options and rejected stale session ticket')
   finally:send(15,[])
- print('PASS 1296 settings on two samples, including save, reopen and the older call')
+ print('PASS 1296 pairs saved and default walking restored on restart')
 if '--settings' in sys.argv:
  check_settings()
  sys.exit()
@@ -164,7 +205,7 @@ if '--pointer' in sys.argv:
  send(15,[])
  for mode in (3,8):
   init(1);now=1000.
-  area([(90,0,300,700 if mode==3 else 102,1200,372 if mode==3 else 860)])
+  area([(90,0,300,700 if mode==3 else 300,1200,372 if mode==3 else 145)])
   conf(0,2,5,5 if mode==3 else 0,0,5 if mode==8 else 0)
   for _ in range(5000):
    tick()

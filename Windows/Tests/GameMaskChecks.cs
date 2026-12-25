@@ -82,6 +82,110 @@ internal static partial class Checks
         CheckCoverActivation();
         CheckPassageRoom();
         CheckPriorityMasks();
+        CheckSupportDepth();
+        CheckFocusedCover();
+    }
+
+    private static void CheckFocusedCover()
+    {
+        var policy=new CoverPolicy(false,false);
+        Check(CoverPolicy.CanFocus(unchecked((int)0x80000000),0x80000) &&
+            CoverPolicy.CanFocus(0,0x80) && !CoverPolicy.CanFocus(0x40000000,0) &&
+            !CoverPolicy.CanFocus(0,0x08000000),
+            "a focused custom frame or tool is protected without promoting children or nonactivating overlays");
+        Check(policy.AcceptLayer(false,0,0,out bool full,active:true) && !full &&
+            policy.AcceptLayer(true,255,1,out _,active:true) &&
+            !policy.AcceptLayer(true,0,2,out _,active:true) &&
+            !policy.AcceptLayer(false,0,0,out _),
+            "irregular active shapes protect the outer frame, while zero alpha leaves it clear");
+        var monitor=new Rect(-1920,-80,1920,1080);
+        var active=new CoverWindow(11,91,new(-1450,20,610,770),Active:true);
+        var ledge=new CoverWindow(12,91,new(-1440,230,480,182));
+        var passage=new WindowPassage();
+        for(int run=0;run<4;run++)
+        {
+            // Move both axes, resize on every frame, cross twice in each
+            // direction, and repeat under capture and a raised ledge.
+            for(int i=0;i<=180;i++)
+            {
+                double x=run%2==0 ? -1600+5*i : -700-5*i;
+                var ink=new Rect(x-27,200-i,54,102);
+                var moving=active with {Bounds=new(-1450+i,20+i/2,610-i,770-i)};
+                var cuts=passage.Update([ledge,moving],active.Id,ink,
+                    support:ledge.Id,held:run>=2,behindWithoutExit:false);
+                if(passage.CoversBody!=moving.Bounds.Contains(ink) ||
+                    passage.OverlapsBody!=GameMask.Overlaps(ink,moving.Bounds) ||
+                    !GameMask.PassThrough(cuts,new(moving.Bounds.Left,moving.Bounds.Top),false) ||
+                    GameMask.PassThrough(cuts,new(moving.Bounds.Right,moving.Bounds.Top),false) ||
+                    GameMask.PassThrough(cuts,new(moving.Bounds.Left,moving.Bounds.Top),true))
+                    throw new Exception($"active cover mismatch on crossing {run} at {i}");
+            }
+            Check(true,$"moving foreground clips both axes without breaking held input, crossing {run}");
+        }
+        var fullscreen=active with {Maximized=true,Monitor=monitor};
+        var corner=new Rect(-1919,-78,20,20);
+        foreach(bool focused in new[]{true,false})
+        {
+            var cuts=passage.Update([ledge,fullscreen with {Active=focused}],focused ? 11:12,
+                corner,held:true,behindWithoutExit:false);
+            Check(passage.CoversBody && GameMask.PassThrough(cuts,new(-1918,-77),false) &&
+                GameMask.Covers(passage.MenuCuts,new(-2,998)) && !GameMask.Covers(cuts,new(.5,500)),
+                "maximized focus covers only its own monitor, also after a focus change");
+        }
+    }
+
+    private static void CheckSupportDepth()
+    {
+        // A 568 by 294 physical-pixel crop at 2x. Most of the body crosses
+        // the rear window's edge at x=388 while a tassel remains on its right.
+        foreach(int y in new[]{159,160})
+        foreach(uint owner in new uint[]{29,30})
+        {
+            var ledge=new CoverWindow(201,29,new(200,y,368,294-y));
+            var rear=new CoverWindow(202,owner,new(0,0,388,163));
+            var frontToBack=new[]{ledge,rear};
+            Rect Ink(int x)=>new(x-63,y-126,175,132);
+            var body=new Point(315,y-45);
+            var tassel=new Point(400,y-62);
+            var walker=new WindowPassage();
+            foreach(int x in new[]{480,425,390,360,315,360,390,425,480,390,315,390,480})
+            {
+                var cuts=walker.Update(frontToBack,ledge.Id,Ink(x),ledge.Id,clicked:rear.Id);
+                if(cuts.Length!=0 || walker.Passing || walker.OverlapsBody || walker.PartialCover!=0 ||
+                   GameMask.PassThrough(cuts,new(x,y-45),false))
+                    throw new Exception($"rear ordinary window clipped a supported pass at {x},{y}");
+            }
+            Check(true,$"supported round trips ignore a rear window at y={y}, owner={owner}");
+            var first=walker.Update([rear,ledge],rear.Id,Ink(315),ledge.Id);
+            Check(GameMask.Covers(first,body) && !GameMask.Covers(first,tassel) &&
+                walker.Passing && walker.PartialCover==rear.Id,
+                "bringing the ordinary window above the support still clips the crossing");
+            var released=walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id);
+            Check(!GameMask.Covers(released,body) && !GameMask.Covers(released,tassel) &&
+                !walker.Passing && !walker.OverlapsBody && walker.PartialCover==0 &&
+                !GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315)),body),
+                "returning behind the support releases an already active pass without reviving it later");
+            var small=new PassageRoom(230,380);
+            Check(!GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id,room:small),body) &&
+                GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),room:small),body) &&
+                !GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id,room:small),body),
+                "a narrow ledge has priority over the no-exit option both on arrival and mid-passage");
+            Check(GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),999,clicked:rear.Id),body) &&
+                !GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id,held:true),body) &&
+                GameMask.Covers(walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id,clicked:rear.Id,onSupport:false),body),
+                "a missing support and airborne destination do not alter the normal rule or drag behaviour");
+            foreach(var protectedRear in new[]{rear with {Game=true},rear with {Excluded=true},rear with {Active=true},
+                rear with {Maximized=true,Monitor=new(0,0,568,294)}})
+            {
+                var cuts=walker.Update([ledge,protectedRear],ledge.Id,Ink(315),ledge.Id,behindWithoutExit:false);
+                Check(GameMask.PassThrough(cuts,body,false) && walker.OverlapsBody && walker.PartialCover==0,
+                    "protected rear window remains above the supported pet for display and new input");
+            }
+            var indoor=walker.Update(frontToBack,ledge.Id,Ink(315),ledge.Id,
+                indoorCuts:[ledge.Mask,rear.Mask]);
+            Check(GameMask.PassThrough(indoor,body,false) && !GameMask.Covers(walker.MenuCuts,body),
+                "indoor masking stays below all apps without changing menu placement");
+        }
     }
 
     private static void CheckMaskPixels(GameLayer[] windows,int run,double dpi)

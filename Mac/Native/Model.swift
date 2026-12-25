@@ -6,6 +6,7 @@ final class Studio:ObservableObject {
     let fields:AccessFields
     private var allowKeyReplacement=false
     let engine:Runtime
+    let day:DayController
     let updater:PetUpdater
     @Published var info:Snapshot
     @Published var page=0
@@ -22,6 +23,7 @@ final class Studio:ObservableObject {
     @Published var choices=Set<Int>()
     private(set) var confirmedChoices=Set<Int>()
     @Published var gameNote=""
+    @Published private var chosenPartner:Int?
     var showViewer=false
     private var showingDetail=false
     private var portraitKey=0
@@ -33,21 +35,60 @@ final class Studio:ObservableObject {
     var didLoad=false
     let test:Bool
     init(_ engine:Runtime,test:Bool){
-        self.test=test;self.engine=engine;updater=PetUpdater(engine,isolated:test)
+        self.test=test;self.engine=engine;day=DayController(engine)
         let initial=engine.snapshot()!
         info=initial
+        updater=PetUpdater(engine,isolated:test,automaticAtLaunch:initial.autoUpdate && initial.saved)
         let configured = !test && UserDefaults.standard.object(forKey:"reconnect") != nil
         fields=AccessFields(remember:initial.rememberNewKey && !configured)
         if !test {reconnect=UserDefaults.standard.bool(forKey:"reconnect")}
     }
     var pet:Pet {info.people[min(info.people.count-1,focus)]}
+    var partner:Pet? {
+        let mine=pet.ticket
+        if let other=chosenPartner,other != mine,let p=info.people.first(where:{$0.ticket==other}) {return p}
+        return info.people.first(where:{$0.ticket != mine})
+    }
+    var pairing:PairInfo? {
+        guard let other=partner,let n=info.people.firstIndex(where:{$0.ticket==other.ticket}) else{return nil}
+        // A lane is an overlay slot. Pair IDs always use the current roster order.
+        return info.pairs.first{$0.first==min(focus,n) && $0.second==max(focus,n)}
+    }
+    func choosePartner(_ other:Int,for ticket:Int) {
+        guard pet.ticket==ticket,ticket != other,info.people.contains(where:{$0.ticket==other}) else{return}
+        chosenPartner=other
+    }
+    func setPair(_ firstTicket:Int,_ secondTicket:Int,bond:Int?=nil,range:Int?=nil) {
+        guard pet.ticket==firstTicket,partner?.ticket==secondTicket,let pair=pairing else{return}
+        let relation=bond ?? pair.bond,distance=range ?? pair.range
+        guard (0...2).contains(relation),(0...2).contains(distance) else{return}
+        let values=[pair.first,pair.second,relation,distance,info.people[pair.first].ticket,info.people[pair.second].ticket]
+        engine.send(43,values.map(Double.init));refresh()
+    }
+    func setAutoUpdate(_ enabled:Bool) {
+        // An opt-out takes effect even if the preferences file cannot be saved.
+        if !enabled {updater.disableAutomatic()}
+        engine.send(55,[enabled ? 1:0])
+        refresh()
+    }
     func refresh() {
-        guard let s=engine.snapshot(), !s.people.isEmpty else{return}
-        let current=s.people.firstIndex(where:{$0.current}) ?? 0
-        if focus != current {focus=current}
-        if !info.people.indices.contains(current) || info.people[current].ticket != s.people[current].ticket {
-            expanded=nil;copiedTicket=nil;texture=nil;frameID=0
+        guard let s=engine.snapshot() else{return}
+        if !s.autoUpdate {updater.disableAutomatic()}
+        updater.startupNotice(s.availableUpdate)
+        if s.people.isEmpty {
+            if page==2 && info != s {info=s}
+            return
         }
+        let current=s.people.firstIndex(where:{$0.current}) ?? 0
+        let oldTicket=info.people.indices.contains(focus) ? info.people[focus].ticket:nil
+        let newTicket=s.people[current].ticket
+        if oldTicket != newTicket {
+            if oldTicket != nil && partner?.ticket==newTicket {chosenPartner=oldTicket}
+            expanded=nil;copiedTicket=nil;texture=nil;frameID=0
+            portrait=nil;portraitKey=0
+        }
+        if let other=chosenPartner,!s.people.contains(where:{$0.ticket==other}) {chosenPartner=nil}
+        if focus != current {focus=current}
         if info != s {info=s}
         let key=s.portrait.first ?? 0
         if key != portraitKey {
@@ -67,12 +108,12 @@ final class Studio:ObservableObject {
             }
         }
     }
-    func select(_ n:Int){
-        guard info.people.indices.contains(n) else{return}
+    func select(_ n:Int,ticket:Int?=nil){
+        guard info.people.indices.contains(n),ticket==nil || info.people[n].ticket==ticket else{return}
         #if QA
         if test {print("select",n,info.people[n].lane)}
         #endif
-        expanded=nil;focus=n;engine.send(13,[Double(n)]);refresh()
+        expanded=nil;engine.send(13,[Double(n),Double(info.people[n].ticket)]);refresh()
     }
     func editing(_ visible:Bool) {
         if visible != showingDetail {
@@ -81,12 +122,11 @@ final class Studio:ObservableObject {
         }
     }
     func detail(from pet:Pet) {
-        guard let n=info.people.firstIndex(where:{$0.ticket==pet.ticket}),
+        guard info.people.contains(where:{$0.ticket==pet.ticket}),
             engine.send(33,[Double(pet.lane),Double(pet.ticket)])>0 else{return}
         showingDetail=true
         showViewer=false;texture=nil;frameID=0
         expanded=nil
-        focus=n
         page=0
         refresh()
         onVisibility?(true)
@@ -118,10 +158,12 @@ final class Studio:ObservableObject {
         if (d[51]>0) != playing {playing=d[51]>0}
     }
     func samples(_ n:Int) {
-        clearGameSelection()
-        cancel();editing(false);choices=[];pending=nil;focus=0
-        engine.clear();engine.send(11,[Double(-n)])
+        guard (1...WalkPacket.maxPets).contains(n) else{return}
+        cancel();editing(false);engine.clear()
+        guard engine.send(11,[Double(-n)])>0 else{refresh();return}
+        clearGameSelection();choices=[];chosenPartner=nil
         if !test {UserDefaults.standard.set(n,forKey:"robots")}
+        refresh()
         select(0);page=0
     }
     func cancel(){
@@ -174,15 +216,25 @@ final class Studio:ObservableObject {
         }
         refresh()
     }
+    var rosterIndices:Range<Int> {0..<min(10,info.names.count)}
+    var canUseRoster:Bool {
+        !info.busy && (1...WalkPacket.maxPets).contains(choices.count) && choices.allSatisfy(rosterIndices.contains)
+    }
+    func choose(_ index:Int,_ selected:Bool){
+        guard !info.busy,rosterIndices.contains(index) else{return}
+        if !selected {choices.remove(index)}
+        else if choices.count<WalkPacket.maxPets {choices.insert(index)}
+    }
     func useRoster(){
-        guard (1...2).contains(choices.count) else{return}
+        guard canUseRoster else{return}
         if keepingGameSelection {page=0;return}
         gameNote=""
         editing(false);engine.clear()
         if engine.send(11,choices.sorted().map(Double.init))>0 {
-            confirmedChoices=choices
+            confirmedChoices=choices;chosenPartner=nil
+            refresh()
             select(0);page=0
-        }
+        } else {refresh()}
     }
     var keepingGameSelection:Bool {info.presence?.active==true && confirmedChoices==choices}
 
@@ -203,7 +255,7 @@ final class Studio:ObservableObject {
         clearGameSelection()
         guard engine.send(38,[Double(scenario)])>0 else{return}
         refresh()
-        choices=Set(info.names.indices.suffix(2))
+        choices=scenario==2 ? Set(rosterIndices.prefix(WalkPacket.maxPets)):Set(rosterIndices.suffix(2))
         confirmedChoices=choices
         page=3
     }
@@ -211,10 +263,22 @@ final class Studio:ObservableObject {
     func motionSpeed(_ fps:Int) {
         if engine.send(23,[Double(fps)])>0 {refresh()}
     }
+    // These four settings outlive both the current focus and the walking roster.
+    func adjustWalk(speed:Int?=nil,size:Int?=nil,home:Int?=nil,faces:Bool?=nil) {
+        let movement=speed ?? info.speedPercent
+        let scale=size ?? info.sizePercent
+        let house=home ?? info.homePercent
+        let useFaces=faces ?? info.useFaceEmotes
+        guard (75...125).contains(movement),(50...150).contains(scale),(65...180).contains(house),
+              movement%5==0,scale%5==0,house%5==0 else{return}
+        let values=[movement,scale,house,useFaces ? 1:0]
+        if engine.send(52,values.map(Double.init))>0 {refresh()}
+    }
     func edit(ticket:Int?=nil,_ apply:(inout Pet)->Void){
         if let ticket, pet.ticket != ticket {return}
         var p=pet;apply(&p)
-        let vals=[focus,p.trait,p.speed,p.size,p.fps,p.high ? 1:0,p.walk,p.jump,info.bond,info.range,0,p.life,p.climb]
+        var vals=[focus,p.trait,p.speed,p.size,p.fps,p.high ? 1:0,p.walk,p.jump,info.bond,info.range,0,p.life,p.climb]
+        if let ticket {vals.append(ticket)}
         engine.send(6,vals.map(Double.init));refresh()
     }
     func field<T>(_ path:WritableKeyPath<Pet,T>)->Binding<T> {
@@ -222,11 +286,15 @@ final class Studio:ObservableObject {
         return Binding(get:{self.pet[keyPath:path]},set:{v in self.edit(ticket:ticket){$0[keyPath:path]=v}})
     }
     func all(_ walking:Bool) {
-        for i in info.people.indices where info.people[i].walking != walking {engine.send(16,[Double(i),walking ? 1:0])}
+        for (i,p) in info.people.enumerated() where p.walking != walking {
+            engine.send(16,[Double(i),walking ? 1:0,Double(p.ticket)])
+        }
         refresh()
     }
-    func switchWalk(_ n:Int){
-        engine.send(16,[Double(n),info.people[n].walking ? 0:1]);refresh()
+    func switchWalk(_ n:Int,ticket:Int?=nil){
+        guard info.people.indices.contains(n),ticket==nil || info.people[n].ticket==ticket else{return}
+        let p=info.people[n]
+        engine.send(16,[Double(n),p.walking ? 0:1,Double(p.ticket)]);refresh()
     }
 }
 enum SecureKey {

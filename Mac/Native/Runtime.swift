@@ -1,6 +1,30 @@
 import AppKit
 import ImageIO
 
+// See Core/Mac.cs. Keep 0…93 and the two non-walking texture slots stable.
+// Lanes are sparse and do not change when the list is reordered.
+enum WalkPacket {
+    static let maxPets=6
+    private static let legacy=94, stride=40
+    private static let tickets=legacy+(maxPets-2)*stride
+    static let ticketCount=tickets+maxPets
+    // 260…265 thoughts, 266…271 reserved for QA, 272…277 indoor seats.
+    static let size=ticketCount+maxPets*3
+    static func body(_ lane:Int)->Int {lane<2 ? lane*24:legacy+(lane-2)*stride}
+    static func inkTop(_ lane:Int)->Int {lane<2 ? 62+lane:body(lane)+24}
+    static func inspect(_ lane:Int)->Int {lane<2 ? 64+lane*5:body(lane)+25}
+    static func fps(_ lane:Int)->Int {lane<2 ? 74+lane:body(lane)+30}
+    static func home(_ lane:Int)->Int {lane<2 ? 76+lane:body(lane)+31}
+    static func ink(_ lane:Int)->Int {lane<2 ? 78+lane*4:body(lane)+32}
+    static func cover(_ lane:Int)->Int {lane<2 ? 86+lane:body(lane)+36}
+    static func bounds(_ lane:Int)->Int {lane<2 ? 88+lane*2:body(lane)+37}
+    static func support(_ lane:Int)->Int {lane<2 ? 92+lane:body(lane)+39}
+    static func ticket(_ lane:Int)->Int {tickets+lane}
+    static func thought(_ lane:Int)->Int {ticketCount+lane}
+    static func indoor(_ lane:Int)->Int {ticketCount+maxPets*2+lane}
+    static func image(_ lane:Int)->Int {lane<2 ? lane:lane+2}
+}
+
 typealias Call = @convention(c) (Int32, UnsafeMutablePointer<Double>?, Int32, UnsafeMutablePointer<UInt8>?, Int32) -> Int32
 typealias Initialize = @convention(c) (UnsafePointer<CChar>, UnsafeRawPointer?, UnsafeMutablePointer<OpaquePointer?>) -> Int32
 typealias GetDelegate = @convention(c) (OpaquePointer, Int32, UnsafeMutablePointer<UnsafeMutableRawPointer?>) -> Int32
@@ -25,7 +49,7 @@ final class Runtime {
     private var pixels=[UInt8](repeating:0,count:360000)
     private let textures=NSCache<NSNumber,Texture>()
     private var json=[UInt8](repeating:0,count:65536)
-    init(test:Bool) throws {
+    init(test:Bool,samples:Int?=nil) throws {
         let root=Bundle.main.resourceURL!
         let rt=root.appendingPathComponent("Runtime").path
         let dll=root.appendingPathComponent("Core/PetCore").path
@@ -53,10 +77,11 @@ final class Runtime {
         call=unsafeBitCast(fn,to:Call.self)
         _=call(20,nil,0,unsafeBitCast(readPNG,to:UnsafeMutablePointer<UInt8>.self),0)
         _=call(40,nil,0,unsafeBitCast(WindowExclusions.probeOwner,to:UnsafeMutablePointer<UInt8>.self),0)
-        textures.countLimit=22; textures.totalCostLimit=22*360000
-        let path=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!.appendingPathComponent("MapleAvatarMac/social-v1.json")
-        let n = test ? 2 : UserDefaults.standard.integer(forKey:"robots")==1 ? 1:2
-        guard send(1,[Double(n)],test ? "":path.path)>0 else {throw LaunchError.frames}
+        let path=test ? "" : FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!.appendingPathComponent("MapleAvatarMac/social-v1.json").path
+        let requested=test ? samples ?? 2 : UserDefaults.standard.integer(forKey:"robots")
+        let n=(1...WalkPacket.maxPets).contains(requested) ? requested:2
+        guard send(1,[Double(n)],path)>0 else {throw LaunchError.frames}
+        DeviceEmoji.install(call)
     }
     @discardableResult func send(_ op:Int32,_ numbers:[Double]=[],_ input:String="")->Int32{
         var args=numbers
@@ -69,6 +94,23 @@ final class Runtime {
         let n=Int32(data.count)
         return call(3,&data,n,nil,0)>0
     }
+    func cottagePixels(phase:Int?=nil)->Data? {
+        guard phase.map({(0...3).contains($0)}) ?? true else{return nil}
+        let size=PixelHome.byteCount
+        var scene=Double(phase ?? 0)
+        var pixels=Data(count:size)
+        let copied=pixels.withUnsafeMutableBytes { buffer in
+            let output=buffer.bindMemory(to:UInt8.self).baseAddress
+            return phase==nil ? call(48,nil,0,output,Int32(size)):call(48,&scene,1,output,Int32(size))
+        }
+        return copied==1 ? pixels:nil
+    }
+    func roomFrame(work:CGRect,display:CGRect,side:Int)->CGRect? {
+        var box:[Double]=[work.origin.x,work.origin.y,work.size.width,work.size.height,
+                          display.origin.x,display.origin.y,display.size.width,display.size.height,Double(side)]
+        guard call(51,&box,9,nil,0)==1 else{return nil}
+        return CGRect(x:box[0],y:box[1],width:box[2],height:box[3])
+    }
     func updateStatus()->UpdateProgress?{
         let size=Int(call(26,nil,0,&json,65536))
         guard size>0 else{return nil}
@@ -77,13 +119,25 @@ final class Runtime {
     func snapshot()->Snapshot?{
         var cap=Int32(json.count)
         var size=Int(call(5,nil,0,&json,cap))
-        if size>json.count && size<=1_048_576 {
-            json=[UInt8](repeating:0,count:size)
+        // Several opened checklists can remain populated. Grow on demand
+        // rather than dropping a six-pet update at the old two-pet limit.
+        let maximum=WalkPacket.maxPets*1_048_576
+        if size>json.count && size<=maximum {
+            json=[UInt8](repeating:0,count:min(maximum,max(size,json.count*2)))
             cap=Int32(size)
             size=Int(call(5,nil,0,&json,cap))
         }
         guard size>0 && size<=json.count else{return nil}
-        return try? JSONDecoder().decode(Snapshot.self,from:Data(json.prefix(size)))
+        guard let state=try? JSONDecoder().decode(Snapshot.self,from:Data(json.prefix(size))),
+              (1...WalkPacket.maxPets).contains(state.people.count),
+              state.people.allSatisfy({(0..<WalkPacket.maxPets).contains($0.lane)}),
+              Set(state.people.map(\.lane)).count==state.people.count else{return nil}
+        // Seven walking poses per pet plus a small viewer/gesture reserve.
+        let limit=8+7*max(2,state.people.count)
+        if textures.countLimit != limit {
+            textures.countLimit=limit; textures.totalCostLimit=limit*360000
+        }
+        return state
     }
     func texture(_ key:Double,_ lane:Int)->Texture? {
         guard key>0 else{return nil}
@@ -145,6 +199,9 @@ struct PlayerPresence:Decodable,Equatable {
     let names:[String]
     var active:Bool {available && names.indices.contains(manual)}
 }
+struct PairInfo:Decodable,Equatable {
+    let first,second,bond,range:Int
+}
 struct Snapshot:Decodable,Equatable {
     let availableUpdate:String?
     let portrait:[Int]
@@ -154,4 +211,8 @@ struct Snapshot:Decodable,Equatable {
     let message:String
     let names,motions:[String],counts:[Int]
     var presence:PlayerPresence?=nil
+    var pairs:[PairInfo]=[]
+    var speedPercent=100,sizePercent=80,homePercent=100,motionFps=8
+    var useFaceEmotes=false
+    var autoUpdate=false
 }
