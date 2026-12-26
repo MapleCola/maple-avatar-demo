@@ -25,13 +25,33 @@ internal static partial class Checks
     {
         // Run both the library loader used on first launch and the walking-only path.
         // Supply geometry instead of querying the user's desktop. No application windows.
-        foreach(var trial in new[]{"clear","taskbar","otherScreen","menu","tall","covered","off","viewer","missingRope","prefix96","negative","invalid","legacyOff"})
+        foreach(var trial in new[]{"clear","knownOwner","taskbar","otherScreen","menu","lowCeiling","tall","covered","off","viewer","missingRope","prefix96","negative","invalid","legacyOff"})
+        {
+            // A survey weights each grip. It never guarantees alternation in one walk.
+            bool both=trial is not ("menu" or "covered" or "off" or "lowCeiling" or "missingRope" or "invalid");
+            int[] seeds=both ? [876,1,2,3,4] : [876];
+            int ropes=0,ladders=0;
+            var runs=new List<string>();
+            foreach(int seed in seeds)
+            {
+                var run=await Walk(trial,seed);
+                if(run.Rope>0) ropes++;
+                if(run.Ladder>0) ladders++;
+                runs.Add(run.Summary);
+            }
+            if(both) Check(ropes>1 && ladders>1,"both grips used in multiple walks "+string.Join(" | ",runs));
+        }
+
+        static async Task<(int Rope,int Ladder,string Summary)> Walk(string trial,int seed)
         {
             var w=new World();
             if (trial=="negative") w.Floor=new(new Rect(-2400,-160,2400,1290),1.25,Monitor:new Rect(-2400,-160,2400,1350));
             var floor=w.Floor;
             var tall=trial is "tall" or "missingRope" or "invalid";
-            w.Windows=[w.Edge(701,392,tall?70:345,1120,tall?800:540)];
+            // The 100% sample needs 248 px of headroom at the crest. A 762 px
+            // rise still exceeds the high-jump limit (72% of 1032 px).
+            w.Windows=[w.Edge(701,392,tall?270:345,1120,tall?720:540)];
+            if(trial=="lowCeiling") w.Windows=[w.Edge(701,392,70,1120,800)];
             if(trial=="negative") w.Windows=[w.Edge(701,-1850,290,1400,700)];
             w.Block=trial switch {
                 "taskbar"=>new(true,new Rect(0,1032,1920,48)),
@@ -40,7 +60,8 @@ internal static partial class Checks
                 "covered"=>new(true,new Rect(0,0,1920,1080)),
                 _=>default
             };
-            var scene=new Scene(trial=="prefix96"?new HiddenPrefix(w,96):w);
+            var scene=new Scene(trial=="prefix96" ? new HiddenPrefix(w,96) :
+                trial=="knownOwner" ? new FocusSource(w) : w);
             var feed=new Feed();
             // Reuse an existing pose as a simulated invalid response for one family.
             if(trial=="missingRope") feed.Handler=(s,_)=>Task.FromResult(Sample.Make(
@@ -59,15 +80,20 @@ internal static partial class Checks
             if(trial=="off") a.Options=a.Options with {Jumping=Intensity.Off};
             if(trial=="legacyOff") a.Options=new(false);
             var frames=session.Library.ForWalk();
-            var motion=new WalkMotion(Frame.Union(frames),0,new Random(876));
+            var motion=new WalkMotion(Frame.Union(frames),0,new Random(seed));
             var cycle=new WalkCycle(0);
             int jumps=0, rope=0, ladder=0, land=0, skip=0;
+            bool air=false,askedRope=false,askedLadder=false;
             var mode=TravelMode.Walking;
             for(int i=1;i<=12000;i++)
             {
                 double now=i*.025;
                 scene.Update(now);
                 var result=motion.Advance(scene,scene.Area!.Value,a,cycle.Advance(.025,false,session.Rest),false,false,.025,now);
+                // Reserving a rail requests its pictures before the first climb frame.
+                air|=result.AirFrame || a.Rail!=null;
+                askedRope|=a.Rail is {Rope:true};
+                askedLadder|=a.Rail is {Rope:false};
                 session.SetAirborne(result.AirFrame);
                 if(session.Loading) await Until(()=>!session.Loading);
                 var image=result.Picture(session.Library.Groups[6][0].Frame);
@@ -86,18 +112,39 @@ internal static partial class Checks
                 }
                 mode=phase;
             }
+            string summary=$"{trial} seed={seed} jump={jumps} landed={land} rope={rope} ladder={ladder} skip={skip} scans={w.Scans} frames={session.Library.Loaded} calls={feed.Calls.Count} mode={mode}";
+            if(trial is "clear" or "knownOwner")
+                Check(trial=="clear" ? a.Life.VisitsInRow==1 : a.Life.VisitsInRow>1,
+                    $"only a known owner accumulates repeat visits {summary} visits={a.Life.VisitsInRow}");
+            if(!realSample)
+            {
+                var expected=session.Library.WalkSlots.Select(s=>s.Code).ToHashSet();
+                if(air) expected.Add("A06.0");
+                if(askedLadder) expected.UnionWith(["A08.0","A08.1"]);
+                if(askedRope)
+                {
+                    expected.Add("A09.0");
+                    if(trial!="invalid") expected.Add("A09.1");
+                }
+                Check(feed.Calls.Count==expected.Count && expected.SetEquals(feed.Calls),
+                    $"only requested poses loaded once {summary} expected={string.Join(",",expected)} actual={string.Join(",",feed.Calls)}");
+            }
+            int trips=jumps+rope+ladder;
+            int flying=mode is TravelMode.Jump or TravelMode.Climb ? 1 : 0;
+            Check(w.Scans<120 && land==trips-flying,"bounded scans and every completed ascent lands "+summary);
             if (trial is "off" or "menu" or "covered")
-                Check(jumps+land+rope+ladder+skip==0 && w.Scans==0,"explicit off or covered area stays grounded "+trial);
-            else if (trial=="legacyOff")
-                Check(jumps+rope+ladder+land==0,"high opt-out not bypassed on repeat");
-            else if(trial=="tall") Check(rope>1 && ladder>1 && jumps==0,"tall edge retains alternating climbs");
+                Check(trips+land+skip==0 && w.Scans==0,"explicit off or covered area stays grounded "+summary);
+            else if(trial=="lowCeiling")
+                Check(w.Scans>0 && a.Walked>0 && trips==0 && !askedRope && !askedLadder,
+                    "no rail reservation without crest clearance "+summary);
+            else if(trial is "legacyOff" or "tall")
+                Check(jumps==0 && rope+ladder>1 && land>1,"climbs without high jumps "+summary);
             else if(trial is "invalid" or "missingRope")
-                Check(ladder>1 && rope==0 && feed.Calls.Distinct().Count()==feed.Calls.Count &&
-                    feed.Calls.Count<=12,"unavailable rope does not disable healthy ladder "+trial);
-            else Check(jumps>1 && rope>1 && ladder>1 && land>=jumps && w.Scans<120 &&
-                (realSample || feed.Calls.Count==12 && feed.Calls.Distinct().Count()==12),
-                "live motion and loader over five minutes with bounded scans "+trial);
-            Console.WriteLine($"WALK14 {trial} jump={jumps} landed={land} rope={rope} ladder={ladder} skip={skip} scans={w.Scans} frames={session.Library.Loaded}");
+                Check(askedRope && !a.Rails.Enabled(true) && ladder>1 && rope+jumps==0 && land>1,
+                    "unavailable rope does not disable healthy ladder "+summary);
+            else Check(jumps>1 && rope+ladder>1 && land>=jumps,"live motion over five minutes "+summary);
+            Console.WriteLine("WALK14 "+summary);
+            return (rope,ladder,summary);
         }
     }
 

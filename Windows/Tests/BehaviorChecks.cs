@@ -105,22 +105,30 @@ internal static partial class Checks
         actor.X=398;
         actor.Aim(1700);
         actor.Advance(route,path,default,false,.2,0);
-        double max=0,min=2000;
+        // The automatic survey follows curiosity and a random delay. The
+        // half-second stability interval begins when the ledge is booked.
+        double launch=0;
         Ascent? trip=null;
-        int frame=0;
-        for(int i=1;i<=400;i++)
+        int booked=0,frame=0;
+        for(int i=1;i<=600;i++)
         {
             double now=i/60d;
             scene.Update(now);
             actor.Advance(route,path,default,false,1d/60,now);
             trip=planner.Advance(scene,World.Home,actor,Ground.Of(route),true,1d/60,now,out _);
-            if(i>=360) {max=Math.Max(max,actor.X);min=Math.Min(min,actor.X);}
-            if(i==360) Check(actor.Approach==1298,"hold launch immediately on scheduling at six seconds");
+            if(booked==0 && actor.Booking is { Id:14 })
+            {
+                booked=i;
+                launch=actor.X;
+                Check(actor.Approach==launch,"hold the current launch point immediately upon booking");
+            }
+            if(booked!=0 && actor.X!=launch) throw new Exception("moved during launch hold");
             if(trip!=null) {frame=i;break;}
         }
-        Check(frame==390 && max==1298 && min==1298 && trip is {Launch:1298,Landing:1402} &&
-            actor.Approach==null,"half-second stability without overshoot, retreat or a lingering aim");
-        Console.WriteLine($"LAUNCH 60Hz start=398 scheduled=1298 min={min} max={max} frame={frame} land={trip!.Value.Landing}");
+        Check(booked>0 && frame-booked==30 && trip is {} step && step.Area.Target==14 &&
+            step.Launch==launch && CloseTo(step.Landing,launch+104) && actor.Approach==null,
+            "half-second stability without overshoot, retreat or a lingering aim");
+        Console.WriteLine($"LAUNCH 60Hz start=398 booked={booked} x={launch} frame={frame} land={trip!.Value.Landing}");
     }
 
     private static void CheckOcclusion()
@@ -341,14 +349,17 @@ internal static partial class Checks
             fast.Actor.Options=new(false);fast.Actor.Space.MotionFps=12;
             slow.Actor.SpeedPercent=fast.Actor.SpeedPercent=speed;
             int airborne=0;
+            double lastStep=0;
             for(int i=0;i<6000;i++)
             {
                 var prior=slow.At.Foot;
                 var a=slow.Tick(.025).Foot;
                 var b=fast.Tick(.025).Foot;
                 if(a!=b || slow.Actor.Walked!=fast.Actor.Walked) throw new Exception("fps altered patrol");
-                if(a.Mode!=TravelMode.Skip) continue;
-                if(!CloseTo(Math.Abs(a.X-prior.X),MotionV4.Rate(speed)*2*.025)) throw new Exception("air speed");
+                // A shortened step carries its actual signed speed into the jump.
+                if(a.Mode!=TravelMode.Skip) {lastStep=a.X-prior.X;continue;}
+                if(Math.Abs(lastStep)<1e-7 || Math.Abs(lastStep)>MotionV4.Rate(speed)*2*.025+1e-7 ||
+                    !CloseTo(a.X-prior.X,lastStep)) throw new Exception("air speed");
                 airborne++;
             }
             Check(airborne>60,$"skip travel at {speed}% speed is identical at 4 and 12 walking fps");

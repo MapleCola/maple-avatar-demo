@@ -316,6 +316,9 @@ internal static partial class Checks
         {
             var plan=new ActivityPlan();
             plan.SetHome(1,true);
+            // Foot positions on the three decks of the maple shelter at 336 by 360.
+            (int X,int Y)[] seats=[(98,326),(226,326),(118,222),(228,222),(96,118),(218,118)];
+            Check(seats.Length==HomeRoom.Seats,"one reference anchor per shelter seat");
             foreach(var (w,h,dpi,scale,width,height,inset) in new[]{
                 (1280,720,1d,.75,252,270,8), (1920,1080,1d,1d,336,360,10),
                 (1920,1215,1d,1.25,420,450,13), (1440,2560,1d,1.25,420,450,13),
@@ -333,11 +336,12 @@ internal static partial class Checks
                     host==new Rect(-width-inset,work.Bottom-height,width,height) &&
                     HomeRoom.Bounds(plan,peer.FloorArea)==host,
                     $"room on {w}x{h} at {dpi}x keeps the full monitor for every peer");
-                var lower=HomeRoom.Seat(host,0);
-                var upper=HomeRoom.Seat(host,5);
-                Check(lower==new Point(host.Left+104*width/336d,host.Top+326*height/360d) &&
-                    upper==new Point(host.Left+232*width/336d,host.Top+118*height/360d),
-                    "scaled ground and top seats coincide with the artwork");
+                for(int seat=0;seat<seats.Length;seat++)
+                {
+                    var (x,y)=seats[seat];
+                    Check(HomeRoom.Seat(host,seat)==new Point(host.Left+x*width/336d,host.Top+y*height/360d),
+                        $"shelter seat {seat} aligns with its deck at {w}x{h}, {dpi}x");
+                }
             }
             var primary=new DesktopArea(new(0,0,1920,1040),1,Monitor:new(0,0,1920,1080));
             var taskbar=primary with {Work=new(0,0,1920,900)};

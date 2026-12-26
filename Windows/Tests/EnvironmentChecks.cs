@@ -113,14 +113,18 @@ internal static partial class Checks
         });
         group.Configure(PetSpec.Samples(true), false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
-        Check(group.Pets.All(p => p.Library.Loaded == 14 && new[]{6,7,13,24}.All(i=>p.Library.Groups[i].All(f=>f.Frame!=null)) && p.Rest.Expressions.All(s => s.Pending)), "no eager idle downloads");
+        int[] initial = [0,1,2,3,4,5,6,7,8,9,10,11,13,24,35];
+        Check(group.Pets.All(p => p.Library.Loaded == 37 && initial.All(i => p.Library.Groups[i].All(s => s.Frame != null)) &&
+            p.Rest.Expressions.All(s => s.Frame?.Walkable == true)), "offline samples prepare local poses and idle expressions");
+        var ready = group.Pets.SelectMany(p => p.Rest.Expressions).Select(s => s.Frame).ToArray();
         foreach (var surface in windows) surface.Idle!(true);
         await Until(() => group.Pets.All(p => !p.Loading));
         var first = group.Current;
         var other = group.Pets[1];
         var set = first.Rest;
-        Check(group.Pets.All(p => p.Library.Loaded == 14 && p.Rest.Expressions.All(s => s.Frame?.Walkable == true)),
-            "two samples fill sit and four additional valid expressions");
+        Check(group.Pets.All(p => p.Library.Loaded == 37 && p.Rest.Sitting != null) &&
+            group.Pets.SelectMany(p => p.Rest.Expressions).Select(s => s.Frame).SequenceEqual(ready),
+            "both samples reuse their prepared seat and four expressions on idle");
         Check(set.Seat.Code == "A07.0" && set.Seat == first.Library.Groups[7][0] &&
             first.Library.Groups[0].Select(s => s.Code).SequenceEqual(new[] {"A00.0","A00.1","A00.2"}) &&
             set.Expressions.Select(s => (s.Code,s.Emotion)).SequenceEqual(new[] {
@@ -256,25 +260,30 @@ internal static partial class Checks
     private static async Task CheckRelease()
     {
         var feed = new Feed();
-        using var group = new PetGroup(_ => feed, (f, i) => new Surface(f, i));
+        using var group = new PetGroup(s => s.Character == null ? new Feed() : feed, (f, i) => new Surface(f, i));
         var gallery = new Gallery(group, (_, _) => new TrayProbe());
+        Library library;
         try
         {
             gallery.Navigate(StudioPage.Motions);
             gallery.Configure([Demo("A")], false);
             await Until(() => !group.Current.Loading);
             group.Current.SetWalk(true);
-            var frames = gallery.Library.Groups.SelectMany(g => g).Select(s => s.Frame!).ToArray();
+            library = gallery.Library;
+            var frames = library.Groups.SelectMany(g => g).Select(s => s.Frame!).ToArray();
             var buffer = new byte[360000];
             bool exact = true;
             foreach (var groupFrames in gallery.Library.Groups)
             {
-                gallery.Select(groupFrames[0].Motion.Id);
+                var motion = groupFrames[0].Motion;
+                if (motion.IsSelectable) gallery.Select(motion.Id);
                 foreach (var slot in groupFrames)
                 {
                     var frame = slot.Frame!;
                     frame.Image.CopyPixels(buffer, 1200, 0);
                     exact &= Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(buffer)) == frame.Fingerprint;
+                    // The viewer cannot select A10. Only this checksum probe decoded it.
+                    if (!motion.IsSelectable) frame.ReleaseImage();
                 }
             }
             Check(exact, "lossless reconstruction of all 113 original premultiplied pixel buffers");
@@ -287,11 +296,11 @@ internal static partial class Checks
             }
             Check(frames.Count(f => f.Resident != null) == 7 && feed.Calls.Count == 113 &&
                 frames.Count(f => f.StoredBytes > 0) == 106, "eight viewer closures retain seven decoded images without refetches");
-            Check(gallery.ReleasedViewer && !gallery.IsVisible && gallery.Walking && !group.Current.Loading, "hidden viewer has no outstanding requests");
+            Check(gallery.ReleasedViewer && !gallery.IsVisible && gallery.Walking && !group.Current.Loading && !feed.Disposed, "hidden viewer has no outstanding requests");
             gallery.SetAll(false);
         }
         finally { gallery.Close(); }
-        Check(group.Current.Library.Groups.SelectMany(g => g).All(s => s.Frame == null) && feed.Disposed,
+        Check(group.Pets.Count == 0 && library.Groups.SelectMany(g => g).All(s => s.Frame == null) && feed.Disposed,
             "closing releases slot references and feed");
     }
 }

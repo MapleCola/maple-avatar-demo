@@ -299,7 +299,9 @@ internal static partial class Checks
         WalkResult B(double dt) => db.Advance(scene,scene.Area!.Value,b,ordinary,false,false,dt,now);
         var r=A(0);
         B(0);
-        for(int i=0;i<4;i++) { r=A(.1); B(.1); }
+        // Calm starts between .27 and .63 seconds. Compare the next full
+        // stride only after both actors have completed their departure delays.
+        for(int i=0;i<7 && b.Walked==0;i++) { r=A(.1); B(.1); }
         Check(a.Walked>b.Walked && b.Walked>0 && r.Foot.X<0 && r.Foot.Y==490, "different departures on a negative-origin monitor");
         double d=a.Walked, e=b.Walked;
         r=A(.1);

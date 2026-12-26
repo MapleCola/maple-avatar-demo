@@ -97,7 +97,7 @@ internal static partial class Checks
             offline.Handler=(_,_)=>throw new Exception("unexpected load");
             var desk=new World();
             var scene2=new Scene(desk);
-            var active=new LifeWalk(p.Actor,p.Library,425);
+            var active=new LifeWalk(p.Actor,p.Library,425,WarmSeatedReplies(p));
             p.Actor.Trait=Temper.Lively;
             int peak=0,kept=0;
             var extras=new[]{6,7,13,24}.SelectMany(i=>p.Library.Groups[i]).ToArray();
@@ -132,8 +132,23 @@ internal static partial class Checks
             "disposing during seat preparation discards late images");
     }
 
+    // A seated smile or wink has its own A07 image outside the 113 gallery
+    // slots. Prime only these two for a walk that must make no further reads.
+    private static Frame[] WarmSeatedReplies(PetSession pet)
+    {
+        return new[] {Greeting.Smile, Greeting.Wink}.Select(kind =>
+        {
+            var slot=pet.Rest.SeatedSlot(kind)!;
+            if(!slot.Pending)throw new Exception("unexpected eager seated reply");
+            pet.Rest.Store(slot, Sample.Make(slot));
+            return slot.Frame is {Walkable:true, Art:7, Expression:1 or 2} face ? face :
+                throw new Exception("unavailable seated reply");
+        }).ToArray();
+    }
+
     private sealed class LifeWalk
     {
+        private readonly Frame[] sittingFaces;
         public readonly Walker Actor;
         private readonly WalkMotion motion;
         private readonly Frame[] steps;
@@ -147,8 +162,9 @@ internal static partial class Checks
         private bool seated,swung,tapped,fidget,turn;
         private TravelMode last;
         private double started;
-        public LifeWalk(Walker actor,Library library,int seed)
+        public LifeWalk(Walker actor,Library library,int seed,params Frame[] sittingFaces)
         {
+            this.sittingFaces=sittingFaces;
             Actor=actor;
             lib=library;
             steps=lib.ForWalk();
@@ -166,7 +182,7 @@ internal static partial class Checks
             if(d.Image!=previous){_=Actor.Images.Show(d.Image);previous=d.Image;}
             if(d.Seated)
             {
-                if(d.Image!=lib.Groups[7][0].Frame || Math.Abs(d.ContactY-r.Foot.Y-r.Offset)>1)
+                if((d.Image!=lib.Groups[7][0].Frame && !sittingFaces.Contains(d.Image)) || Math.Abs(d.ContactY-r.Foot.Y-r.Offset)>1)
                     throw new Exception("wrong seated sprite or contact");
                 if(!seated){if(First==0) First=now; Seats++; started=now;}
                 Seconds+=.025;

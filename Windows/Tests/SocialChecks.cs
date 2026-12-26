@@ -278,9 +278,20 @@ internal static partial class Checks
         group.SetSocial(Temper.Calm, Temper.Lively, Bond.Shy);
         space.Drop(a, c.X + 13, stage.Time);
         Check(!on && !space.Moving && !space.Dragging && space.Count == 2 && a.Reaction == Greeting.Flustered &&
-            a.X != c.X, "drop on companion separates centers and triggers one shy reaction");
+            CloseTo(a.X, c.X), "dropping on a companion starts one shy greeting without snapping apart");
         await Until(() => group.Pets.All(p => !p.Loading));
-        for (int i = 0; i < 27; i++) stage.Tick();
+        double target = MeetingSpace.Threshold(a, c), gap = 0;
+        bool stepped = false;
+        for (int i = 0; i < 27; i++)
+        {
+            stage.Tick();
+            double next = Math.Abs(a.X - c.X);
+            if (next < gap - 1e-7 || next > target + 1e-7 || space.Count != 2)
+                throw new Exception($"drop adjustment {i}: {gap} -> {next}, target {target}");
+            stepped |= next > 0 && next < target - 1e-7;
+            gap = next;
+        }
+        Check(stepped && CloseTo(gap, target), "the pair walks into greeting range without overshoot");
         Check(stage.Poses[0].Pose.Right == (a.X > c.X) && Math.Abs(stage.Poses[0].Center - stage.Poses[1].Center) >
             Math.Abs(a.X - c.X), "shy pair looks and steps away");
         stage.Finish();

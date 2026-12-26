@@ -111,6 +111,7 @@ internal static partial class Checks
             await Until(()=>!p.Loading);
             p.SetRest(false);
         }
+        var sittingFaces=warm ? WarmSeatedReplies(p) : Array.Empty<Frame>();
         int reads=feed.Calls.Count;
         feed.Handler=(_,_)=>Task.FromException<Frame>(new LoadError("offline",Problem.Connection));
         var library=p.Library;
@@ -134,7 +135,8 @@ internal static partial class Checks
                 if(!warm || drawing.Image!=frame || result.Action.Pose.Index>=3)
                     throw new Exception("new art or moving expression");
                 _=frame.Image;
-                if(drawing.Seated && (frame==p.Rest.Seat.Frame || p.Rest.Expressions.Take(3).Any(s=>s.Frame==frame)))sits++;
+                if(drawing.Seated && (frame==p.Rest.Seat.Frame || p.Rest.Expressions.Take(3).Any(s=>s.Frame==frame) ||
+                    sittingFaces.Contains(frame)))sits++;
                 else if(frame==p.Rest.Expressions[3].Frame && !drawing.Seated)smiles++;
                 else throw new Exception("unrelated cached expression");
             }
@@ -149,13 +151,14 @@ internal static partial class Checks
             "cached seat and smile reach the actual sprite path, unavailable art uses standing");
         Check(feed.Calls.Count==reads && p.Failure==null && p.Walking,"offline decisions create no load demand");
         Console.WriteLine($"LIFE warm={warm} choices={a.Life.Decisions} poses={kinds.Count} seatedTicks={sits} smileTicks={smiles} standReturns={returns} extraReads={feed.Calls.Count-reads}");
-        a.Options=new WalkOptions(false,4,Intensity.Off,Intensity.Off);
+        a.Options=new WalkOptions(false,4,Intensity.Off,Intensity.Off,Intensity.Off,Intensity.Off);
         double x=a.X;
         for(int i=1;i<=800;i++)motion.Advance(scene,world.Floor,a,default,false,false,.025,360+i*.025);
         Check(a.X==x && a.Life.Current==null && a.Booking==null,"off cancels optional poses and leaves the pet in place");
         p.SetWalk(false);
         Check(a.Life.Decisions==0 && p.Rest.Seat.Frame?.Resident==null &&
-            p.Rest.Expressions.All(f=>f.Frame?.Resident==null),"end releases compressed-frame decodes and short-term history");
+            p.Rest.Expressions.All(f=>f.Frame?.Resident==null) && sittingFaces.All(f=>f.Resident==null),
+            "end releases compressed-frame decodes and short-term history");
     }
 
     private static void CheckLifeRelations()

@@ -350,13 +350,14 @@ internal static partial class Checks
     {
         var slot = new Library().Groups[31][4];
         var sample = Encode(Sample.Make(slot).Image);
-        var mock = new Selection("테스트", "fixture-only", "가상", "test_42");
+        Func<HttpResponseMessage>? fault = null;
         string url = "https://open.api.nexon.com/static/maplestory/character/look/demo_1?ignore=1";
         var history = new List<(Uri Uri, bool Key)>();
         HttpResponseMessage Reply(HttpRequestMessage r)
         {
             var uri = r.RequestUri!;
             history.Add((uri, r.Headers.Contains("x-nxopen-api-key")));
+            if (fault != null) return fault();
             if (uri.AbsolutePath.EndsWith("/list"))
                 return Json(RosterFixture());
             if (uri.AbsolutePath.EndsWith("/basic"))
@@ -385,8 +386,6 @@ internal static partial class Checks
         await Reject(() => empty.ListCharacters("fixture", default), "empty character list");
         using var missing = new Nexon(new Stub(_ => Json("{}")));
         await Reject(() => missing.ListCharacters("fixture", default), "malformed character list");
-        using var invalidKey = new Nexon(new Stub(_ => new(HttpStatusCode.Unauthorized)));
-        await Reject(() => invalidKey.ListCharacters("fixture", default), "reject unauthorized list request");
         await Reject(() => client.ListCharacters("", default), "reject blank key before network");
         await Reject(() => client.ListCharacters("x\ny", default), "reject invalid key");
         Check(history.Count == 2, "invalid input made no requests");
@@ -394,14 +393,36 @@ internal static partial class Checks
         Check(history.Count == 3 && history[0].Key && history[1].Key && !history[2].Key, "API key omitted on image request");
         Check(history.All(h => h.Uri.Host == "open.api.nexon.com" && h.Uri.Scheme == "https") &&
             history[2].Uri.Query == "?action=A31.4&emotion=E00", "fixed host and image query");
+        // A failed Connect clears that client's look. Keep the working one for
+        // the image cases, and prove every failure went through its own route.
+        using var keyed = new Nexon(new Stub(Reply));
+        async Task VerifyFailure(string name, Func<HttpResponseMessage> reply, Problem api, Problem image)
+        {
+            int start = history.Count;
+            fault = reply;
+            await Reject(() => keyed.ListCharacters(selected.Key, default), name + " roster", api);
+            await Reject(() => keyed.Connect(selected, default), name + " basic", api);
+            await Reject(() => client.Load(slot, default), name + " image", image);
+            fault = null;
+            Check(history.Count == start + 3 && history.Skip(start).SequenceEqual(history.Take(3)),
+                name + " exact authenticated and keyless routes, one attempt each");
+        }
+        foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden })
+            await VerifyFailure($"HTTP {(int)code}", () => new(code), Problem.Account, Problem.Invalid);
+        await VerifyFailure("HTTP 429", () => new(HttpStatusCode.TooManyRequests), Problem.Limit, Problem.Limit);
+        foreach (var code in new[] { HttpStatusCode.RequestTimeout, HttpStatusCode.ServiceUnavailable })
+            await VerifyFailure($"HTTP {(int)code}", () => new(code), Problem.Connection, Problem.Connection);
+        await VerifyFailure("offline", () => throw new HttpRequestException(), Problem.Connection, Problem.Connection);
+        await VerifyFailure("timeout", () => throw new TaskCanceledException(), Problem.Connection, Problem.Connection);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        int beforeCancel = history.Count;
+        try { await client.Load(slot, cancelled.Token); throw new Exception("cancelled image succeeded"); }
+        catch (OperationCanceledException) { Check(history.Count == beforeCancel, "caller cancellation bypasses transport"); }
         await Reject(() => client.Connect(new Selection("겨울바람", "mock", "다른월드", "3"), default), "reject world mismatch");
         await Reject(() => client.Connect(new Selection("다른이름", "mock", "구름", "3"), default), "reject name mismatch");
         url = "https://example.invalid/static/maplestory/character/look/test";
         await Reject(() => client.Connect(selected, default), "reject unrelated image host");
-        using var limited = new Nexon(new Stub(_ => new((HttpStatusCode)429)));
-        await Reject(() => limited.ListCharacters("fixture", default), "HTTP 429", Problem.Limit);
-        using var down = new Nexon(new Stub(_ => new((HttpStatusCode)503)));
-        await Reject(() => down.Connect(mock, default), "HTTP 503", Problem.Connection);
         var folder = Directory.CreateTempSubdirectory("avatar-test-");
         var keyFile = Path.Combine(folder.FullName, "nexon_api_key.txt");
         try
@@ -435,10 +456,15 @@ internal static partial class Checks
             {
                 var motion = expected[i];
                 gallery.List.SelectedIndex = i;
+                // A selected index alone does not realize an off-screen virtualized row.
+                gallery.List.ScrollIntoView(gallery.List.Items[i]);
                 content.Measure(size);
                 content.Arrange(new Rect(size));
                 content.UpdateLayout();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                content.UpdateLayout();
+                if (gallery.List.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem { IsSelected: true })
+                    throw new Exception($"gallery row {motion.Code} was not realized and selected");
                 var item = gallery.List.Items[i];
                 var row = (DockPanel)(item is ListBoxItem container ? container.Content : item);
                 if (gallery.Player.Current != motion.Id || gallery.Heading.Text != motion.Name ||
