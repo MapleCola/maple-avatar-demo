@@ -49,9 +49,48 @@ internal static partial class Checks
             "sustained activity advances the next automatic gesture without enabling walking or retiming manual gestures");
         Check(resumed.distance>manual.distance+5,
             "renewed input briefly lifts a quiet automatic stride within the selected speed");
+        CheckSustainedWalk();
         LiftEvidence();
         LiftOrder();
         LiftDuringJump();
+    }
+
+    // The first response and the fraction spent walking are separate contracts.
+    // Keep automatic pauses enabled, including the time spent on other actions.
+    private static void CheckSustainedWalk()
+    {
+        var images=new Library();
+        foreach(int id in new[]{6,8,9})
+            foreach(var s in images.Groups[id]) images.Store(s,Sample.Make(s));
+        double Travel(uint? idle)
+        {
+            double total=0;
+            for(int seed=415;seed<423;seed++)
+            {
+                var floor=Layout12();
+                floor.Windows=[];
+                floor.IdleMs=idle;
+                var t=new Hiker(floor,seed:seed,images:images);
+                t.Space.Plan.Automatic=true;
+                t.Space.Plan.SetHome(1,false);
+                t.Actor.Options=WalkOptions.Default;
+                t.Actor.SizePercent=Preferences.DefaultSizePercent;
+                t.Actor.Trait=Temper.Steady;
+                t.Tick();
+                t.Drop(new(1103,1392));
+                for(int i=0;i<6000;i++)
+                {
+                    double before=t.Actor.Walked;
+                    t.Tick();
+                    if(t.Actor.Walked-before>MotionV4.Rate(t.Actor.SpeedPercent)*.05+1e-7)
+                        throw new Exception("sustained activity exceeded the configured speed");
+                }
+                total+=t.Actor.Walked;
+            }
+            return total/8;
+        }
+        double neutral=Travel(null),active=Travel(0);
+        Check(active>neutral,$"ongoing input leaves more room for walking across eight free walks ({active:F0} vs {neutral:F0})");
     }
 
     private static void LiftEvidence()

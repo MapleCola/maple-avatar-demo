@@ -126,8 +126,12 @@ internal sealed partial class LocalLife(Random? seed=null)
         double Delay(bool first)
         {
             double usual=Needs.LifeDelay(level,actor.Trait,first);
-            return level==Intensity.Auto && actor.Space.Plan is {Automatic:true, Mode:DayMode.Free}
-                ? usual*(1.25-.5*actor.Pace) : usual;
+            if(level!=Intensity.Auto || actor.Space.Plan is not {Automatic:true, Mode:DayMode.Free})
+                return usual;
+            // Keep the early first response. Shortening every subsequent pause
+            // interval during steady input leaves less time to actually walk.
+            if(!first && actor.CanWalk && actor.Pace>UserPace.Neutral)return usual;
+            return usual*(1.25-.5*actor.Pace);
         }
         if(wait<0)wait=Delay(true);
         wait=Math.Max(0,wait-dt*(1+2*actor.ActivityLift));
