@@ -35,7 +35,7 @@ internal sealed partial class LocalLife(Random? seed=null)
 {
     private readonly Random random=seed ?? Random.Shared;
     private int cooldown,seatCooldown,bounceCooldown;
-    private double wait=-1, duration, intro, tail, dueHop, blinkAt, secondBlink, beat;
+    private double wait=-1, duration, intro, tail, dueHop, blinkAt, secondBlink, beat, faceSpan;
     public Motivation Needs { get; }=new(seed ?? Random.Shared);
     private PoseHistory history;
     private int remaining, taps;
@@ -94,7 +94,8 @@ internal sealed partial class LocalLife(Random? seed=null)
         tail=.28;
         double ease=actor.Trait switch {Temper.Lively=>0,Temper.Calm=>1.15,_=>.6};
         duration=intro+3.4+ease+1.45*(1-actor.Pace)+.10*(5-Activity.Index(level))+.6*random.NextDouble();
-        if(random.NextDouble()<.32 && faces.SeatedSlot(Greeting.Smile) is {Frame:{Walkable:true,Art:7,Expression:2}} smile)
+        if(random.NextDouble()<(actor.Space.Plan.Automatic?.10:.32) &&
+            faces.SeatedSlot(Greeting.Smile) is {Frame:{Walkable:true,Art:7,Expression:2}} smile)
         {
             refugeSmile=smile;
             replyLength=.74;
@@ -120,10 +121,18 @@ internal sealed partial class LocalLife(Random? seed=null)
             return null;
         }
         if(!canStart || dt<=0)return null;
-        if(wait<0)wait=Needs.LifeDelay(level,actor.Trait,true);
-        wait=Math.Max(0,wait-dt);
+        // Sample the longer rhythm only when planning a new pause. A
+        // short response may bring it forward, never truncate a live clip.
+        double Delay(bool first)
+        {
+            double usual=Needs.LifeDelay(level,actor.Trait,first);
+            return level==Intensity.Auto && actor.Space.Plan is {Automatic:true, Mode:DayMode.Free}
+                ? usual*(1.25-.5*actor.Pace) : usual;
+        }
+        if(wait<0)wait=Delay(true);
+        wait=Math.Max(0,wait-dt*(1+2*actor.ActivityLift));
         if(wait>0 || finishing)return null;
-        wait=Needs.LifeDelay(level,actor.Trait,false);
+        wait=Delay(false);
         Pause(actor,faces,1.6,now);
         PrepareMore?.Invoke();
         return Current.HasValue ? Still(actor.X,right,0,duration) : null;
@@ -135,14 +144,56 @@ internal sealed partial class LocalLife(Random? seed=null)
             actor.Route.Platform.Window!=0 && actor.Route.Platform.Window!=front?.Target)) End();
         if(front is {Target:not 0} && front!=observed)changed=true;
         observed=front;
-        nearFrame=false;
-        if (front is not {Target:not 0} area || area.Work!=actor.Route.Platform.Work ||
-            actor.Route.Platform.Floor<area.Frame.Top ||
-            actor.Route.Platform.Floor>area.Frame.Bottom+90*area.Dpi) return;
+        nearFrame=front is {Target:not 0} area && NearEdge(area,actor);
+        if(tapTarget.HasValue && actor.Space.Plan.Automatic && (!nearFrame ||
+            Current==BreakPose.Tap && !CanReach(actor,tapTarget.Value,gestures)))End();
+    }
+
+    private bool NearEdge(DesktopArea area,Walker actor)
+    {
+        var platform=actor.Route.Platform;
+        if(area.Work!=platform.Work || platform.Floor<area.Frame.Top ||
+            platform.Floor>area.Frame.Bottom+90*area.Dpi)return false;
         double left=area.Frame.Left-actor.X, right=area.Frame.Right-actor.X;
         double dx=Math.Abs(left)<Math.Abs(right)?left:right;
-        nearFrame=Math.Abs(dx)<=actor.Route.Radius+56*area.Dpi;
         frameOnRight=dx>0;
+        double range=actor.Route.Radius+56*area.Dpi;
+        if(!actor.Space.Plan.Automatic)return Math.Abs(dx)<=range;
+        // A large walker can reach further than the ordinary glance distance.
+        return Math.Abs(dx)<=Math.Max(range,1.7*actor.Route.Radius) &&
+            area.Frame.Width>0 && area.Frame.Height>0 && (left>=0 || right<=0) &&
+            actor.VisibleOnPath && !actor.Space.Avoids(area.Target);
+    }
+
+    // The sheet faces left with the foot at (150,200). Measure in source
+    // pixels so a small walker cannot tap from a large walker's distance.
+    // Accessories and weapons can extend beyond the hand, so cap the reach.
+    private static bool CanReach(Walker actor,DesktopArea area,Slot[]? clip)
+    {
+        var route=actor.Route;
+        if(clip==null || !Usable(clip) || route.Platform.Window!=0 ||
+            route.Platform.Floor!=area.Work.Bottom || actor.Space.Plan.StayOnFloor ||
+            actor.LedgeBody.Width<=0 || actor.LedgeBody.Height<=0)return false;
+        double scale=WalkTrack.Place(route.FloorArea,actor.LedgeBody,actor.Lane,out _,
+            actor.Space.Registered==1,actor.SizePercent).Scale;
+        int id=clip[0].Motion.Id;
+        double gap=Math.Max(area.Frame.Left-actor.X,actor.X-area.Frame.Right)/scale;
+        double height=(route.Platform.Floor-area.Frame.Top)/scale;
+        double hand=id==12 ? 10:23;
+        if(height<hand || id==12 && height>=23 ||
+            route.Platform.Floor-area.Frame.Bottom>scale*hand)return false;
+        double reach=0;
+        foreach(var slot in clip)reach=Math.Max(reach,150-slot.Frame!.Bounds.X);
+        reach=Math.Min(reach,id==25 ? 53:48);
+        return reach>0 && gap>=.68*reach && gap<=reach;
+    }
+
+    private Slot[]? WindowTap(Walker actor,GreetingFrames faces)
+    {
+        if(!nearFrame || observed is not {} area || !NearEdge(area,actor))return null;
+        if(CanReach(actor,area,faces.Cached(24)))return faces.Cached(24);
+        if(CanReach(actor,area,faces.Cached(25)))return faces.Cached(25);
+        return Usable(faces.Cached(4)) && CanReach(actor,area,faces.Cached(12)) ? faces.Cached(12):null;
     }
 
     // Only a complete, already present sequence can replace the ordinary
@@ -158,7 +209,7 @@ internal sealed partial class LocalLife(Random? seed=null)
             var slot=slots[i];
             if(slot.Pending){missing??=slot;continue;}
             if(slot.Frame is not {Walkable:true} f || f.Art!=slot.Motion.Id ||
-                i>0 && f.Fingerprint==slots[i-1].Frame?.Fingerprint)return false;
+                i>0 && f.Fingerprint==slots[i-1].Frame?.Fingerprint && !(f.VerifiedBody && slots[i-1].Frame?.VerifiedBody==true))return false;
         }
         return slots.Length>0;
     }
@@ -177,7 +228,7 @@ internal sealed partial class LocalLife(Random? seed=null)
         if(!Burst || remaining==0 || actor.AtRest<dueHop) return null;
         double scale=body.TravelScale;
         double height=scale*(14+random.NextDouble()*(11+6*Needs.Exploration));
-        double seconds=.72*Math.Sqrt(height/(65*scale));
+        double seconds=MotionV4.FlightSeconds(height,scale);
         if(!actor.CanJump || !actor.CanWalk || actor.Space.Moving || actor.Space.IsReacting(actor) ||
             actor.Approach.HasValue || actor.Booking.HasValue || actor.Rail!=null ||
             actor.Idle || actor.Occluded || scene.Block.BlocksTravel(home.Work) ||
@@ -220,10 +271,10 @@ internal sealed partial class LocalLife(Random? seed=null)
         lastVisit=0;
     }
 
-    public void Arrive(nint id,bool climb=false)
+    public void Arrive(nint id,bool climb=false,bool sameWindow=true)
     {
         if(id==0)return;
-        VisitsInRow=id==lastVisit?Math.Min(4,VisitsInRow+1):1;
+        VisitsInRow=sameWindow && id==lastVisit?Math.Min(4,VisitsInRow+1):1;
         lastVisit=id;
         Needs.Arrived(VisitsInRow,climb);
         recovering=true;
@@ -249,7 +300,8 @@ internal sealed partial class LocalLife(Random? seed=null)
     public void End()
     {
         Elapsed=0;
-        Release(ref detail);
+        if(Current==BreakPose.Nap)EndNap();
+        else Release(ref detail);
         lead?.ReleaseImage();
         reply?.ReleaseImage();
         sittingReply?.Faces.ReleaseSeatedFace();
@@ -260,7 +312,6 @@ internal sealed partial class LocalLife(Random? seed=null)
         lead=reply=null;
         leadEnd=replyLength=0;
         turnBack=false;
-        dream.End();
         picture?.ReleaseImage();
         picture=null;
         landingSmile?.ReleaseImage();
@@ -297,14 +348,20 @@ internal sealed partial class LocalLife(Random? seed=null)
         double best=double.PositiveInfinity;
         foreach(var peer in new Passage.Neighbours(actor))
         {
-            if(peer.Idle || peer.InTransit || peer.Occluded || !actor.Route.Aligned(peer.Route) ||
-                actor.Space.IsReacting(peer)) continue;
+            if(peer.Idle || peer.InTransit || peer.Occluded || actor.WalkThrough && !peer.VisibleOnPath ||
+                !actor.Route.Aligned(peer.Route) || actor.Space.IsReacting(peer)) continue;
             double gap=Math.Abs(actor.X-peer.X);
             if(gap>=best || gap>actor.Space.NoticeDistance(actor,peer)) continue;
             best=gap;
             closest=peer;
         }
         return closest;
+    }
+
+    private static bool HasAttack(GreetingFrames faces)
+    {
+        for(int id=12;id<=32;id++)if(Usable(faces.Cached(id)))return true;
+        return false;
     }
 
     public double Pause(Walker actor,GreetingFrames faces,double duration,double now)
@@ -329,8 +386,9 @@ internal sealed partial class LocalLife(Random? seed=null)
         if(peer!=null && actor.Space.QuietEncounter(actor,peer,now)) return duration;
         var relation=peer!=null ? actor.Space.RelationFor(actor,peer) : (Bond?)null;
         bool friendly=relation==Bond.Friend;
-        bool calm=actor.Trait==Temper.Calm;
-        bool lively=actor.Trait==Temper.Lively;
+        bool automatic=actor.Space.Plan.Automatic;
+        bool calm=!automatic && actor.Trait==Temper.Calm;
+        bool lively=!automatic && actor.Trait==Temper.Lively;
         bool elevated=actor.Route.Platform.Window!=0;
         bool tired=distance>360 || recovering;
         bool interest=changed || completed is BreakPose.Look or BreakPose.Inspect;
@@ -339,7 +397,8 @@ internal sealed partial class LocalLife(Random? seed=null)
         lookRight=nearby ? (peer!.X>actor.X) != (relation==Bond.Shy)
             : edge ? actor.X<actor.Route.Center : !actor.FacingRight;
         bool longPause=cooldown==0 && random.NextDouble()<(calm?.27:lively?.09:.17)+.21*tiredness;
-        bool atEdge=elevated ? edge && observed?.Target==actor.Route.Platform.Window : nearFrame;
+        bool atEdge=!automatic && elevated ? edge && observed?.Target==actor.Route.Platform.Window : nearFrame;
+        Slot[]? windowTap=null;
         bool? porch=null;
         double best=double.NegativeInfinity;
         BreakPose chosen=BreakPose.Stand;
@@ -349,8 +408,16 @@ internal sealed partial class LocalLife(Random? seed=null)
             if(kind is (BreakPose.Sit or BreakPose.Smile or BreakPose.Wink) && image?.Walkable!=true) return;
             // Jitter only once per eligible choice. Long sequences and repeated
             // hops have independent refractory periods.
-            if(!nearby)
+            if(!nearby || automatic)
             {
+                if(actor.Options.Lifestyle==Intensity.Auto && actor.Space.Plan is {Automatic:true, Mode:DayMode.Free})
+                {
+                    double activity=actor.Pace-UserPace.Neutral;
+                    if(kind is BreakPose.Fidget or BreakPose.Swing or BreakPose.Bounce or BreakPose.Tap)
+                        score+=activity*(1-tiredness);
+                    else if(kind is BreakPose.Sit or BreakPose.Sprawl or BreakPose.Nap)
+                        score-=activity*(1-tiredness);
+                }
                 // Gumbel-max sampling: one draw per available option, never per tick.
                 score-=history.Penalty(kind);
                 score-=.80*Math.Log(-Math.Log(Math.Max(1e-12,random.NextDouble())));
@@ -367,9 +434,9 @@ internal sealed partial class LocalLife(Random? seed=null)
         Offer(BreakPose.Look,nearby ? 3.6 : (edge?2.65:1.67)+curiosity);
         if(!nearby || friendly)
         {
-            Offer(BreakPose.Smile,friendly?4:lively?2.18:1.7,faces.Slots[(int)Greeting.Smile].Frame);
-            if(friendly || lively)
-                Offer(BreakPose.Wink,friendly?3.7:2.15,faces.Slots[(int)Greeting.Wink].Frame);
+            Offer(BreakPose.Smile,friendly?4:lively?2.18:automatic?.38+.38*energy:1.7,faces.Slots[(int)Greeting.Smile].Frame);
+            if(friendly || lively || automatic)
+                Offer(BreakPose.Wink,friendly?3.7:lively?2.15:-.22+.64*energy,faces.Slots[(int)Greeting.Wink].Frame);
         }
         if(!nearby && seatCooldown==0)
             Offer(BreakPose.Sit,1.24+2.65*tiredness+(tired?.59:0)+(calm?.55:0)+
@@ -377,19 +444,20 @@ internal sealed partial class LocalLife(Random? seed=null)
         if(!nearby)
         {
             Offer(BreakPose.Fidget,1.92+.32*energy);
-            if(Usable(faces.Cached(11)))
+            if((!automatic || atEdge) && Usable(faces.Cached(11)))
                 Offer(BreakPose.Inspect,1.15+1.35*curiosity+(atEdge?.71:0)+(changed?.96:0));
-            if(Usable(faces.Cached(10)))
+            if((!automatic || tired || rested || tiredness>.45) && Usable(faces.Cached(automatic?11:10)))
                 Offer(BreakPose.Restore,1.02+.84*tiredness+(rested?1.76:0)+(recovering?1.03:0));
             if(!edge && !rested && Usable(faces.Cached(4))) {
                 Offer(BreakPose.Sprawl,.58+2.24*tiredness+(tired?.49:0));
                 if(dreamCooldown==0 && (tiredness>.27 || tired || calm) &&
+                    SleepFaces.CanNap(faces.Rest) &&
                     DreamBubble.Fits(faces.Cached(4)[0].Frame!) && HasDream(faces))
                     Offer(BreakPose.Nap,1.46+2.31*tiredness+(calm?.45:0));
             }
-            if(cooldown==0 && !tired && Usable(faces.Cached(13)))
+            if(!automatic && cooldown==0 && !tired && HasAttack(faces))
                 Offer(BreakPose.Swing,(lively?2.35:1.98)+.72*energy);
-            if(cooldown==0 && atEdge)
+            if(cooldown==0 && atEdge && (!automatic || (windowTap=WindowTap(actor,faces))!=null))
                 Offer(BreakPose.Tap,2.36+1.96*curiosity+(interest?.95:0)-.52*tiredness);
             if(!elevated && !edge && !nearFrame && !tired && bounceCooldown==0 &&
                 actor.CanWalk && actor.Options.Jumping is Intensity.Auto or Intensity.Brisk or Intensity.High &&
@@ -412,8 +480,8 @@ internal sealed partial class LocalLife(Random? seed=null)
             blinkAt=1.2+random.NextDouble()*2.7;
             secondBlink=blinkAt+2.25+3.1*random.NextDouble();
             blink=faces.Expressions;
-            afterSwing=!nearby && Usable(faces.Cached(13)) && random.NextDouble()<(lively?.46:.22);
-            if(afterSwing){gestures=Pick(faces,13,23);tail+=1.05;}
+            afterSwing=!automatic && !nearby && HasAttack(faces) && random.NextDouble()<(lively?.46:.22);
+            if(afterSwing){gestures=Pick(faces,12,32);tail+=1.05;}
         }
         else if(chosen==BreakPose.Bounce)
         {
@@ -422,15 +490,16 @@ internal sealed partial class LocalLife(Random? seed=null)
             bounceCooldown=5+random.Next(4);
             locked=true;
             this.duration=2.4+random.NextDouble()*1.4;
-            landingSmile=faces.Slots[(int)Greeting.Smile].Frame;
+            if(!automatic)landingSmile=faces.Slots[(int)Greeting.Smile].Frame;
         }
         else if(chosen is BreakPose.Tap or BreakPose.Swing)
         {
             if(chosen==BreakPose.Tap)tapTarget=observed;
-            gestures=chosen==BreakPose.Tap ?
+            gestures=automatic ? windowTap : chosen==BreakPose.Tap ?
                 (random.NextDouble()<.21 && Usable(faces.Cached(12)) ? faces.Cached(12) : Pick(faces,24,29))
-                : Pick(faces,13,23);
-            taps=chosen==BreakPose.Tap && random.NextDouble()<.31+.41*curiosity?2:1;
+                : Pick(faces,12,32);
+            taps=chosen==BreakPose.Tap && (!automatic || gestures![0].Motion.Id==25) &&
+                random.NextDouble()<.31+.41*curiosity?2:1;
             beat=.60+.31*random.NextDouble();
             if(nearFrame && chosen==BreakPose.Tap)lookRight=frameOnRight;
             locked=true;
@@ -446,6 +515,8 @@ internal sealed partial class LocalLife(Random? seed=null)
         else if(nearby)this.duration+=.28;
         if(!nearby)Sequence(chosen,faces,lively,atEdge,actor,now);
         FitClip(chosen,actor.Tempo.Scale);
+        if(chosen is BreakPose.Smile or BreakPose.Wink)
+            faceSpan=automatic ? .84+.52*random.NextDouble() : (chosen==BreakPose.Wink?.50:1.10)/animation;
         return this.duration;
     }
 
@@ -503,7 +574,7 @@ internal sealed partial class LocalLife(Random? seed=null)
         }
         bool look=Current is BreakPose.Look or BreakPose.Smile or BreakPose.Wink;
         if(Current==BreakPose.Look && turnBack && t>turnAt)look=false;
-        var show=(elapsed-.12)*animation<=(Current==BreakPose.Wink?.50:1.10);
+        var show=elapsed-.12<=faceSpan;
         return new(x,0,pose with {Right=look?lookRight:right},show?picture:null);
     }
 }

@@ -4,7 +4,7 @@ namespace Avatar;
 
 // The absence clock advances only on a confirmed floor. A second clock
 // counts actual time at a corner, excluding the walk to meet the other pet.
-internal sealed class CornerRest
+internal sealed partial class CornerRest
 {
     internal const double Grace=12, TogetherAfter=30;
     public int Side { get; private set; }
@@ -25,11 +25,14 @@ internal sealed class CornerRest
     public double Target { get; private set; }
     internal double NextStep=>step;
     private bool showing,smiling;
-    private int blinkCount;
+    private int blinkCount; // elapsed cycles for the short stop in FreeSpace
     private DesktopArea? front;
 
     public void Clear()
     {
+        margin=null;
+        cycles=0;
+        ConsumePause();
         Side=0;
         PairWith(null);
         Target=step=0;
@@ -47,12 +50,18 @@ internal sealed class CornerRest
     public bool Update(Excursion trips, Scene scene, DesktopArea area, Walker actor,
         Ground ground, bool solo, bool grounded, bool away, double dt, double now)
     {
+        if(considered is {} last && (!grounded || last.Y!=ground.Y ||
+           actor.X<last.Left-2*actor.Route.Radius || actor.X>last.Right+2*actor.Route.Radius))
+            considered=null;
         if (!grounded || actor.Space.At(actor.Lane)!=actor || !actor.Ready || actor.InTransit ||
             !actor.CanWalk || !actor.CanJump && !actor.CanClimb ||
-            actor.Options.Lifestyle==Intensity.Off || actor.Occluded || actor.PassingBehind ||
+            actor.Options.Lifestyle==Intensity.Off ||
+            (actor.Occluded || actor.PassingBehind) &&
+                !(Waiting && Seated && (actor.Space.RoundFor(actor) is {BeforeReveal:true} ||
+                    actor.Space.Talking(actor))) ||
             actor.Space.IsHeld(actor) || actor.FinishingDrop || actor.AwaitingLanding ||
             actor.Booking.HasValue || actor.Rail.HasValue || actor.Approach.HasValue ||
-            !scene.CanSurveyWindows || missing && !scene.HasWindowInventory)
+            !scene.CanSurveyWindows || (missing || margin!=null) && !scene.HasWindowInventory)
         {
             Clear();
             return false;
@@ -67,7 +76,16 @@ internal sealed class CornerRest
             else Clear();
             return Waiting;
         }
-        if (actor.Space.IsReacting(actor) && !Active) return false;
+        if (actor.Space.IsReacting(actor))
+        {
+            if(!Active)return false;
+            if(Brief)ConsumePause();
+            // Keep both occupied chairs through a conversation or accepted
+            // round. The regular input, visibility and pair checks still run.
+            if(actor.Space.Plan.Automatic && Waiting && Seated && scene.HasWindowInventory &&
+               actor.Space.RoundFor(actor) is null or {Answer:FriendlyAnswer.Chat or FriendlyAnswer.Play})
+                return true;
+        }
         // Let a seated exchange finish. After sustained input resume the
         // ordinary walk, giving the next empty-window survey a fresh grace.
         var delta=MotionV4.Delta(dt);
@@ -85,6 +103,23 @@ internal sealed class CornerRest
         if (now>=nextProbe || front!=scene.Front && now-lastProbe>=.32 ||
             !Active && absent>=Grace && !actor.Life.Busy)
         {
+            if(actor.Space.Plan is {Automatic:true,Mode:DayMode.Free})
+            {
+                using var survey=scene.Survey(area.Floor,missing || !scene.HasWindowInventory);
+                margin=scene.LocalMargin(actor,ground,Brief);
+            }
+            if(margin is {} local)
+            {
+                if(Active && !Brief)Clear();
+                margin=local;
+                missing=false;
+                absent=0;
+                front=scene.Front;
+                lastProbe=now;
+                nextProbe=now+3;
+                return RestByWindow(actor,local,delta);
+            }
+            considered=null;
             bool? available=trips.HasDestination(scene,area,actor,ground,solo,missing);
             if (available!=false)
             {
@@ -99,6 +134,7 @@ internal sealed class CornerRest
             lastProbe=now;
             nextProbe=now+(Active || absent>=Grace ? 1:3);
         }
+        if(margin is {} gap)return RestByWindow(actor,gap,delta);
         if (!missing || absent<Grace) return false;
         if (Departing) return true;
         if (!Active && actor.Life.Busy) return false;
@@ -206,7 +242,7 @@ internal sealed class CornerRest
     // An interrupted smile or blink must not resume after a long exchange.
     internal void ResetExpression()
     {
-        showing=smiling=false;
+        finished=showing=smiling=false;
         faceIn=faceAge=0;
     }
 
@@ -221,6 +257,7 @@ internal sealed class CornerRest
     // spaces out expressions, but never changes the duration of an eyelid.
     public Frame? Pose(GreetingFrames frames,Walker actor,Random rng,double dt)
     {
+        finished=false;
         if (frames.Seat is not {} seat) return null;
         if (!showing)
         {
@@ -229,17 +266,24 @@ internal sealed class CornerRest
             if (faceIn>0) return seat;
             showing=true;
             faceAge=0;
-            smiling=++blinkCount%4==0 && frames.SeatedSlot(Greeting.Smile)?.Frame is {Walkable:true};
+            blinkCount++;
+            // A passing reply needs someone to receive it. Sample once per
+            // pause, with at least one blink between smiles.
+            bool company=actor.Space.At(PartnerLane) is {VisibleOnPath:true,Corner.Seated:true} peer &&
+                peer.Corner.Side==Side && actor.Route.Aligned(peer.Route);
+            smiling=!smiling && (!actor.Space.Plan.Automatic || company) &&
+                frames.SeatedSlot(Greeting.Smile)?.Frame is {Walkable:true,Art:7,Expression:2} &&
+                rng.NextDouble()<.25;
         }
         faceAge+=dt;
         if (smiling)
         {
-            if (faceAge>=1.1) showing=false;
+            if (faceAge>=1.1) {showing=false;finished=ready=true;}
             return frames.SeatedSlot(Greeting.Smile)?.Frame ?? seat;
         }
         var eyes=frames.Expressions;
         int frame=(int)(faceAge*MotionTempo.BlinkRate(actor.Tempo.Scale));
-        if (frame>=3) {showing=false;return seat;}
+        if (frame>=3) {showing=false;finished=ready=true;return seat;}
         return eyes[0].Frame!=null && eyes[1].Frame!=null && eyes[2].Frame!=null ?
             eyes[frame].Frame : seat;
     }
@@ -266,9 +310,9 @@ internal sealed partial class Walker
         Remaining=0;
         if(Corner.Queued)
             return new(X,0,new Pose(0,right,0),null);
-        var peer=space.At(Corner.PartnerLane);
+        var peer=Corner.Brief ? space.Other(this):space.At(Corner.PartnerLane);
         right=peer is {Corner.Waiting:true} && peer.Corner.Side==Corner.Side &&
-            Route.Aligned(peer.Route) ? peer.X>X : Corner.Side<0;
+            Route.Aligned(peer.Route) && (!Corner.Brief || Corner.SharesMargin(this,peer)) ? peer.X>X : Corner.Side<0;
         standing+=dt*Tempo.Scale;
         var seat=Corner.Pose(frames,this,random ?? Random.Shared,dt);
         Corner.Arrive(now,seat!=null);

@@ -12,9 +12,44 @@ internal sealed partial class Walker
     internal bool GroupSeated=>groupSeated && Ready && !InTransit && !FinishingDrop &&
         !space.IsHeld(this) && options.Lifestyle!=Intensity.Off && (space.Plan.StayOnFloor || InHome);
 
+    private bool waitingAfterRest;
+    private bool ReadyToLeaveRest=>indoors==IndoorPhase.Sitting && indoorMode==DayMode.Rest &&
+        GroupSeated && CanWalk && guestSeconds==0;
+
+    // The first walker to observe the change sets everyone's clock before
+    // any seats are cleared. Use each bench's own elapsed time, since even
+    // neighbours on the same deck may have arrived minutes apart.
+    private void StaggerWake()
+    {
+        Span<int> lanes=stackalloc int[MeetingSpace.MaxPets];
+        int count=0;
+        for(int i=0;i<lanes.Length;i++)
+            if(space.At(i) is {ReadyToLeaveRest:true} p && p.roomWork==roomWork)lanes[count++]=i;
+        if(count<2)return;
+        var rng=random??Random.Shared;
+        rng.Shuffle(lanes[..count]);
+        double delay=0;
+        for(int i=0;i<count;i++)
+        {
+            var p=space.At(lanes[i])!;
+            delay+=.18+.14*rng.NextDouble();
+            p.guestSeconds=p.elapsed+delay;
+            p.waitingAfterRest=true;
+        }
+    }
+
     internal void ResetGroupRest()
     {
+        workday=default;
+        ResetVideo();
         visitDeadline=0;
+        if(space.Plan is {Automatic:true,Mode:DayMode.Free,HomeVisible:true} && ReadyToLeaveRest &&
+           !HomeRoom.Bounds(space.Plan,Route.FloorArea).IsEmpty)StaggerWake();
+        if(space.Plan is {Automatic:true,Mode:DayMode.Rest})
+        {
+            if(groupSeated && (!InHome || space.Plan.HomeVisible))return;
+        }
+        else ClearRestFinish();
         // Changing the chosen side also revises the plan. Moving an
         // occupied house alone is not a fresh invitation or wake-up.
         if(InHome && groupSeated && space.Plan.HomeVisible && indoorMode==space.Plan.Mode &&
@@ -44,6 +79,14 @@ internal sealed partial class Walker
     // A stationary walker divides the floor into two reachable intervals.
     private double GroupGoal(ActivityPlan plan,bool strolling,out double reachable,out bool queue)
     {
+        // Only the individual visitor is walking. It may pass friends
+        // without moving their seats. UpdateHouseVisit checks the door.
+        if(HeadingHome && WalkThrough)
+        {
+            var room=HomeRoom.Bounds(plan,Route.FloorArea);
+            queue=true;
+            return reachable=room.IsEmpty ? X:Route.Clamp(HomeRoom.Door(room,X));
+        }
         queue=false;
         Span<SeatSpot> line=stackalloc SeatSpot[MeetingSpace.MaxPets];
         int count=0;
@@ -210,10 +253,13 @@ internal sealed partial class Walker
     private Performance? GroupAct(WalkTrack path,WalkStep step,bool idle,double dt,double now)
     {
         var plan=space.Plan;
+        if(plan.Automatic && plan.Mode==DayMode.Work)return Workday(path,step,idle,dt,now);
         if(InHome)return Inside(dt,now);
         if(!plan.StayOnFloor && !HeadingHome)return null;
         groupScale=path.Scale;
         groupAbove=path.AnchorY;
+        if(plan.Automatic && plan.Mode==DayMode.Rest)return IndividualRest(path,step,dt,now);
+        if(AutomaticVideo)return VideoAudience(plan,step,dt,now);
         bool video=plan.Mode==DayMode.Video;
         bool strolling=plan.Mode==DayMode.Rest && !plan.Gathering(now,Lane);
         bool hold=step.Waking || space.Moving || PointerDown || FinishingDrop || AwaitingLanding ||
@@ -248,7 +294,18 @@ internal sealed partial class Walker
     private Performance GroupPose(ActivityPlan plan,double dt,bool hold)
     {
         bool keptSeat=GroupSeated || plan.Mode==DayMode.Video && plan.Target==null && LastSitting;
-        if(options.Lifestyle==Intensity.Off || frames.Seat is not {} seat || hold && !keptSeat)
+        bool individual=plan.Automatic && plan.Mode==DayMode.Rest;
+        bool bedtime=individual || InHome && (plan.Mode==DayMode.Rest || automaticVisit);
+        var basis=bedtime && frames.Rest.Seat is not {Fallback:false,Error:null} ? null:frames.Seat;
+        // A prone nap can continue while the unrelated seated image is
+        // unavailable. Once asleep, keep the selected posture for glances.
+        // While waiting to leave, open the eyes without sitting up in unison.
+        bool keepProne=bedtime ? (peekAt>0 ? sleepProne:individual && restProne)
+                               : waitingAfterRest && !LastSitting;
+        if(keepProne &&
+           frames.Rest.Prone is {Fallback:false,Error:null,Frame:{Walkable:true,Art:4,Expression:0} lying})
+            basis=lying;
+        if(options.Lifestyle==Intensity.Off || basis==null || hold && !keptSeat)
         {
             WakeIndoor();
             groupAge=0;
@@ -257,11 +314,15 @@ internal sealed partial class Walker
         }
         groupSeated=true;
         if(InHome)indoorMode=plan.Mode;
-        if(InHome && (plan.Mode==DayMode.Rest || automaticVisit))
+        if(bedtime)
         {
-            var picture=IndoorSleep(dt) ?? seat;
+            var picture=IndoorSleep(dt,individual) ?? basis;
+            sleepPicture=SleepPortrait(picture);
+            restAsleep=SleepFaces.Identify(frames.Rest,sleepPicture) is 1 or 2;
             return new(X,0,new Pose(0,right,0),picture,Perched:picture.Art!=4);
         }
+        restAsleep=false;
+        sleepPicture=null;
         if(InHome && plan.Mode==DayMode.Work && !placedByHand)
         {
             // Working pets stay awake. Pick once, using only the existing
@@ -277,31 +338,85 @@ internal sealed partial class Walker
             double period=5.8+Lane*.9;
             groupAge=(groupAge+dt)%period;
             int lid=groupAge<.5 ? 0:groupAge<period-1.2 ? 1:groupAge<period-.8 ? 2:-1;
-            if(lid>=0 && frames.Expressions[lid].Frame is {Walkable:true} eyes)seat=eyes;
+            if(lid>=0 && frames.Expressions[lid].Frame is {Walkable:true} eyes)basis=eyes;
         }
-        return new(X,0,new Pose(0,right,0),seat,Perched:true);
+        return new(X,0,new Pose(0,right,0),basis,Perched:basis.Art!=4);
     }
 
     // Choose a pair once per sleep, not per blink, frame, or room resize.
     // A short glance uses the same posture and returns to the same eyelids.
     private int sleepLid;
+    private bool sleepProne;
+    private Frame? sleepPicture;
     private double dozeAt,peekAt,closeAt;
     private void WakeIndoor()
     {
+        restAsleep=false;
+        sleepPicture=null;
         if(dozeAt==0)return;
         frames.Rest.EndSleep();
+        sleepProne=false;
         groupAge=dozeAt=peekAt=closeAt=0;
     }
-    private Frame? IndoorSleep(double dt)
+
+    private Frame? SleepPortrait(Frame picture)
+    {
+        if(peekAt==0 || closeAt>0 || picture.Expression==0)return null;
+        if(!InHome)return picture;
+        // AtBench draws the cached crop. A distant effect on either the
+        // awake or sleeping image must not turn identical eyes into a dream.
+        var neutral=picture.Art==4 ? frames.Rest.Prone:frames.Rest.Seat;
+        if(neutral is not {Fallback:false,Error:null,Frame:{} awake})return null;
+        var portrait=IndoorPortrait.Fit(picture);
+        return portrait.Fingerprint==IndoorPortrait.Fit(awake).Fingerprint ? null:portrait;
+    }
+
+    // A missing face can fall back to different eyelids. Check the picture
+    // already used, including the room's final crop, without advancing it.
+    private int VisibleSleepLid()
+    {
+        if(!RestSleeping || Occluded || PassingBehind || PartialCover!=0 || Reaction!=null ||
+           PointerJumping || LedgeEngaged ||
+           InHome && (RoomLost || HomeRoom.Bounds(space.Plan,Route.FloorArea).IsEmpty))return -1;
+        return SleepFaces.Identify(frames.Rest,sleepPicture);
+    }
+
+    // Sample only when a new sleep begins. Mixed faces need no preference.
+    private int CommonSleepLid()
+    {
+        int count=0,common=-1;
+        for(int i=0;i<MeetingSpace.MaxPets;i++)
+        {
+            if(space.At(i) is not {} peer || peer==this ||
+               peer.Route.Platform.Work!=Route.Platform.Work)continue;
+            int lid=peer.VisibleSleepLid();
+            if(lid<1)continue;
+            if(count>0 && lid!=common)return -1;
+            common=lid;
+            count++;
+        }
+        return count>=2 ? common:-1;
+    }
+
+    private Frame? IndoorSleep(double dt,bool individual)
     {
         var rng=random??Random.Shared;
-        if(dozeAt==0)dozeAt=2.5+2*rng.NextDouble();
+        if(dozeAt==0)
+        {
+            // Manual nods also use groupAge. Start a fresh clock here, or
+            // keep a sleeping face even when the first resumed tick has dt=0.
+            bool continuing=individual && restEyes>0;
+            dozeAt=continuing ? .001:2.5+2*rng.NextDouble();
+            groupAge=continuing ? dozeAt:0;
+        }
         groupAge+=dt;
         if(groupAge<dozeAt)return null;
         if(peekAt==0)
         {
-            sleepLid=rng.Next(2);
-            frames.Rest.BeginSleep(sleepLid,rng.Next(2)==1);
+            (sleepLid,sleepProne)=frames.Rest.SleepFaces.Pick(frames.Rest,rng,
+                individual ? restEyes:-1,individual && restProne,InHome,CommonSleepLid());
+            frames.Rest.BeginSleep(sleepLid,sleepProne);
+            restEyes=-1;
             peekAt=groupAge+60+120*rng.NextDouble();
         }
         if(groupAge>=peekAt)

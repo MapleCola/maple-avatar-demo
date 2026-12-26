@@ -30,6 +30,13 @@ internal sealed class Motivation
         Fatigue=.03+.48*rng.NextDouble();
         seated=false;
     }
+#if PET_QA || PARTNER_TESTS
+    internal void Prime(double interest,double fatigue)
+    {
+        Curiosity=Math.Clamp(interest,0,1);
+        Fatigue=Math.Clamp(fatigue,0,1);
+    }
+#endif
     private void Change(double interest,double fatigue)
     {
         Curiosity=Math.Clamp(Curiosity+interest,0,1);

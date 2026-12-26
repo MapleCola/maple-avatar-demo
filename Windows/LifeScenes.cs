@@ -10,6 +10,10 @@ internal sealed partial class LocalLife
     public bool Restoring=>Current is BreakPose.Sit or BreakPose.Sprawl or BreakPose.Nap or BreakPose.Restore;
     private int dreamCooldown, lastDream=-1, priorDream=-1, lastAction=-1, priorAction=-1;
     private const int StarterDreams=3;
+    // Keep the wake-up reply outside the two 1.1 s dream cycles, even at
+    // the slowest manual tempo. A real interruption still ends the nap.
+    private const double DreamStart=.50, DreamEnd=2.70, WakeBuffer=.66;
+    private const double NapMinimum=DreamEnd+WakeBuffer;
     private int dreamGoal=StarterDreams;
     private bool dreamShown;
     // Start with three visually different short clips, then expand as used.
@@ -19,7 +23,7 @@ internal sealed partial class LocalLife
     private double animation=1;
     private double trailUntil, turnAt, span, leadEnd, replyLength;
     private bool changed, turnBack;
-    private Frame? lead, reply;
+    private Frame? lead, reply, sleepingBody;
     private (GreetingFrames Faces,Greeting Mood)? sittingReply;
     private Slot[]? detail, alternate;
     private BreakPose? completed;
@@ -32,7 +36,8 @@ internal sealed partial class LocalLife
     {
         completed=null;
         previousReply=null;
-        lastAction=priorAction=lastDream=priorDream=-1;
+        lastAction=priorAction=-1;
+        ClearDreamHistory();
         dreamGoal=StarterDreams;
         trailUntil=dreamCooldown=0;
         changed=false;
@@ -46,15 +51,38 @@ internal sealed partial class LocalLife
         slots=null;
     }
 
+    private void EndNap()
+    {
+        dream.End();
+        plannedNap=-1;
+        // The slot may already have changed. Release the original sleeper.
+        sleepingBody?.ReleaseImage();
+        sleepingBody=null;
+        detail=null;
+    }
+
+    // Layout can hide the cloud or draw it again at a different site.
+    // Count only the first surviving dream on the still-current sleeper.
+    internal void ConfirmNapDream(Frame display,Walker? actor=null,double now=0)
+    {
+        if(Current!=BreakPose.Nap || dreamShown || display.DreamArt<0 ||
+            display.DreamPicture==null || display.Body!=sleepingBody || !SleepFaces.IsSleeping(display.Body))return;
+        dreamShown=true;
+        RecordDream(display,actor,now);
+        dreamGoal=Math.Min(DreamMotions.Length,dreamGoal+1);
+    }
+
     private void Finish(Walker actor,GreetingFrames faces)
     {
         completed=Current;
         Needs.Finished(Current!.Value);
         Release(ref alternate);
-        if(actor.CanWalk && (Current is BreakPose.Inspect or BreakPose.Restore or BreakPose.Wink ||
+        bool automatic=actor.Space.Plan.Automatic;
+        if(actor.CanWalk && (automatic ? Current==BreakPose.Inspect :
+            Current is BreakPose.Inspect or BreakPose.Restore or BreakPose.Wink ||
             random.NextDouble()<.18*Needs.Exploration) && Usable(faces.Cached(3))) {
             alternate=faces.Cached(3);
-            trailUntil=actor.Walked+125+random.NextDouble()*480;
+            trailUntil=actor.Walked+(automatic ? 55+random.NextDouble()*105 : 125+random.NextDouble()*480);
         }
     }
 
@@ -96,12 +124,6 @@ internal sealed partial class LocalLife
         return candidate;
     }
 
-    private static bool HasDream(GreetingFrames faces)
-    {
-        foreach(int id in DreamMotions)if(Usable(faces.Cached(id)))return true;
-        return false;
-    }
-
     // The recent visible reaction has priority over an older completed break.
     // No pose requests or decisions about future encounters are made here.
     private ThoughtCue Recollection(Walker actor,double now)
@@ -113,25 +135,11 @@ internal sealed partial class LocalLife
         return completed switch {
             BreakPose.Swing or BreakPose.Tap=>new(ThoughtFeeling.Focus,13),
             BreakPose.Wink=>new(ThoughtFeeling.Wink,0),
-            BreakPose.Smile or BreakPose.Restore=>new(ThoughtFeeling.Joy,10),
+            BreakPose.Smile or BreakPose.Restore=>new(ThoughtFeeling.Joy,actor.Space.Plan.Automatic?0:10),
             BreakPose.Bounce=>new(ThoughtFeeling.Cheer,6),
             BreakPose.Inspect or BreakPose.Look=>new(ThoughtFeeling.Curious,11),
             _=>new(ThoughtFeeling.Sleepy,7)
         };
-    }
-
-    internal Slot[]? PickDream(GreetingFrames faces,DayMode mode,ThoughtCue memory)
-    {
-        Slot[]? choice=null;
-        int best=int.MinValue, ties=0;
-        foreach(int id in DreamMotions) {
-            var group=faces.Cached(id);
-            if(!Usable(group))continue;
-            int score=DreamBubble.Relevance(id,mode,memory)-(id==lastDream?100:id==priorDream?1:0);
-            if(score>best){best=score;ties=1;choice=group;}
-            else if(score==best && random.Next(++ties)==0)choice=group;
-        }
-        return choice;
     }
 
     private void ChooseReply(GreetingFrames faces,Greeting mood,double chance)
@@ -151,6 +159,7 @@ internal sealed partial class LocalLife
 
     private void Sequence(BreakPose chosen,GreetingFrames faces,bool lively,bool atEdge,Walker actor,double now)
     {
+        bool automatic=actor.Space.Plan.Automatic;
         double curiosity=Needs.Curiosity, fatigue=Needs.Fatigue;
         turnAt=.63+.74*random.NextDouble();
         turnBack=random.NextDouble()<.28+.34*curiosity;
@@ -166,59 +175,80 @@ internal sealed partial class LocalLife
                 detail=faces.Cached(11);
                 span=.64+.6*random.NextDouble();
                 duration=intro+span+.28+random.NextDouble()*.84;
-                ChooseReply(faces,changed||curiosity>.69?Greeting.Flustered:content,.83);
+                if(!automatic)ChooseReply(faces,changed||curiosity>.69?Greeting.Flustered:content,.83);
+                else if(changed)ChooseReply(faces,Greeting.Flustered,.24);
                 break;
             case BreakPose.Sprawl:
                 locked=true;
                 detail=faces.Cached(4);
                 duration=intro+2.25+2.4*fatigue+random.NextDouble()*1.9;
-                ChooseReply(faces,Greeting.Smile,.50);
+                if(!automatic)ChooseReply(faces,Greeting.Smile,.50);
                 break;
             case BreakPose.Restore:
                 locked=true;
-                detail=faces.Cached(10);
+                detail=faces.Cached(automatic?11:10);
+                if(automatic)lookRight=actor.FacingRight;
                 span=.87+.58*random.NextDouble();
                 duration=intro+span+.27+random.NextDouble()*.5;
-                ChooseReply(faces,content,.91);
+                if(!automatic)ChooseReply(faces,content,.91);
                 break;
             case BreakPose.Nap:
+                // Choose once. Never paint a dream over the ordinary prone pose,
+                // even in manual mode or when only one sleep face is available.
+                if(faces.Rest.SleepFaces.PickNap(faces.Rest,random) is not
+                    {Fallback:false,Frame:{Walkable:true,Art:4} sleeper} closed ||
+                    !SleepFaces.IsSleeping(sleeper))break;
                 locked=true;
-                detail=faces.Rest.ProneEyes[1] is { Frame:{IsSample:true} } closed
-                    ? [closed]:faces.Cached(4);
+                detail=[closed];
+                sleepingBody=sleeper;
                 dreamShown=false;
                 var memory=Recollection(actor,now);
-                if(PickDream(faces,actor.Space.Plan.Mode,memory) is {} story)
-                    dream.Begin(detail[0].Frame!,story);
-                duration=intro+3.35+random.NextDouble()*1.85+fatigue;
+                if(PickDream(faces,actor.Space.Plan.Mode,memory,actor,now) is {} story)
+                {
+                    plannedNap=story[0].Motion.Id;
+                    dream.Begin(sleeper,story);
+                }
+                duration=intro+Math.Max(NapMinimum,3.35+random.NextDouble()*1.85+fatigue);
                 dreamCooldown=6+random.Next(6);
-                ChooseReply(faces,random.NextDouble()<.32?Greeting.Flustered:Greeting.Smile,.82);
+                if(!automatic)ChooseReply(faces,random.NextDouble()<.32?Greeting.Flustered:Greeting.Smile,.82);
                 break;
             case BreakPose.Sit:
-                if(!afterSwing)ChooseReply(faces,content,lively?.5:.3);
+                if(!afterSwing)ChooseReply(faces,content,automatic?.10:lively?.5:.3);
                 break;
             case BreakPose.Tap:
-                if(Usable(faces.Cached(11)) && random.NextDouble()<.38+.46*curiosity)
+                if(automatic && gestures![0].Motion.Id==12)lead=faces.Cached(4)[0].Frame;
+                else if(Usable(faces.Cached(11)) && random.NextDouble()<.38+.46*curiosity)
                     lead=faces.Cached(11)[0].Frame;
-                ChooseReply(faces,random.NextDouble()<.42+.28*curiosity?Greeting.Flustered:content,.85);
+                if(!automatic)ChooseReply(faces,random.NextDouble()<.42+.28*curiosity?Greeting.Flustered:content,.85);
+                else if(taps==1)ChooseReply(faces,Greeting.Flustered,.18);
                 break;
             case BreakPose.Swing:
                 ChooseReply(faces,content,lively?.74:.46);
                 break;
             case BreakPose.Fidget:
-                ChooseReply(faces,content,.41);
+                if(!automatic)ChooseReply(faces,content,.41);
                 break;
             case BreakPose.Look:
                 if(nearFrame)lookRight=frameOnRight;
-                ChooseReply(faces,changed||atEdge?Greeting.Flustered:content,changed?.74:.38);
+                if(!automatic)ChooseReply(faces,changed||atEdge?Greeting.Flustered:content,changed?.74:.38);
+                else if(atEdge) {
+                    tapTarget=observed;
+                    if(changed)ChooseReply(faces,Greeting.Flustered,.16);
+                }
                 break;
             case BreakPose.Stand:
-                if(Usable(faces.Cached(1)) && random.NextDouble()<.72)detail=faces.Cached(1);
+                if((!automatic || atEdge) && Usable(faces.Cached(1)) && random.NextDouble()<.72) {
+                    detail=faces.Cached(1);
+                    if(automatic) {tapTarget=observed;lookRight=frameOnRight;}
+                }
                 break;
         }
         if(lead!=null) {
             leadEnd=.38+.36*random.NextDouble();
             intro+=leadEnd;
             duration+=leadEnd;
+            // Remain prone going into the low reach, without a standing frame.
+            if(automatic && lead.Art==4)leadEnd=intro;
         }
         if(chosen is BreakPose.Swing or BreakPose.Tap) {
             beat=span+.14+.2*random.NextDouble();
@@ -254,7 +284,8 @@ internal sealed partial class LocalLife
             double available=duration-intro-(kind switch {
                 BreakPose.Swing or BreakPose.Tap=>span+beat*(taps-1)+.13,
                 BreakPose.Inspect or BreakPose.Restore=>span+tail,
-                BreakPose.Sit or BreakPose.Nap or BreakPose.Sprawl=>1.6+tail,
+                BreakPose.Nap=>NapMinimum,
+                BreakPose.Sit or BreakPose.Sprawl=>1.6+tail,
                 BreakPose.Fidget=>.84,
                 _=>.32
             });
@@ -269,14 +300,11 @@ internal sealed partial class LocalLife
         var facing=pose with {Right=lookRight};
         if(Current==BreakPose.Nap) {
             var basePose=detail[0].Frame;
-            var bubble=t>.50 && left>.66 ? dream.Picture((t-.50)*animation) : null;
-            if(bubble!=null && !dreamShown) {
-                // A nap interrupted before the bubble appears consumes no history or budget.
-                dreamShown=true;
-                priorDream=lastDream;
-                lastDream=bubble.DreamArt;
-                dreamGoal=Math.Min(DreamMotions.Length,dreamGoal+1);
+            if(basePose==null || basePose!=sleepingBody || detail[0].Fallback || !SleepFaces.IsSleeping(basePose)) {
+                EndNap();
+                return null;
             }
+            var bubble=t>DreamStart && left>WakeBuffer && t<DreamEnd ? dream.Picture(t-DreamStart,animation) : null;
             return new(x,0,facing,bubble??basePose,false,true);
         }
         if(Current is BreakPose.Inspect or BreakPose.Restore && t>=span)return null;

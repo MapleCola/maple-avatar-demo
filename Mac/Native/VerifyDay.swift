@@ -94,6 +94,12 @@ extension Inspection {
         let rect=CGRect(x:max(work.minX,min(point.x-old.width/2,work.maxX-old.width)),
                         y:max(work.minY,min(point.y-old.height/2,work.maxY-old.height)),
                         width:old.width,height:old.height)
+        mouse(.leftMouseDown,point)
+        let captured=layer.sprite.held
+        refresh(flip(rect,top),point)
+        mouse(.rightMouseDown,point)
+        dayExpect(captured && !layer.sprite.held && !a.quickTasks.isVisible,
+                  "a right-click cancels an existing grip even when its pixel has just been covered")
         refresh(flip(rect,top),point)
         let covered=a.desktop.gameCover.contains(where:{$0.contains(point)}) &&
             a.desktop.clipScene.windows.contains(where:{$0.id==window.windowNumber && !$0.game}) &&
@@ -357,8 +363,31 @@ extension Inspection {
             menu();choose(.boss)
             dayExpect(day.target?.token.id==second,"Maple target is independent of focused window")
         case 10:
-            menu();choose(.hunt)
-            dayExpect(day.target?.token.id==second,"hunt uses only Maple")
+            // Two independent mock game windows have the same owner. Moving
+            // the other one forward must not change the boss/hunt binding.
+            a.desktop.qaGameWindows=[first,second]
+            lake.orderFrontRegardless()
+            menu()
+            hills.orderOut(nil)
+            dayExpect(!day.choose(.hunt) && day.mode == .boss && day.pinned?.id==second && day.target==nil,
+                      "missing boss window cannot redirect hunt to a sibling")
+            show(hills,other)
+            lake.orderFrontRegardless()
+            choose(.hunt)
+            dayExpect(day.target?.token.id==second,"hunt keeps boss window behind a different game")
+            // Inject only owner evidence into a copy of the inventory. No
+            // unrelated process is opened, inspected or used as a fixture.
+            var duplicate=a.desktop
+            duplicate.observeActivityOwner(second,0)
+            duplicate.observeActivityOwner(first,getpid()+1)
+            dayExpect(!duplicate.replacedActivity,"unknown owner and a different ID are inconclusive")
+            duplicate.observeActivityOwner(second,getpid()+1)
+            day.observe(duplicate,now:CACurrentMediaTime())
+            day.observe(a.desktop,now:CACurrentMediaTime())
+            dayExpect(day.mode == .hunt && day.target==nil && day.pinned==nil &&
+                      a.desktop.clipScene.activity==nil && a.desktop.gameCover.contains(other),
+                      "retired owner cannot resume and independent game protection survives")
+            a.desktop.qaGameWindows=[second]
         case 11:
             menu();choose(.work)
             dayExpect(day.target==nil && day.pinned==nil && a.desktop.clipScene.activity==nil &&

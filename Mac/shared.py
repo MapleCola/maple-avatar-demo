@@ -4,7 +4,7 @@ import sys,shutil
 src=Path('../Windows')
 out=Path(sys.argv[1])
 out.mkdir(exist_ok=True,parents=True)
-for name in 'ActivityPlan Cottage DeviceEmoji Checklist CornerRest CornerMeeting Climb ClimbFrames DirectDrag DragPlacement Excursion FavoritePlace FrameRoute GripFaces GroupRest HomeRoom HouseVisit IndoorPortrait IndoorWalk LedgeRepeat HomeResponse Homework Intensity LocalLife LifeScenes Dream Thought Motivation Meeting MapleMeeting MotionTempo MotionV4 NapSpacing Nexon Pets Playback Preferences Presence PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit UserPace VisibleEdges WalkGoals PopupLift WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames'.split():
+for name in 'ActivityPlan Attention Cottage DeviceEmoji Checklist CornerRest CornerMeeting Climb ClimbFrames DirectDrag DragPlacement Excursion FavoritePlace FrameRoute GripFaces GroupRest HomeRoom HouseVisit LedgeFriends PointerPlay FriendlyRound IndoorPortrait IndoorWalk LedgeRepeat HomeResponse Homework Intensity LocalLife LifeScenes Dream SleepFaces DreamContent DreamItems PartnerStories StorySources StoryFeed Thought Motivation Meeting MapleMeeting MotionTempo MotionV4 NapSpacing Nexon Pets Playback Preferences Presence PetUpdate Rest RoutePicker Sample Schedule SpriteLayout Transit UserPace WorkContext VisibleEdges WalkGoals PopupLift WalkMotion WalkPolicy WalkTrack Desktop ClimbGuide Frames Workday IndividualRest TargetView VideoAudience FriendGesture GameOuting FriendExchange FreeSpace IconTile GrowthHistory Conversation OutfitSource Wardrobe OutfitNotice PartnerReplies DisplayWalk ManualControl ManualMotion'.split():
     f=name+'.cs'
     t=(src/f).read_text()
     if name=='Desktop':

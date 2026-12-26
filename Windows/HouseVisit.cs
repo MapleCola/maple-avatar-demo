@@ -37,9 +37,12 @@ internal sealed partial class MeetingSpace
 
 internal sealed partial class Walker
 {
+    // Shared only for decisions in this walk cycle. Detach/Reset releases it.
+    private Scene? groupScene;
+    private const double VisitWindow=16;
     private double visitDeadline;
     internal bool HeadingHome=>visitDeadline>0;
-    internal bool CanVisit=>Ready && !Idle && !InTransit && !InHome && !Touching &&
+    internal bool CanVisit=>Ready && !LedgeEngaged && !PlayingPointer && !Idle && !InTransit && !InHome && !Touching &&
         !PointerDown && !FinishingDrop && !AwaitingLanding && !Occluded && !PassingBehind &&
         CanWalk && options.Lifestyle!=Intensity.Off && frames.Seat!=null && !Life.Busy &&
         !space.IsReacting(this) && !Approach.HasValue && !Booking.HasValue && !Rail.HasValue &&
@@ -49,6 +52,13 @@ internal sealed partial class Walker
     {
         double door=Route.Clamp(HomeRoom.Door(house,X));
         if(AtDoor(house,door))return true;
+        if(WalkThrough)
+        {
+            // In an automatic walk the first friend in a row is not the
+            // only one who can reach the house. Keep the actual time limit.
+            var path=WalkTrack.Place(Route.FloorArea,LedgeBody,Lane,out _,space.Registered==1,SizePercent);
+            return Math.Abs(door-X)<VisitWindow*MotionV4.Rate(SpeedPercent)*path.TravelScale;
+        }
         foreach(var p in new Passage.Neighbours(this))
         {
             if(p.InHome || p.InTransit || !Route.Aligned(p.Route))continue;
@@ -60,7 +70,7 @@ internal sealed partial class Walker
 
     // Two large walkers on opposite sides of a narrow house can touch
     // before either centre reaches the inset. Let one take the last step
-    // as part of shrinking through the door. EnterRoom serializes it.
+    // as part of crossing the threshold. EnterRoom serializes it.
     private bool AtDoor(Rect house,double goal)
     {
         double distance=Math.Abs(goal-X);
@@ -88,12 +98,13 @@ internal sealed partial class Walker
     {
         var house=HomeRoom.Bounds(space.Plan,Route.FloorArea);
         if(VisibleSeats(scene,house,now)==0)return false;
-        visitDeadline=now+16;
+        visitDeadline=now+VisitWindow;
         return true;
     }
 
     internal void UpdateHouseVisit(Scene scene,bool suspended,double now)
     {
+        groupScene=scene;
         var plan=space.Plan;
         if(!plan.Automatic || plan.Mode!=DayMode.Free || !plan.HomeVisible ||
            plan.HomeScreen!=Route.Platform.Work || suspended || space.Moving ||
@@ -186,16 +197,17 @@ internal sealed partial class Walker
     }
 
     // The first arrivals would otherwise walk straight into a later
-    // landing. Release only this small group together, never floor peers.
+    // landing. Only synchronize a mode change. A visitor with a separate
+    // clock can resume walking as soon as both feet touch the floor.
     private double landedAt=double.NaN;
     private bool ArrivingTogether(double now)
     {
-        if(RoomLost || space.Plan.Mode!=DayMode.Free || elapsed>=period+1.8)return false;
+        if(guestSeconds>0 || RoomLost || space.Plan.Mode!=DayMode.Free || elapsed>=period+1.8)return false;
         if(double.IsFinite(landedAt))return now<=landedAt;
         bool pair=false;
         foreach(var p in new Passage.Neighbours(this))
         {
-            if(p.roomWork!=roomWork)continue;
+            if(p.roomWork!=roomWork || p.guestSeconds>0)continue;
             if(p.indoors==IndoorPhase.Down)return true;
             if(p.indoors!=IndoorPhase.Exit)continue;
             if(p.elapsed<p.period)return true;
@@ -206,7 +218,7 @@ internal sealed partial class Walker
         // early in this frame cannot steal the first step of a later one.
         landedAt=now;
         foreach(var p in new Passage.Neighbours(this))
-            if(p.roomWork==roomWork && p.indoors==IndoorPhase.Exit)p.landedAt=now;
+            if(p.roomWork==roomWork && p.guestSeconds==0 && p.indoors==IndoorPhase.Exit)p.landedAt=now;
         return true;
     }
 }

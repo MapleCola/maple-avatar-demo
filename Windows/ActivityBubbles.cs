@@ -13,16 +13,16 @@ internal readonly record struct ActivityBubble(string Symbol, string Label, stri
 
     internal static readonly ActivityBubble[] Main =
     [
-        new("🎮", "게임할 거야", "고른 창을 가리지 않아요", DayMode.Game),
-        new("📺", "유튜브 볼 거야", "영상 창을 가리지 않아요", DayMode.Video),
-        new("💼", "일할 거야", "집 근처에서 조용히 지내요", DayMode.Work),
+        new("🎮", "게임할 거야", "고른 창 밖에서 산책하거나 게임을 구경해요", DayMode.Game),
+        new("📺", "유튜브 볼 거야", "영상 창을 구경하다 다 가려지면 쉬거나 놀아요", DayMode.Video),
+        new("💼", "일할 거야", "작업 창 밖에 자리를 잡고 틈틈이 움직여요", DayMode.Work),
         new("🍁", "메이플 할 거야", "보스와 재획 중 골라 주세요", null),
-        new("😴", "나 쉴 거야", "천천히 집으로 돌아가요", DayMode.Rest)
+        new("😴", "나 쉴 거야", "집 안이나 바깥에서 각자 쉬어요", DayMode.Rest)
     ];
     internal static readonly ActivityBubble[] Maple =
     [
-        new("🐉", "보스", "게임 밖에서 조용히 응원해요", DayMode.Boss),
-        new("💰", "재획", "게임 밖에서 뛰놀며 오래 어울려요", DayMode.Hunt)
+        new("🐉", "보스", "게임 창에서 조금 떨어져 조용히 구경해요", DayMode.Boss),
+        new("💰", "재획", "게임 창 밖에서 자유롭게 뛰놀아요", DayMode.Hunt)
     ];
     internal static string Description(DayMode mode)
     {
@@ -167,9 +167,11 @@ internal sealed record ActivityBubbles(Rect Frame, Size Canvas, Rect LeftTools, 
         double floor=Math.Min(room.Bottom,sprite.Bottom+Side*dpi/2);
         double best=double.PositiveInfinity;
         ActivityBubbles? choice=null;
-        const double tools=Tool+Gap+Pair;
+        // Main has Tasks + Together on the left, Maple still only needs Back.
+        double leftSpan=maple ? Tool : Pair;
+        double tools=leftSpan+Gap+Pair;
         static Rect Button(double x,double y) => new(x,y,Side,Side);
-        static Rect Left(double x,double y) => new(x,y,Tool,Tool);
+        Rect Left(double x,double y) => new(x,y,leftSpan,Tool);
         static Rect Right(double x,double y) => new(x,y,Pair,Tool);
         double Extra(double width) => !issue ? 0 : width < 152 ? 108 : width < 235 ? 64 : 48;
 
@@ -235,7 +237,7 @@ internal sealed record ActivityBubbles(Rect Frame, Size Canvas, Rect LeftTools, 
             double trim=Math.Min(tab,crown);
             crown-=trim; feet-=trim; ears-=trim; tab-=trim;
             Try(cx-mid*s,floor-(feet+Side)*s,s,mid*2,feet+Side,
-                Left(mid-Side/2-Tool,tab),Right(mid+Side/2,tab),
+                Left(mid-Side/2-leftSpan,tab),Right(mid+Side/2,tab),
                 [Button(mid-Side/2,crown),Button(0,ears),Button(2*earReach,ears),
                  Button(mid-footReach-Side/2,feet),Button(mid+footReach-Side/2,feet)],0);
 
@@ -252,7 +254,7 @@ internal sealed record ActivityBubbles(Rect Frame, Size Canvas, Rect LeftTools, 
                 var one=Button(X(tools+Gap),0);
                 double t=mirror ? wide-tools : 0;
                 Try(mirror?sprite.Right-wide*s:sprite.Left,floor-(end+Side)*s,s,wide,end+Side,
-                    Left(t,0),Right(t+Tool+Gap,0),mirror ? [one,b,a,d,c] : [one,a,b,c,d],94);
+                    Left(t,0),Right(t+leftSpan+Gap,0),mirror ? [one,b,a,d,c] : [one,a,b,c,d],94);
             }
         }
 
@@ -263,7 +265,7 @@ internal sealed record ActivityBubbles(Rect Frame, Size Canvas, Rect LeftTools, 
             const double w=296, h=156;
             double s=Math.Min(dpi,Math.Min(room.Width/w,room.Height/(h+Extra(w))));
             Try(cx-140*s,floor-h*s,s,w,h,Left(8,0),Right(w-Pair,0),
-                [Button(104,0),Button(40,20),Button(168,20),Button(16,84),Button(192,84)],250);
+                [Button(104,0),Button(40,22),Button(168,22),Button(16,84),Button(192,84)],250);
         }
 
         // A narrow protected strip can fit a column or a row but not an arc.
@@ -279,13 +281,25 @@ internal sealed record ActivityBubbles(Rect Frame, Size Canvas, Rect LeftTools, 
                 var items=new Rect[n];
                 for (int i=0;i<n;i++)
                     items[i]=vertical ? Button((w-Side)/2,Tool+Gap+i*Pitch) : Button(Pair+Gap+i*Pitch,0);
-                Try(x,y,s,w,h,Left(0,0),vertical?Right(Tool+Gap,0):Right(0,Tool+Gap),items,rank);
+                Try(x,y,s,w,h,Left(0,0),vertical?Right(leftSpan+Gap,0):Right(0,Tool+Gap),items,rank);
             }
             Strip(cx-s*w/2,cy-s*h/2,320);
             Strip(sprite.Left-s*w,cy-s*h/2,330);
             Strip(sprite.Right,cy-s*h/2,330);
             Strip(cx-s*w/2,sprite.Top-s*h,330);
             Strip(cx-s*w/2,sprite.Bottom,330);
+        }
+        // A narrow vertical gap that used to fit the single Task button
+        // still fits both tools if the two pairs stack above the column.
+        if (!maple && room.Width<tools*dpi)
+        {
+            const double top=2*(Tool+Gap);
+            double height=top+Side+4*Pitch;
+            double s=Math.Min(dpi,Math.Min(room.Width/Side,room.Height/(height+Extra(Side))));
+            var column=new Rect[n];
+            for (int i=0;i<n;i++) column[i]=Button(0,top+i*Pitch);
+            Try(cx-s*Side/2,cy-s*height/2,s,Side,height,
+                Left((Side-Pair)/2,0),Right((Side-Pair)/2,Tool+Gap),column,355);
         }
         cost=best;
         return choice;

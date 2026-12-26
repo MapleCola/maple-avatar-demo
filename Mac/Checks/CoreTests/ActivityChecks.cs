@@ -53,8 +53,9 @@ internal static partial class Checks
             {
                 first.Configure(six,false,false);
                 Check(first.Pets.Count==6 && first.Pets.All(p=>p.Actor.SizePercent==80 && p.Actor.SpeedPercent==100)
-                    && first.Space.Plan.HomePercent==100,
-                    "all six start at 80 percent outdoors with independent 100 percent speed and home size");
+                    && first.Space.Plan.HomePercent==100 && first.Space.Plan.UseFaceEmotes
+                    && first.Pets.All(p=>p.Actor.Trait==Temper.Steady),
+                    "all six start at 80 percent, common baseline, independent needs and cached face emotes");
                 first.SetGlobalAppearance(100,100,100,false);
                 first.Configure(six.Reverse().ToArray(),false,false);
                 Check(first.Pets.All(p=>p.Actor.SizePercent==100),
@@ -74,7 +75,10 @@ internal static partial class Checks
             legacy.Save();
             var settings=new Preferences(file);
             Check(settings.SpeedPercent==85 && settings.SizePercent==55 && settings.HomePercent==100 &&
-                !settings.UseFaceEmotes,"global settings adopt matching old values and start with device emoji");
+                settings.UseFaceEmotes,"migrate matching values and prefer portraits when there was no emoji preference");
+            settings.SetGlobalAppearance(85,55,100,false);
+            settings.Save();
+            Check(!new Preferences(file).UseFaceEmotes,"an explicit device emoji choice survives reopening the file");
             legacy.Speed(b,115);
             legacy.Save();
             var mixed=new Preferences(file);

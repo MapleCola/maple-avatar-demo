@@ -34,7 +34,9 @@ struct PartnerOrder {
             if frame[k+17] != 0 {pairs |= bit}
             if pet.sprite.held || frame[k+18]==6 {held |= bit}
         }
-        if pairs==0 && original.isEmpty {return 0}
+        // A rear walker can be grabbed directly during a normal crossing.
+        // Capture its original order even if nobody is greeting.
+        if pairs==0 && held==0 && original.isEmpty {return 0}
         let signature=visible | (pairs << 6) | (held << 12)
         if signature==previous {return 0}
         if visible.nonzeroBitCount<2 {

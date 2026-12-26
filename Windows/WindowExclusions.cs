@@ -18,7 +18,7 @@ internal static class WindowExclusions
     private static Dictionary<nint,uint> windows=new();
     // Cache only the decision, not process names, and bound it independently
     // of the number of windows ever seen during a long running session.
-    private static readonly Dictionary<uint,(long Until,CoverPolicy Policy)> cache=new();
+    private static readonly Dictionary<uint,(long Until,CoverPolicy Policy,bool Named)> cache=new();
     public static int Revision { get; private set; }
 
     public static void Apply(bool blockMaple,IEnumerable<string> appKeys,IEnumerable<long> windowIds)
@@ -77,27 +77,53 @@ internal static class WindowExclusions
         return 0;
     }
 
-    internal static CoverPolicy Classify(nint h,uint pid) =>
-        pid==0 ? default : Lookup(pid).ForOwner(pid,SelectedOwner(h,pid));
+    // Only on a truncated scan. Take a copy because observing a recycled
+    // handle invalidates its saved owner, including during enumeration.
+    internal static IEnumerable<(nint Id,uint Owner)> MissingSelections(IReadOnlyList<CoverWindow> listed)
+    {
+        if(windows.Count==0)yield break;
+        foreach(var (id,owner) in new List<KeyValuePair<nint,uint>>(windows))
+        {
+            if(owner==0)continue;
+            int i=0;
+            while(i<listed.Count && listed[i].Id!=id)i++;
+            if(i<listed.Count)continue;
+            uint live=WindowsSource.Owner(id);
+            if(live!=0 && SelectedOwner(id,live)==live)yield return (id,live);
+        }
+    }
 
-    internal static bool Blocks(nint h,uint pid)
+    internal static CoverPolicy Classify(nint h,uint pid,Action<WorkKind>? foreground=null) =>
+        pid==0 ? default : Lookup(pid,foreground).ForOwner(pid,SelectedOwner(h,pid));
+
+    internal static bool Blocks(nint h,uint pid,Action<WorkKind>? foreground=null)
     {
         if (pid==0) return false;
         if (SelectedOwner(h,pid)==pid) return true;
-        return (blockGame || apps.Count!=0) && Lookup(pid).Blocks(blockGame);
+        return (blockGame || apps.Count!=0) && Lookup(pid,foreground).Blocks(blockGame);
     }
 
     // Window coverage is unconditional. The checkbox controls climbing only.
     internal static bool IsMapleOwner(uint pid) => pid!=0 && Lookup(pid).Game;
 
-    private static CoverPolicy Lookup(uint pid)
+    // A successful protection lookup for a background process has no work
+    // category. Read only the owner now verified in front, leaving the
+    // existing protection policy and its failed-lookup backoff untouched.
+    internal static WorkKind FocusedWork(uint pid) =>
+        cache.TryGetValue(pid,out var result) && result.Named
+            ? WorkContext.Windows(FileName(pid)) : WorkKind.Unknown;
+
+    private static CoverPolicy Lookup(uint pid,Action<WorkKind>? foreground=null)
     {
         long now=Environment.TickCount64;
         if (cache.TryGetValue(pid,out var result) && now<result.Until) return result.Policy;
         var name=FileName(pid);
+        // Reuse the protection lookup on a cache miss. Do not classify
+        // background apps or retain their names or work kinds.
+        if (foreground!=null) foreground(WorkContext.Windows(name));
         if (cache.Count>=WindowBand.MaxHandles) cache.Clear();
         var policy=AppPolicy(name);
-        cache[pid]=(now+(name.Length==0?500:2000),policy);
+        cache[pid]=(now+(name.Length==0?500:2000),policy,name.Length!=0);
         return policy;
     }
 

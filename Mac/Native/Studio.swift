@@ -101,7 +101,7 @@ struct WalkControl:View{
             HStack(spacing:20){
                 Toggle("클릭과 드래그",isOn:Binding(get:{m.info.drag},set:{v in
                     m.engine.send(14,[v ? 1:0]);m.refresh()
-                })).help("끄면 캐릭터 위의 마우스 입력을 아래 창으로 보냅니다")
+                })).help("끄면 캐릭터를 클릭해도 아래 창으로 전달돼요. 활동 메뉴를 열려면 다시 켜세요.")
                 Toggle("트레이 이동 알림",isOn:Binding(get:{m.info.trayNotice},set:{v in
                     m.engine.send(24,[v ? 1:0]);m.refresh()
                 }))
@@ -110,7 +110,7 @@ struct WalkControl:View{
                 Toggle("자동 업데이트",isOn:Binding(get:{m.info.autoUpdate},set:m.setAutoUpdate))
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("automatic-update")
-                Text("켜면 실행할 때 새 버전을 설치하고 다시 시작해요.")
+                Text("켜면 다음 실행부터 새 버전이 있을 때 설치하고 다시 시작해요.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal:false,vertical:true)
             }
@@ -123,10 +123,11 @@ private struct HomeLocation<SizeControl:View>:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("집").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("단풍나무 쉼터").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Toggle("집 표시",isOn:Binding(get:{day.homeVisible},set:{day.setHomeVisible($0)}))
                     .accessibilityIdentifier("home-visible")
+                    .help("집을 숨겨도 휴식 중에는 각자 바깥에서 쉬어요.")
             }
             sizeControl()
             HStack {
@@ -151,13 +152,14 @@ struct Gallery:View{
             ScrollViewReader{proxy in
                 ScrollView{
                     LazyVStack(alignment:.leading,spacing:1){
-                        ForEach(m.info.motions.indices,id:\.self){i in
-                            Button{m.engine.send(18,[Double(i)])} label:{
-                                HStack{Text(String(format:"%02d",i)).foregroundStyle(.secondary).font(.caption.monospacedDigit());Text(m.info.motions[i]).lineLimit(1);Spacer()}.frame(height:26).padding(.horizontal,5).contentShape(Rectangle())
+                        ForEach(m.galleryIDs,id:\.self){i in
+                            Button{m.chooseMotion(i)} label:{
+                                HStack{Text(String(format:"A%02d",i)).foregroundStyle(.secondary).font(.caption.monospacedDigit());Text(m.info.motions[i]).lineLimit(1);Spacer()}.frame(height:26).padding(.horizontal,5).contentShape(Rectangle())
                             }.buttonStyle(.plain).id(i).background(RoundedRectangle(cornerRadius:5).fill(i==m.motion ? teal.opacity(0.17):.clear))
+                            .accessibilityAddTraits(i==m.motion ? .isSelected:[])
                         }
                     }
-                }.frame(width:183).onChange(of:m.motion){_,v in if m.playing {proxy.scrollTo(v,anchor:.center)}}
+                }.frame(width:183).onChange(of:m.motion,initial:true){_,v in proxy.scrollTo(v)}
             }
             VStack(spacing:13){
                 ZStack {
@@ -165,26 +167,24 @@ struct Gallery:View{
                     if let img=m.texture {Image(decorative:img,scale:1).interpolation(.none).scaleEffect(m.previewFactor).frame(width:256,height:224)}
                     else if m.pet.loading{ProgressView()}else{Text("그림 없음")}
                 }.frame(maxWidth:.infinity).frame(height:244).clipped()
-                Text(m.info.motions[m.motion]).font(.headline)
+                HStack(spacing:9){
+                    Text(String(format:"A%02d.%d",m.motion,m.index)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(m.info.motions[m.motion]).font(.headline)
+                }.lineLimit(1)
                 HStack{
                     ForEach(0..<m.info.counts[m.motion],id:\.self){i in
                         Button("\(i+1)"){m.engine.send(18,[-2,Double(i)])}.foregroundStyle(m.index==i ? teal:.primary)
                     }
                 }
                 HStack(spacing:24){
-                    Button{m.engine.send(18,[Double((m.motion+41)%42)])}label:{Image(systemName:"backward.end.fill")}.help("이전 동작")
+                    Button{m.moveMotion(.left)}label:{Image(systemName:"backward.end.fill")}.help("이전 동작")
                     Button{m.engine.send(18,[-1])}label:{Image(systemName:m.playing ? "pause.circle.fill":"play.circle.fill").font(.title)}.keyboardShortcut(.space,modifiers:[])
-                    Button{m.engine.send(18,[Double((m.motion+1)%42)])}label:{Image(systemName:"forward.end.fill")}.help("다음 동작")
+                    Button{m.moveMotion(.right)}label:{Image(systemName:"forward.end.fill")}.help("다음 동작")
                 }.buttonStyle(.plain)
-                Text("동작 42종   ·   그림 \(m.pet.loaded)/113장").font(.caption).foregroundStyle(.secondary)
+                Text("선택 \(m.galleryIDs.count)종 \(m.gallerySlots)칸   ·   원본 \(m.pet.loaded)/\(m.originalSlots)칸")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }.frame(width:274)
-        }.frame(maxHeight:.infinity).onMoveCommand{direction in
-            switch direction{
-            case .left,.up:m.engine.send(18,[Double((m.motion+41)%42)])
-            case .right,.down:m.engine.send(18,[Double((m.motion+1)%42)])
-            default:break
-            }
-        }
+        }.frame(maxHeight:.infinity).onMoveCommand {direction in m.moveMotion(direction)}
     }
 }
 final class AccessFields:ObservableObject {

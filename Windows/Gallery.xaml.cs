@@ -22,7 +22,10 @@ public partial class Gallery : Window
     internal Library Library => Active.Library;
     private readonly Stopwatch time = Stopwatch.StartNew();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(33) };
-    private readonly TextBlock[] alerts = new TextBlock[Motion.All.Length];
+    // Rows are contiguous, but the source library keeps its original API IDs.
+    private static readonly Motion[] GalleryMotions = Motion.All.Where(m => m.IsSelectable).ToArray();
+    private static readonly int GallerySlots = GalleryMotions.Sum(m => m.Count);
+    private readonly TextBlock[] alerts = new TextBlock[GalleryMotions.Length];
     private readonly Button[] thumbs = new Button[5];
     private readonly SpriteView[] previews = new SpriteView[5];
     private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0, 111, 98));
@@ -72,13 +75,14 @@ public partial class Gallery : Window
         var icon = BitmapSource.Create(70, 64, 96, 96, PixelFormats.Pbgra32, null, iconBytes, 70 * 4);
         icon.Freeze();
         Icon = icon;
-        foreach (var m in Motion.All)
+        for (int i = 0; i < GalleryMotions.Length; i++)
         {
+            var m = GalleryMotions[i];
             var row = new DockPanel { ToolTip = $"{m.Code}  {m.Official} · {m.Count}장" };
             var code = new TextBlock { Text = m.Code, FontFamily = new FontFamily("Consolas"), FontSize = 13,
                 Width = 34, Opacity = 0.9, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(code);
-            var alert = alerts[m.Id] = new TextBlock { FontWeight = FontWeights.Bold };
+            var alert = alerts[i] = new TextBlock { FontWeight = FontWeights.Bold };
             DockPanel.SetDock(alert, Dock.Right);
             row.Children.Add(alert);
             row.Children.Add(new TextBlock { Text = m.Name, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -308,16 +312,17 @@ public partial class Gallery : Window
         SettingsPage.MoveButton.IsChecked = group.Space.DirectDrag;
         SettingsPage.TrayAlerts.IsChecked = group.Settings.ShowTrayNotice;
         SaveWarning.Visibility = group.Settings.Saved ? Visibility.Collapsed : Visibility.Visible;
-        string? problem = Active.WalkError ?? failure ?? Active.ExpressionError ??
+        string? problem = Active.OutfitProblem ?? Active.WalkError ?? failure ?? Active.ExpressionError ??
             (Library.Failed > 0 ? "일부 동작을 받지 못했어요." : null);
         ProblemText.Text = problem;
         ProblemBar.Visibility = problem != null && page is StudioPage.Home or StudioPage.Motions
             ? Visibility.Visible : Visibility.Collapsed;
         foreach (var (pet, row, label, action, name, status) in cards)
         {
-            var error = pet.WalkError ?? pet.Failure;
+            var error = pet.OutfitProblem ?? pet.WalkError ?? pet.Failure;
             bool waiting = pet.BlockedByPresence && pet.WantsWalk;
-            var state = waiting ? "플레이 중 · 산책 대기" : pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
+            var state = waiting ? "플레이 중 · 산책 대기" : pet.OutfitProblem!=null ? "코디 만료" :
+                pet.Walking ? "산책 중" : pet.WantsWalk ? "준비 중" : error != null ? "오류" : "멈춤";
             var command = waiting ? "산책 대기 취소" : pet.Walking ? "산책 중지" : pet.WantsWalk ? "준비 취소" :
                 error != null ? "다시 시도" : "산책 시작";
             name.Text = pet.Spec.Name;
@@ -440,9 +445,10 @@ public partial class Gallery : Window
     {
         var n = Library.Loaded;
         Progress.Value = n + Library.Failed;
-        ProgressLabel.Text = failure != null ? $"조회 중단   {n} / {Motion.Total}장" :
-            Library.Failed > 0 ? $"{n} / {Motion.Total}장   ·   오류 {Library.Failed}장" :
-            n == Motion.Total ? $"동작 {Motion.All.Length}종  ·  그림 {n}/{Motion.Total}장" : $"불러오는 중   {n} / {Motion.Total}장";
+        string source = $"원본 {n}/{Motion.Total}칸";
+        ProgressLabel.Text = failure != null ? $"조회 중단   {source}" :
+            Library.Failed > 0 ? $"{source}   ·   오류 {Library.Failed}칸" :
+            n == Motion.Total ? $"선택 {GalleryMotions.Length}종 {GallerySlots}칸   ·   {source}" : $"불러오는 중   {source}";
         ProgressLabel.ToolTip = $"중복 그림 {Library.Duplicates}장";
     }
 
@@ -454,17 +460,18 @@ public partial class Gallery : Window
         if (page != StudioPage.Motions) return;
         var m = Player.Motion;
         Library.Display(m.Id);
-        if (List.SelectedIndex != m.Id)
+        int row = Array.IndexOf(GalleryMotions, m);
+        if (List.SelectedIndex != row)
         {
-            List.SelectedIndex = m.Id;
+            List.SelectedIndex = row;
             List.ScrollIntoView(List.SelectedItem);
         }
         Heading.Text = m.Name;
         Heading.ToolTip = $"{m.Code}   {m.Official}";
-        Count.Text = $"{m.Id + 1} / {Motion.All.Length}";
+        Count.Text = $"{row + 1} / {GalleryMotions.Length}";
         if (Library.Failed > 0 || alerts.Any(a => a.Text == "!"))
             for (int i = 0; i < alerts.Length; i++)
-                alerts[i].Text = Library.Groups[i].Any(s => s.Error != null) ? "!" : "";
+                alerts[i].Text = Library.Groups[GalleryMotions[i].Id].Any(s => s.Error != null) ? "!" : "";
         var group = Library.Groups[m.Id];
         var extent = Frame.Union(group.Select(s => s.Frame).OfType<Frame>());
         for (int i = 0; i < thumbs.Length; i++)
@@ -511,10 +518,16 @@ public partial class Gallery : Window
 
     private void ListSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (List.SelectedIndex >= 0 && List.SelectedIndex != Player.Current) Select(List.SelectedIndex);
+        int row = List.SelectedIndex;
+        if (row >= 0 && GalleryMotions[row].Id != Player.Current) Select(GalleryMotions[row].Id);
     }
-    private void Previous(object sender, RoutedEventArgs e) => Select(Player.Current - 1);
-    private void Next(object sender, RoutedEventArgs e) => Select(Player.Current + 1);
+    private void StepMotion(int direction)
+    {
+        int row = Array.IndexOf(GalleryMotions, Player.Motion);
+        Select(GalleryMotions[(row + direction + GalleryMotions.Length) % GalleryMotions.Length].Id);
+    }
+    private void Previous(object sender, RoutedEventArgs e) => StepMotion(-1);
+    private void Next(object sender, RoutedEventArgs e) => StepMotion(1);
     private void TogglePlay(object sender, RoutedEventArgs e)
     {
         if (failure != null && !Ready)
@@ -543,7 +556,7 @@ public partial class Gallery : Window
         e.Handled = true;
     }
 
-    private void Retry(object sender, RoutedEventArgs e) => Active.Retry();
+    private void Retry(object sender, RoutedEventArgs e) => Active.RetryFromPanel();
 
     private void ToggleWalk(object sender, RoutedEventArgs e) => SetAll(!group.Pets.All(p => p.WantsWalk));
 

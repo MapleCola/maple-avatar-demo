@@ -3,6 +3,11 @@ using System.Windows;
 
 namespace Avatar;
 
+internal sealed partial class Walker
+{
+    internal HomeRoom.Silhouette RoomOutfit=>frames.Rest.IndoorBounds();
+}
+
 // Coordinates in the room artwork are logical units. One source pixel is
 // two units. The floor contacts are shared by the art and both walk engines.
 internal static class HomeRoom
@@ -40,9 +45,64 @@ internal static class HomeRoom
         return new(side<0 ? work.Left+inset : work.Right-w-inset,work.Bottom-h,w,h);
     }
 
+    internal readonly record struct Silhouette(int Radius,int Above,int ProneBelow,int? SeatBelow)
+    {
+        internal Silhouette Include(Frame frame)
+        {
+            var b=frame.Bounds;
+            int below=b.Y+b.Height-200;
+            return new(Math.Max(Radius,Math.Max(150-b.X,b.X+b.Width-150)),
+                Math.Max(Above,200-b.Y),frame.Art==4 ? Math.Max(ProneBelow,below):ProneBelow,
+                frame.Art==7 ? Math.Max(SeatBelow??0,below):SeatBelow);
+        }
+    }
+
+    // Project the requested position first. An outfit can extend outside the
+    // little shelter, but it must not push a seated sprite off this display.
+    // Move the panel and its seats as a unit, without editing HomeOffset.
+    internal static Rect Panel(ActivityPlan? plan,DesktopArea floor,int side,Point? proposal=null)
+    {
+        var room=Frame(floor,side,plan?.HomePercent??100,proposal??plan?.HomeOffset);
+        if(room.IsEmpty || plan?.HomeGroup is not {} group)return room;
+        double radius=0,above=0,below=0;
+        for(int i=0;i<MeetingSpace.MaxPets;i++)
+        {
+            if(group.At(i) is not {} actor || actor.Options.Lifestyle==Intensity.Off)continue;
+            var b=actor.RoomOutfit;
+            if(b.Radius==0)continue;
+            double scale=WalkTrack.Place(floor.Floor,actor.LedgeBody,i,out _,group.Registered==1,actor.SizePercent).Scale;
+            radius=Math.Max(radius,Math.Ceiling(b.Radius*scale));
+            above=Math.Max(above,Math.Ceiling(b.Above*scale)+4);
+            below=Math.Max(below,Math.Ceiling(b.ProneBelow*scale));
+            if(b.SeatBelow is {} overhang)
+                below=Math.Max(below,Math.Ceiling(overhang*scale)+MotionV4.Pixel(MotionV4.Seat*scale));
+        }
+        if(radius==0)return room;
+        var work=floor.Work;
+        // Seats can be reassigned. Reserve both directions at every seat
+        // before a drop, so the accepted target cannot move on arrival.
+        double left=work.Left-room.Left,right=work.Right-room.Right;
+        double top=work.Top-room.Top,bottom=work.Bottom-room.Bottom;
+        for(int i=0;i<Seats;i++)
+        {
+            var seat=Seat(room,i);
+            double x=MotionV4.Pixel(seat.X),y=MotionV4.Pixel(seat.Y);
+            left=Math.Max(left,Math.Ceiling(work.Left+radius-x));
+            right=Math.Min(right,Math.Floor(work.Right-radius-x));
+            top=Math.Max(top,Math.Ceiling(work.Top+above-y));
+            bottom=Math.Min(bottom,Math.Floor(work.Bottom-below-y));
+        }
+        // If even the combined silhouettes exceed a very small desktop,
+        // share the shortage, keeping the panel completely on its display.
+        static double Shift(double lo,double hi,double start,double end) =>
+            lo<=hi ? Math.Clamp(0,lo,hi):Math.Clamp(Math.Round((lo+hi)/2),start,Math.Max(start,end));
+        return new(room.Left+Shift(left,right,work.Left-room.Left,work.Right-room.Right),
+                   room.Top+Shift(top,bottom,work.Top-room.Top,work.Bottom-room.Bottom),room.Width,room.Height);
+    }
+
     internal static Rect Bounds(ActivityPlan plan,DesktopArea floor) =>
         !plan.HomeVisible || plan.HomeScreen is {} home && (home.IsEmpty || home!=floor.Work)
-            ? Rect.Empty:Frame(floor,plan.HomeSide,plan.HomePercent,plan.HomeOffset);
+            ? Rect.Empty:Panel(plan,floor,plan.HomeSide);
     internal static double Unit(Rect room)=>room.Width/Width;
 
     // Pointer coordinates address a screen pixel. Test that pixel's centre
@@ -64,19 +124,29 @@ internal static class HomeRoom
         return new(p.X-Radius*unit,p.Y-Above*unit,Radius*2*unit,(Above+Below)*unit);
     }
 
+    // Follow the painted ladder centre from the upper deck to the one below.
+    // Each rail has its own slope and the two ladders use opposite sides.
+    internal static int LadderColumn(int upper)=>Cottage.Rails[2*(upper-1)];
+    internal static int LadderRow(int upper)=>Cottage.Seats[4*upper+1];
+    internal static Point LadderEnd(Rect house,int upper,bool bottom)
+    {
+        if(upper<1 || upper>=Levels)throw new ArgumentOutOfRangeException(nameof(upper));
+        int x=bottom ? Cottage.Rails[2*(upper-1)+1]:LadderColumn(upper);
+        int y=LadderRow(bottom ? upper-1:upper);
+        return new(house.Left+x*house.Width/Cottage.Width,house.Top+y*house.Height/Cottage.Height);
+    }
+
     internal static double Door(Rect house,double x)
     {
         double inset=14*Unit(house);
         return Math.Clamp(x,house.Left+inset,house.Right-inset);
     }
 
-    // Count rows from the floor. Stagger every pair by six source pixels
-    // to leave a stairway and a clear silhouette for the back row.
+    // The cutaway and its occupants use the same source-pixel anchors.
     internal static Point Anchor(int seat)
     {
         if((uint)seat>=Seats)throw new ArgumentOutOfRangeException(nameof(seat));
-        int row=seat/2;
-        return new(104+12*row+104*(seat%2),326-104*row);
+        return new(2*Cottage.Seats[2*seat],2*Cottage.Seats[2*seat+1]);
     }
     internal static Point Seat(Rect room,int seat)
     {

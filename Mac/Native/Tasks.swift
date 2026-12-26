@@ -399,6 +399,7 @@ final class TaskPanel:NSPanel {
     private var monitor:Any?
     private(set) var menuState:ActivityMenu?
     private(set) var showingHomework=false
+    private(set) var partner:PartnerControls?
     private var requestedHomework=false
     private var lastPointer:CGPoint?
     #if QA
@@ -492,6 +493,8 @@ final class TaskPanel:NSPanel {
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.keyDown]){ [weak self] event in
             guard let self else{return event}
             if event.type == .keyDown {
+                // Only this panel can handle partner controls, via sendEvent.
+                if self.partner != nil || event.window !== self {return event}
                 if event.keyCode==53 {self.dismiss();return nil}
                 if self.showingHomework {
                     if event.keyCode==51 || event.keyCode==117 {self.menuState?.show();return nil}
@@ -504,7 +507,87 @@ final class TaskPanel:NSPanel {
         #endif
         makeKeyAndOrderFront(nil)
     }
+    override func sendEvent(_ event:NSEvent) {
+        if let partner {
+            if partner.handle(event) {return}
+            super.sendEvent(event)
+            return
+        }
+        guard let menu=menuState,!showingHomework else {super.sendEvent(event);return}
+        switch event.type {
+        case .rightMouseDown,.otherMouseDown:
+            menu.press.cancel()
+            return
+        case .leftMouseDown,.leftMouseUp:
+            // Deliver pointer choices here as one synchronous transaction.
+            // SwiftUI still handles keyboard and accessibility activation.
+            let down=event.type == .leftMouseDown
+            if down {
+                menu.press.cancel()
+                if event.modifierFlags.contains(.control) {return}
+            } else if !menu.press.active {return}
+            let presentation=menu.presentation
+            let now=CACurrentMediaTime()
+            let point=convertPoint(toScreen:event.locationInWindow)
+            guard let scan=menu.day.refresh?(now),scan.hasInventory,let origin=menu.origin,
+                  origin==scan.origin,origin==PressOrigin.current else{dismiss(respond:false);return}
+            menu.day.observe(scan,now:now)
+            let pixel=CGPoint(x:point.x,y:scan.ceiling-point.y)
+            guard !scan.clipScene.baseCover.contains(where:{$0.contains(pixel)}),
+                  scan.rising.cover?.contains(pixel) != true else{dismiss(respond:false);return}
+            updateCover(scan.menuCover,protectsFront:scan.clipScene.foreground != nil)
+            guard menuState===menu,presentation==menu.presentation,
+                  let plan=menu.layout,frame.contains(point),let view=contentView else{
+                menu.press.cancel();return
+            }
+            let index=plan.scrolling ? ActivityMarker.button(in:view,screen:point,layout:plan,count:menu.items.count) :
+                plan.button(at:point)
+            let choice=index.flatMap(menu.choice)
+            if down {menu.press.begin(choice,at:event.timestamp)}
+            else if menu.press.finish(choice,at:event.timestamp),let index {menu.choose(index,observed:scan)}
+        default:super.sendEvent(event)
+        }
+    }
+    func showPartner() {
+        guard let p=pet,let m=model,let menu=menuState,partner==nil,!showingHomework,
+              !requestedHomework,!menu.maple,isKeyWindow,
+              m.info.people.contains(where:{$0.lane==p.lane && $0.ticket==p.ticket && $0.menu && $0.partner != nil})
+              else{return}
+        menu.press.cancel()
+        guard let origin=menu.origin,let scan=menu.day.refresh?(CACurrentMediaTime()),
+              scan.hasInventory,origin==scan.origin,origin==PressOrigin.current else{dismiss(respond:false);return}
+        menu.blocked=scan.menuCover
+        menu.protectsFront=scan.clipScene.foreground != nil
+        let popup=scan.rising.cover.map{[flip($0,scan.ceiling)]} ?? []
+        guard !GameClip.fullyCovered(menu.target,by:menu.blocked+popup) else{dismiss(respond:false);return}
+        guard let room=Self.partnerPlacement(near:menu.target,on:menu.display,
+                blocked:menu.obstacles+popup,peers:menu.peers) else{
+            menu.show(message:"함께하기를 펼칠 자리가 부족해요. 창을 조금 줄여 주세요.")
+            return
+        }
+        let controls=PartnerControls(self,menu,m,p)
+        partner=controls
+        renderPartner(controls,frame:room)
+    }
+    func renderPartner(_ controls:PartnerControls,frame room:CGRect) {
+        guard partner===controls else{return}
+        title=controls.page.rawValue
+        hasShadow=true
+        ignoresMouseEvents=false
+        contentView=NSHostingView(rootView:PartnerCard(actions:controls,model:controls.model)
+            .frame(width:room.width,height:room.height))
+        setFrame(room,display:true)
+    }
     func renderActivities(_ plan:ActivityLayout,view:some View) {
+        if partner?.manual==true {dismiss(respond:false);return}
+        partner=nil
+        if requestedHomework {
+            guard let p=pet,let m=model,m.engine.send(60,[Double(p.lane),Double(p.ticket)])==1 else {
+                dismiss(respond:false);return
+            }
+            requestedHomework=false
+            m.refresh()
+        }
         title="산책 활동"
         showingHomework=false
         hasShadow=false
@@ -516,17 +599,17 @@ final class TaskPanel:NSPanel {
     // receive a normal click there, using the existing walk pointer sample.
     func updatePointer(_ point:CGPoint?) {
         lastPointer=point
-        let pass = !showingHomework && point.map{menuState?.layout?.contains($0)==false}==true
+        let pass = partner==nil && !showingHomework && menuState?.press.active != true && point.map{menuState?.layout?.contains($0)==false}==true
         if ignoresMouseEvents != pass {ignoresMouseEvents=pass}
     }
     func updateCover(_ regions:[CGRect],protectsFront:Bool=false) {
         guard let menu=menuState,menu.blocked != regions || menu.protectsFront != protectsFront else{return}
         menu.blocked=regions
         menu.protectsFront=protectsFront
-        if protectsFront && GameClip.fullyCovered(menu.target,by:regions) {
+        if protectsFront && partner?.manual != true && GameClip.fullyCovered(menu.target,by:regions) {
             dismiss(respond:false);return
         }
-        if showingHomework {
+        if showingHomework || partner != nil {
             if regions.contains(where:frame.intersects) {dismiss(respond:false)}
         } else if menu.layout?.intersects(menu.obstacles)==true {
             // Never replace a button under a captured press. Otherwise keep
@@ -541,6 +624,8 @@ final class TaskPanel:NSPanel {
     @discardableResult func showHomework()->Bool {
         guard let p=pet,let m=model,let menu=menuState else{return false}
         if showingHomework {return true}
+        guard partner==nil else{return false}
+        menu.press.cancel()
         var r=Self.placement(menu.target,menu.point,in:menu.display,avoiding:menu.peers)
         if menu.blocked.contains(where:r.intersects) {
             // A protected window can leave just a strip of usable desktop.
@@ -569,8 +654,15 @@ final class TaskPanel:NSPanel {
         showingHomework=true
         hasShadow=true
         ignoresMouseEvents=false
-        let list=QuickTasks(model:m,ticket:p.ticket,reveal:{[weak self] in self?.showDetail()},
-                            close:{[weak self] in self?.dismiss()},back:{[weak self] in self?.menuState?.show()})
+        // The same panel can show another ticket before a previous SwiftUI
+        // callback arrives. Do not send that action into the new menu.
+        let page=menu.presentation
+        func active(_ panel:TaskPanel?)->Bool {
+            panel?.menuState===menu && panel?.showingHomework==true && menu.presentation==page
+        }
+        let list=QuickTasks(model:m,ticket:p.ticket,reveal:{[weak self] in if active(self) {self?.showDetail()}},
+                            close:{[weak self] in if active(self) {self?.dismiss()}},
+                            back:{[weak self] in if active(self) {menu.show()}})
         contentView=NSHostingView(rootView:
             ScrollView {list.frame(maxWidth:.infinity,alignment:.leading)}
                 .frame(width:r.width,height:r.height)
@@ -600,7 +692,10 @@ final class TaskPanel:NSPanel {
         m.refresh()
     }
     private func tearDown(){
+        partner?.end();partner=nil
         pet=nil
+        model?.day.endMenu()
+        menuState?.press.cancel()
         menuState=nil;showingHomework=false;requestedHomework=false
         lastPointer=nil;ignoresMouseEvents=false
         if let monitor {NSEvent.removeMonitor(monitor);self.monitor=nil}
@@ -608,8 +703,13 @@ final class TaskPanel:NSPanel {
         contentView=nil
         model=nil
     }
+    override func close() {
+        if pet != nil {dismiss(respond:false)}
+        super.close()
+    }
     override func cancelOperation(_ sender:Any?) {dismiss()}
     override func resignKey(){
+        partner?.end()
         super.resignKey()
         #if QA
         if model?.test==true && pet != nil {print("menu focus lost",NSApp.isActive)}

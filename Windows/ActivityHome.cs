@@ -40,15 +40,25 @@ internal static class HomeLayout
     // a thought bubble extending past a wall or a pet still descending outside.
     internal static Rect[] Covers(IReadOnlyList<CoverWindow> windows,Rect[] previous)
     {
-        if(previous.Length==windows.Count)
+        int used=0;
+        bool same=true;
+        for(int i=0;i<windows.Count;i++)
         {
-            int i=0;
-            while(i<windows.Count && previous[i]==windows[i].Mask)i++;
-            if(i==windows.Count)return previous;
+            var window=windows[i];
+            int count=window.LayerCount;
+            for(int k=0;k<count;k++,used++)
+                if(used>=previous.Length || previous[used]!=window.Layer(k).Bounds)same=false;
         }
-        if(windows.Count==0)return [];
-        var cuts=new Rect[windows.Count];
-        for(int i=0;i<cuts.Length;i++)cuts[i]=windows[i].Mask;
+        if(same && used==previous.Length)return previous;
+        if(used==0)return [];
+        var cuts=new Rect[used];
+        used=0;
+        for(int i=0;i<windows.Count;i++)
+        {
+            var window=windows[i];
+            int count=window.LayerCount;
+            for(int k=0;k<count;k++)cuts[used++]=window.Layer(k).Bounds;
+        }
         return cuts;
     }
 
@@ -57,7 +67,12 @@ internal static class HomeLayout
         if(!complete || seat.Width<=0 || seat.Height<=0 || !double.IsFinite(seat.Right) ||
             !double.IsFinite(seat.Bottom))return false;
         for(int i=0;i<windows.Count;i++)
-            if(GameMask.Overlaps(seat,windows[i].Mask))return false;
+        {
+            var window=windows[i];
+            int count=window.LayerCount;
+            for(int k=0;k<count;k++)
+                if(GameMask.Overlaps(seat,window.Layer(k).Bounds))return false;
+        }
         return true;
     }
 }
@@ -156,6 +171,7 @@ internal sealed class ActivityHome
     private void Hide(ActivityPlan plan)
     {
         plan.HomeScreen=Rect.Empty;
+        plan.HomeFloorHint=null;
         display=default;
         var previous=window;
         window=null;
@@ -187,7 +203,9 @@ internal sealed class ActivityHome
                 floors[count++]=pet.Route.FloorArea;
         }
         if(count==0) {Hide(plan);return covers;}
+        for(int i=0;i<count;i++)floors[i]=plan.HomeVote(floors[i]);
         var location=display.Choose(floors[..count],now);
+        plan.HomeFloorHint=location;
         var host=HomeLayout.Place(plan,location);
         if(host.IsEmpty) {Hide(plan);return covers;}
         try

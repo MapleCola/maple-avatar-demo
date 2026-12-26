@@ -92,11 +92,15 @@ internal static class WindowsEmoji
             }
             catch (Exception e) when (Unavailable(e)) { } // Monochrome outlines still work.
 
-            foreach (var feeling in Enum.GetValues<ThoughtFeeling>())
+            for (int i=1;i<DeviceEmoji.Count;i++)
             {
-                if (!Map(DeviceEmoji.Symbol(feeling),font.CharacterToGlyphMap,font.GlyphCount,out var glyph)) continue;
+                var feeling=(ThoughtFeeling)i;
+                var scalar=DeviceEmoji.Symbol(feeling).TrimEnd('\uFE0F');
+                if (!Map(scalar,font.CharacterToGlyphMap,font.GlyphCount,out var glyph)) continue;
                 var layers = palette?.Find(glyph,font.GlyphCount);
-                if (layers != null && Paint(font,layers,feeling) || Paint(font,[new(glyph,NavyInk)],feeling))
+                // Preserve the existing diagnostic count of emotion glyphs.
+                if ((layers != null && Paint(font,layers,feeling) || Paint(font,[new(glyph,NavyInk)],feeling)) &&
+                    !DeviceEmoji.IsHand(feeling))
                     count++;
             }
         }

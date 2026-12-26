@@ -39,8 +39,30 @@ internal readonly record struct CoverPolicy(bool Game,bool Excluded)
 internal readonly record struct CoverWindow(nint Id,uint Owner,Rect Bounds,bool Game=false,bool Ordinary=true,
     bool Maximized=false,bool Excluded=false,Rect Monitor=default,bool Active=false)
 {
+    // One serial for the current process, including independent menu scans.
+    internal long Observed {get;init;}
     public bool Priority => Maximized || Excluded || Active;
     public Rect Mask => Maximized && Monitor.Width>0 && Monitor.Height>0 ? Monitor : Bounds;
+
+    // Keep a single owner, depth and history for the HWND. Expand only its
+    // masks. The original bounds still occlude rear games on another screen,
+    // and the taskbar there belongs to this window only if it fills that work area.
+    internal Rect[]? AdditionalMonitors {get;init;}
+    internal CoverWindow OnDisplay(Rect work,Rect display,bool zoomed)
+    {
+        if (!FillsDisplay(Bounds,work,display,zoomed)) return this;
+        if (!Maximized) return this with {Maximized=true,Monitor=display};
+        if (Monitor==display || AdditionalMonitors is {} more && Array.IndexOf(more,display)>=0) return this;
+        return this with {AdditionalMonitors=AdditionalMonitors==null?[display]:[..AdditionalMonitors,display]};
+    }
+    private bool Spanning => Maximized && Monitor.Width>0 && Monitor.Height>0 && !Monitor.Contains(Bounds);
+    internal int LayerCount => 1+(Maximized ? AdditionalMonitors?.Length ?? 0 : 0)+(Spanning?1:0);
+    internal GameLayer Layer(int index,bool behind=false)
+    {
+        if (index==0) return new(Mask,Game || Priority || behind,Priority);
+        if (AdditionalMonitors is {} more && index<=more.Length) return new(more[index-1],true,true);
+        return new(Bounds,Game || Excluded || Active || behind,Excluded || Active);
+    }
 
     // Work may end before a side or bottom taskbar. Once a window owns
     // the whole work area its mask includes that display's taskbar too.
@@ -91,7 +113,8 @@ internal sealed class WindowPassage
         nint clicked=0,PassageRoom? room=null,bool behindWithoutExit=true,Rect[]? indoorCuts=null,
         bool onSupport=true)
     {
-        bool changed=layers.Count!=windows.Count, any=false;
+        bool changed=false, any=false;
+        int used=0;
         nint candidate=0;
         bool multiple=false;
         bool reachedSupport=false;
@@ -139,14 +162,19 @@ internal sealed class WindowPassage
                 multiple|=candidate!=0;
                 candidate=window.Id;
             }
-            if ((window.Game || window.Priority) && GameMask.Overlaps(window.Mask,ink)) multiple=true;
             Passing|=behind;
-            var layer=new GameLayer(window.Mask,window.Game || window.Priority || behind,window.Priority);
-            any|=layer.Game;
-            if (i>=layers.Count) layers.Add(layer);
-            else if (layers[i]!=layer) {changed=true;layers[i]=layer;}
+            int count=window.LayerCount;
+            for (int k=0;k<count;k++)
+            {
+                var layer=window.Layer(k,behind);
+                if ((window.Game || layer.Priority) && GameMask.Overlaps(layer.Bounds,ink)) multiple=true;
+                any|=layer.Game;
+                if (used>=layers.Count) {changed=true;layers.Add(layer);}
+                else if (layers[used]!=layer) {changed=true;layers[used]=layer;}
+                used++;
+            }
         }
-        if (layers.Count>windows.Count) layers.RemoveRange(windows.Count,layers.Count-windows.Count);
+        if (layers.Count>used) {changed=true;layers.RemoveRange(used,layers.Count-used);}
         if (!any) cuts=[];
         else if (changed) cuts=GameMask.Visible(layers);
         var effective=indoorCuts ?? cuts;
@@ -219,6 +247,20 @@ internal static class GameMask
     private static bool Valid(Rect r) => r.Width>0 && r.Height>0 &&
         double.IsFinite(r.Left) && double.IsFinite(r.Top) &&
         double.IsFinite(r.Right) && double.IsFinite(r.Bottom);
+
+    // Fresh input does not arm a transient crossing. Expand the same layers
+    // as WindowPassage and preserve physical, half-open global coordinates.
+    internal static Rect[] Protected(IReadOnlyList<CoverWindow> windows)
+    {
+        var layers=new List<GameLayer>(windows.Count);
+        for (int i=0;i<windows.Count;i++)
+        {
+            var window=windows[i];
+            int count=window.LayerCount;
+            for(int k=0;k<count;k++) layers.Add(window.Layer(k));
+        }
+        return Visible(layers);
+    }
 
     // A window in front of MapleStory keeps its ordinary behaviour. Remove
     // those rectangles from each game's bounds, including other game windows

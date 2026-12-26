@@ -22,16 +22,18 @@ internal readonly record struct JumpArc(double Height, double Duration)
     public static JumpArc? Plan(double x, double y, double landing, double top, double scale,
         double minFootY, double highLimit)
     {
-        if (Transit.Reachable(x, y, landing, top, scale, minFootY)) return new(65 * scale, 720);
+        if (scale <= 0) return null;
+        if (Transit.Reachable(x, y, landing, top, scale, minFootY))
+            return new(MotionV4.JumpHeight * scale, MotionV4.JumpSeconds * 1000);
         double rise = y - top;
         if (rise <= 100 * scale || rise > highLimit || Math.Abs(landing - x) > 260 * scale) return null;
         double clear = Math.Min(44 * scale, top - minFootY - 1);
         if (clear < 12 * scale) return null;
         // Reach the apex above the ledge, then land on the descending branch. Keep
-        // gravity identical to the original 720ms arc, even if the target vanishes.
+        // gravity identical to an ordinary floor jump, even if the target vanishes.
         double sum = Math.Sqrt(rise + clear) + Math.Sqrt(clear);
         double height = sum * sum / 4;
-        return new(height, 720 * Math.Sqrt(height / (65 * scale)));
+        return new(height, 1000 * MotionV4.FlightSeconds(height,scale));
     }
 }
 
@@ -80,7 +82,7 @@ internal sealed class Transit
         flight = AirPath.Jump(x,y,toX,y,height,duration);
         mode = TravelMode.Skip;
     }
-    public bool JumpRight => toX >= fromX;
+    public double JumpDx => toX - fromX;
     private TravelMode mode;
     public nint LaunchWindow => mode is TravelMode.Jump or TravelMode.Prepare ? current.Id : 0;
     public TransitPoint Point => new(mode is TravelMode.Falling or TravelMode.Jump ? goal : current, x, y, mode, age);
@@ -188,7 +190,7 @@ internal sealed class Transit
 
     public static bool Reachable(double x, double y, double landing, double top, double scale, double minFootY) =>
         Math.Abs(landing - x) <= 260 * scale && Math.Abs(top - y) <= 100 * scale &&
-        Math.Min(y, top) - 65 * scale >= minFootY;
+        Math.Min(y, top) - MotionV4.JumpHeight * scale >= minFootY;
 
     // previousAvailable is positive evidence that a former ledge still exists.
     public TransitPoint Update(Ground next, Ground floor, double scale, double seconds, bool previousAvailable,

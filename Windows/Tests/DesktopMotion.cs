@@ -194,9 +194,10 @@ internal static partial class Checks
             Check(tray?.Registered==true, "sample viewer creates a real notification icon");
             viewer.Player.Playing=false;
             int seen=0;
-            foreach(var motion in Motion.All)
+            foreach(var motion in Motion.All.Where(m => m.Id != 10))
             {
                 viewer.Select(motion.Id);
+                if(viewer.Player.Current!=motion.Id)throw new Exception($"wrong viewer action for {motion.Code}");
                 for(int i=0;i<motion.Count;i++)
                 {
                     viewer.Player.Freeze(i);
@@ -209,8 +210,8 @@ internal static partial class Checks
             viewer.Player.Playing=true;
             viewer.Player.Advance(viewer.Player.Motion.Duration);
             viewer.Refresh();
-            Check(seen==113 && viewer.Player.Current==0 && !viewer.Stage.Empty,
-                "visible gallery steps across all 113 slots and wraps to the first action at accelerated timing");
+            Check(seen==110 && viewer.Player.Current==0 && viewer.List.SelectedIndex==0 && !viewer.Stage.Empty,
+                "visible gallery steps across all 110 selectable slots and wraps to the first action at accelerated timing");
             viewer.HideButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Check(viewer.Notice == null, "tray button honors the checkbox from the close button");
             Check(!viewer.IsVisible && viewer.ReleasedViewer && group.Pets.All(p=>p.Walking) && tray?.Registered==true,

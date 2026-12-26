@@ -1,12 +1,23 @@
+using System.Windows;
+
 namespace Avatar;
 
 internal static class CottageChecks
 {
+    // Source-pixel contacts from the four painted maple shelter scenes.
+    internal static readonly int[] SeatX=[49,113,59,114,48,109];
+
     public static void Run()
     {
         static void Check(bool ok,string label)=>Checks.Check(ok,"home art "+label);
         Check(Cottage.Width==168 && Cottage.Height==180 && HomeRoom.Width==336 && HomeRoom.Height==360,
             "one authored pixel occupies two layout units");
+        var room=new Rect(0,0,336,360);
+        Check(HomeRoom.LadderEnd(room,1,false)==new Point(64,222) &&
+              HomeRoom.LadderEnd(room,1,true)==new Point(52,326) &&
+              HomeRoom.LadderEnd(room,2,false)==new Point(268,118) &&
+              HomeRoom.LadderEnd(room,2,true)==new Point(282,222),
+            "the ladders meet the lower left and upper right decks");
         Parallel.For(0,64,i=>
         {
             var pixels=Cottage.PixelsFor(i%4);
@@ -32,7 +43,7 @@ internal static class CottageChecks
             for(int row=0;row<3;row++)
             for(int seat=0;seat<2;seat++)
             {
-                int x=52+6*row+52*seat,y=163-52*row;
+                int x=SeatX[2*row+seat],y=163-52*row;
                 var anchor=HomeRoom.Anchor(2*row+seat);
                 if(anchor.X!=2*x || anchor.Y!=2*y)
                     throw new Exception("seat registration changed");

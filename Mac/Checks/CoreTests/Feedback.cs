@@ -205,6 +205,10 @@ internal static partial class Checks
             foreach(int id in ids.Prepend(4))foreach(var s in lib.Groups[id])lib.Store(s,Sample.Make(s));
             lib.Fail(lib.Groups[35][1],"missing");
             var faces=new GreetingFrames(new RestFrames(lib));
+            // A04 E00 is the prone pose, not a sleeping face. A missing
+            // story may fall back to another clip only after the eyes close.
+            var closed=faces.Rest.ProneEyes[1];
+            faces.Store(closed,Sample.Make(closed));
             var space=new MeetingSpace();
             var pet=new Walker(0,space,faces,()=>{},new Random(745)) {
                 Trait=Temper.Calm, Options=new(true,8,Intensity.Off,Intensity.Off,Intensity.High,Intensity.Off)
@@ -217,6 +221,7 @@ internal static partial class Checks
             for(int i=1;i<80000 && shown.Count<6;i++) {
                 var action=pet.Advance(route,path,default,false,.05,i*.05);
                 int id=action.Extra?.DreamArt??-1;
+                if(id>=0)pet.Life.ConfirmNapDream(action.Extra!);
                 if(id>=0 && previous<0)shown.Add(id);
                 previous=id;
             }
@@ -237,6 +242,8 @@ internal static partial class Checks
         room.Attach(sleeper);
         var body=source.Groups[4][0];
         source.Store(body,Sample.Make(body));
+        var eyelid=kit.Rest.ProneEyes[1];
+        kit.Store(eyelid,Sample.Make(eyelid));
         int Complete()=>source.Groups.Count(g=>g[0].Motion.Id is 5 or >=30 and <=41 && g.All(s=>s.Frame!=null));
         void Fill() {
             int budget=33;
@@ -259,6 +266,7 @@ internal static partial class Checks
                 if(sleeper.Life.NextDreamFrame(kit)!=null)throw new Exception("unseen dream consumed the budget");
             }
             bool visible=act.Extra?.DreamArt>=0;
+            if(visible)sleeper.Life.ConfirmNapDream(act.Extra!);
             if(visible && !inDream) {
                 episodes++;
                 Fill();

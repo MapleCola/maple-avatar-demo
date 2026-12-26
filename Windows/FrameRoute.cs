@@ -70,7 +70,7 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
     // A border is useful only when there is a clear top to stand on.
     // Keep non-boardable windows in the occlusion list for lower ledges.
     public static IEnumerable<FrameRoute> Routes(Scene scene, DesktopArea home, Rect bounds,
-        int lane,int size,Ground from,bool rope,nint repeat=0,bool sideOnly=false)
+        int lane,int size,Ground from,bool rope,nint repeat=0,bool sideOnly=false,bool direct=false)
     {
         if(from.Id!=0) yield break;
         var body=WalkTrack.Place(home.Floor,bounds,lane,out _,false,size);
@@ -86,7 +86,7 @@ internal readonly record struct FrameRoute(DesktopArea Area, double X, double St
             // An independent climb survey does not require a jump plan or the high-jump switch.
             bool tall=head < 30*body.Scale+12*s+1 || from.Y-a.Frame.Top>Math.Min(520*s,.72*a.Work.Height);
             bool reachableSide=(sideOnly || a.Target==repeat) && from.Y-a.Frame.Top>=160*s && a.Frame.Height>=160*s;
-            if (ok && (tall || reachableSide))
+            if (ok && (direct || tall || reachableSide))
             {
                 var c=Corridor.For(a,fit,true);
                 var parts=WalkPolicy.Open(Ground.Of(c),c.Radius,fit.AnchorY,fit.TravelScale,

@@ -35,7 +35,7 @@ extension Inspection {
         sky.needsDisplay=true
     }
     func pointForPet(_ lane:Int)->CGPoint?{
-        let d=a.data, k=24*lane
+        let d=a.data, k=WalkPacket.body(lane)
         guard d[k]>0,d[k+3]>0,let tex=a.layers[lane].sprite.texture else{return nil}
         for y in [168,155,180,158,148,190,135,124,102,95] {
             for x in [150,142,158,136,164] where tex.opaque(x:x,y:y) {

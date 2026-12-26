@@ -24,9 +24,21 @@ internal sealed class GripFaces(Random? random = null)
     public Slot? Selected { get; private set; }
     public Slot? Next => !missed && Selected is { Pending:true } && Environment.TickCount64 >= retryAt ? Selected : null;
 
-    public void Begin()
+    public void Begin(bool automatic=false,bool playing=false)
     {
         End();
+        if(automatic)
+        {
+            // A normal lift needs only the airborne pose. No unexplained
+            // pain, anger or tears, and no load just because a grab began.
+            if(!playing || rng.NextDouble()<.40)return;
+            int friendly=rng.NextDouble()<(last==1?.48:.74) ? 1 : 0;
+            if(friendly==last && rng.NextDouble()<.72)return;
+            missed=false;
+            last=friendly;
+            Selected=Slots[friendly];
+            return;
+        }
         int n = rng.Next(last < 0 ? Slots.Length : Slots.Length - 1);
         if (n >= last && last >= 0) n++;
         missed = false;
@@ -50,6 +62,7 @@ internal sealed class GripFaces(Random? random = null)
     public void Clear()
     {
         End();
+        last=-1;
         foreach (var slot in Slots) slot.Frame = null;
     }
 }

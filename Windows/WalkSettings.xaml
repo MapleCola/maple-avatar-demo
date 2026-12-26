@@ -132,8 +132,9 @@
    </DockPanel>
    <Border Height="1" Margin="0,11" Background="{StaticResource Line}"/>
    <DockPanel Margin="0,0,0,5">
-    <CheckBox Name="ShowHome" Content="집 표시" DockPanel.Dock="Right" VerticalAlignment="Center"/>
-    <TextBlock Text="집" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
+    <CheckBox Name="ShowHome" Content="집 표시" DockPanel.Dock="Right" VerticalAlignment="Center"
+     ToolTip="집을 숨겨도 휴식 중에는 각자 바깥에서 쉬어요."/>
+    <TextBlock Text="단풍나무 쉼터" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
    </DockPanel>
    <DockPanel>
     <Label Content="집 크기" Target="{Binding ElementName=HomeSize}"/>
@@ -156,13 +157,13 @@
    </DockPanel>
    <WrapPanel Margin="0,13,0,0">
     <CheckBox Name="MoveButton" Content="클릭과 드래그" Margin="0,0,18,0"
-     ToolTip="끄면 캐릭터 위의 마우스 입력을 아래 창으로 보냅니다."/>
+     ToolTip="끄면 캐릭터를 클릭해도 아래 창으로 전달돼요. 활동 메뉴를 열려면 다시 켜세요."/>
     <CheckBox Name="TrayAlerts" Content="트레이 이동 알림"/>
    </WrapPanel>
    <CheckBox Name="AutoUpdate" Content="자동 업데이트" Margin="0,12,0,0"
      AutomationProperties.HelpText="{Binding Text, ElementName=AutoUpdateHint}"/>
    <TextBlock Name="AutoUpdateHint" Style="{StaticResource Note}" Margin="17,3,0,0"
-     Text="켜면 실행할 때 새 버전을 설치하고 다시 시작해요."/>
+     Text="켜면 다음 실행부터 새 버전이 있을 때 설치하고 다시 시작해요."/>
    <WrapPanel Margin="0,11,0,5">
     <Button Name="TrayButton" Content="트레이 모드" FontSize="13" Margin="0,0,8,4"/>
     <Button Name="CheckUpdate" FontSize="13" Margin="0,0,0,4">

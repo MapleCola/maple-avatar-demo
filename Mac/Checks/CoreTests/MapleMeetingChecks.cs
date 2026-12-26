@@ -14,6 +14,8 @@ internal static class MapleMeetingChecks
     private sealed class Draw(params int[] rolls) : Random(725)
     {
         internal readonly List<int> Bounds=[];
+        internal double? OptionalChoice {get;init;}
+        public override double NextDouble()=>OptionalChoice ?? base.NextDouble();
         public override int Next(int bound)
         {
             int j=Bounds.Count;
@@ -66,15 +68,16 @@ internal static class MapleMeetingChecks
         b.X+=600;s.Evaluate(a,2);b.X-=600;s.Evaluate(b,3);
         s.SetPair(0,1,Bond.Friend,NoticeRange.Wide);
         for(int i=1;i<40;i++) { s.Evaluate(a,3+i*.045);s.Evaluate(b,3+i*.045); }
-        Check(s.IsReacting(a) && s.RelationFor(a,b)==Bond.Shy && s.RelationFor(b,a)==Bond.Shy &&
-            a.Reaction==Greeting.Flustered && b.Reaction==Greeting.Flustered && roll.Bounds.Count==3,
-            "one draw stays shared for a complete greeting in either callback order");
+        Check(s.IsReacting(a) && s.RelationFor(a,b)==Bond.Friend && s.RelationFor(b,a)==Bond.Friend &&
+            a.Reaction!=Greeting.Glare && b.Reaction!=Greeting.Glare && roll.Bounds.Count==3,
+            "one play invitation draw cannot invent a new relationship");
         s.Evaluate(a,5.2);s.Evaluate(b,40);
         Check(!s.Reacting && s.MeetingFor(a)==null && s.RelationFor(a,b)==Bond.Friend && roll.Bounds.Count==3,
             "a finished bond disappears without rerolling while still close");
         b.X+=600;s.Evaluate(a,41);b.X-=600;s.Evaluate(a,42);
-        Check(s.RelationFor(a,b)==Bond.Rival && a.Reaction==Greeting.Glare && b.Reaction==Greeting.Glare &&
-            roll.Bounds.Count==5,"an actual reunion draws a new relationship");
+        Check(s.RelationFor(a,b)==Bond.Friend && a.Reaction!=Greeting.Glare && b.Reaction!=Greeting.Glare &&
+            s.MeetingFor(a) is {Familiar:false} && roll.Bounds.Count==5,
+            "an unseen greeting cannot make a reunion hostile or familiar");
     }
 
     private static void Activities()
@@ -94,7 +97,8 @@ internal static class MapleMeetingChecks
         rest.Evaluate(first,3.4);
         bool started=rest.Reacting;
         rest.Evaluate(first,4.1);
-        Check(started && !rest.Reacting,"heading home takes precedence once either walker is due");
+        Check(!started && !rest.Reacting && rest.Rolls==0,
+            "automatic rest prevents new greetings even during the final step");
         var game=Space(DayMode.Game,new Draw(0,0));
         var one=Add(game,0);Add(game,1);
         game.Evaluate(one,1);
@@ -132,14 +136,14 @@ internal static class MapleMeetingChecks
         s.Evaluate(a,62);s.Evaluate(b,62.1);
         var face=At(a,62.6);
         var seat=At(b,62.6);
-        Check(s.CornerGreeting && s.RelationFor(a,b)==Bond.Shy && roll.Bounds.Count==1 &&
-            face.Perched && seat.Perched && a.VisibleReaction==Greeting.Flustered && b.VisibleReaction==null,
-            "seated partners share one bond and only the speaker shows a reaction");
+        Check(s.CornerGreeting && s.RelationFor(a,b)==Bond.Friend && roll.Bounds.Count==1 &&
+            face.Perched && seat.Perched && a.VisibleReaction==Greeting.Smile && b.VisibleReaction==null,
+            "seated partners stay friendly and only the speaker shows a reaction");
         s.Evaluate(a,71.1);
         Check(!s.Reacting && s.MeetingFor(b)==null && roll.Bounds.Count==1,"a seated exchange releases its bond");
         s.Evaluate(b,93);
-        Check(s.CornerGreetings==2 && s.RelationFor(b,a)==Bond.Rival && roll.Bounds.Count==2,
-            "the next seated exchange gets its own draw");
+        Check(s.CornerGreetings==2 && s.RelationFor(b,a)==Bond.Friend && roll.Bounds.Count==2,
+            "a second seated exchange cannot turn friendly neighbours into rivals");
     }
 
     private static void MissingResources()
@@ -162,7 +166,7 @@ internal static class MapleMeetingChecks
 
     private static void Outdoor(DayMode mode,int turns)
     {
-        var roll=new Draw(0,1,0,turns-3,1);
+        var roll=new Draw(0,1,0,turns-3,1){OptionalChoice=.01};
         var s=Space(mode,roll);
         var a=Add(s,0,true);var b=Add(s,1,true);
         s.Evaluate(b,1);
@@ -176,10 +180,14 @@ internal static class MapleMeetingChecks
             var other=active==a?b:a;
             var listen=At(other,now);
             var reply=At(active,now);
-            if(!s.IsReacting(a) || !s.IsReacting(b) || active.VisibleReaction==null || other.VisibleReaction!=null ||
+            if(!s.IsReacting(a) || !s.IsReacting(b) ||
+                (active.VisibleReaction==null)!=(reply.Extra?.Expression==0) || other.VisibleReaction!=null ||
                 reply.Extra==null || listen.Extra!=null || listen.Rise!=0 || active.X!=reply.Center || other.X!=listen.Center)
                 throw new Exception($"wrong active speaker or unstable contact on {mode} turn {i}");
-            if(i==1 && reply.Extra.Art!=(mode==DayMode.Boss?30:13)) throw new Exception("prepared gesture not shown");
+            if(mode==DayMode.Boss && (reply.Rise!=0 || reply.Gesture || reply.Extra.Art!=0))
+                throw new Exception("a boss reply left its standing expression");
+            if(mode==DayMode.Hunt && i==1 && (reply.Extra.Art!=13 || active.ShowingFriendGesture))
+                throw new Exception("the prepared display was missing or counted as a freely chosen gesture");
         }
         s.Evaluate(a,1+line.Duration+.05);
         Check(!s.Reacting && a.Reaction==null && b.Reaction==null && roll.Bounds.Count==5,
@@ -191,8 +199,9 @@ internal static class MapleMeetingChecks
         var s=Space(DayMode.Boss,new Draw(0,0,4,0));
         var a=Add(s,0,true);var b=Add(s,1,true);
         s.Evaluate(a,1);
-        Check(s.MeetingFor(a)?.Turns==1 && At(a,1.8).Rise>10 && At(b,1.8).Extra!=null,
-            "a short cheer includes the partner's reply");
+        Check(s.MeetingFor(a)?.Turns==1 && At(a,1.8) is {Rise:0,Gesture:false,Extra.Art:0} &&
+            At(b,1.8) is {Rise:0,Gesture:false,Extra.Art:0},
+            "a short boss exchange includes both quiet standing expressions");
         s.Plan.UpdateTarget(Target with {Frame=new Rect(80,0,610,1000)});
         s.Evaluate(b,1.9);
         Check(!s.Reacting,"a moved target covering the pair cancels the cheer");
@@ -220,16 +229,73 @@ internal static class MapleMeetingChecks
         }
     }
 
+    private static void HuntSmiles()
+    {
+        var track=WalkTrack.Place(Area,new Rect(94,80,112,124),0,out _,true,80);
+        var floor=Corridor.For(Area,track,false);
+        var stand=Enumerable.Range(0,2).Select(i=>Sample.Make(new Slot(Motion.All[0],0),i)).ToArray();
+        foreach(int first in new[]{0,1})
+        foreach(bool reverse in new[]{false,true})
+        foreach(string scenario in new[]{"clear","late","omitted","masked"})
+        {
+            var hunt=Space(DayMode.Hunt,new Draw(0,0,0,1,first){OptionalChoice=.99});
+            Walker[] pair=[Add(hunt,0,true),Add(hunt,1,true)];
+            for(int i=0;i<2;i++)pair[i].Place(floor,520+220*i,false);
+            hunt.Evaluate(pair[first],1);
+            var line=hunt.MeetingFor(pair[first])!.Value;
+            if(line.Turns!=4 || line.ShowSwing || line.FirstLane!=first)
+                throw new Exception("invalid quiet hunt setup");
+            Frame? answer=null;
+            bool overlap=false;
+            foreach(double beat in new[]{.5,.75,.78,.80,.81,.85,.9,.91,.95,1,1.01,1.05,1.06,1.09,1.5})
+            {
+                double now=1+beat*line.Beat;
+                bool hidden=scenario is "omitted" or "masked" || scenario=="late" && beat<.8;
+                for(int n=0;n<2;n++)
+                {
+                    int i=reverse ? 1-n:n;
+                    var pet=pair[i];
+                    var action=pet.Advance(floor,track,default,false,.025,now,false);
+                    var move=new WalkResult(track,action,new(Ground.Of(floor),action.Center,
+                        floor.Platform.Floor,TravelMode.Walking,0),false,action.Perched);
+                    var picture=i==first && scenario=="omitted" ? null:move.Picture(null);
+                    var draw=SpriteLayout.Plan(Area,move,stand[i],picture,false,pet,now,
+                        foreground:i==first && hidden && scenario!="omitted" ? Area.Work:null);
+                    if(picture!=null && draw.Image.Body!=picture)
+                        throw new Exception("a hunt expression was lost at layout");
+                    if(i==first)continue;
+                    bool early=scenario=="clear" && beat>=.78 || scenario=="late" && beat>=.85;
+                    if(!early && beat<1.06)
+                    {
+                        if(action.Extra!=null || pet.VisibleReaction!=null)
+                            throw new Exception($"a {scenario} opener prompted a premature wink at {beat}");
+                        continue;
+                    }
+                    if(action.Extra is not {Art:0,Expression:1} || action.Gesture ||
+                       pet.VisibleReaction!=Greeting.Wink || answer!=null && answer!=action.Extra)
+                        throw new Exception($"a {scenario} hunt wink flickered at {beat}, first={first}, reverse={reverse}");
+                    answer=action.Extra;
+                }
+                overlap|=!hidden && pair[first].VisibleReaction==Greeting.Smile &&
+                    pair[1-first].VisibleReaction==Greeting.Wink;
+            }
+            if(answer==null || overlap!=(scenario is "clear" or "late"))
+                throw new Exception($"unexpected overlap in {scenario} hunt");
+        }
+        Check(true,"a visible opening smile alone can prompt a single uninterrupted early hunt wink");
+    }
+
     private static void AtWindowEdge()
     {
         foreach(bool left in new[]{false,true})
         {
-            var s=Space(DayMode.Hunt,new Draw(0,0,0,1,left?1:0));
+            var s=Space(DayMode.Hunt,new Draw(0,0,0,1,left?1:0){OptionalChoice=.01});
             var a=Add(s,0,true);var b=Add(s,1,true);
             var second=left?a:b;
             double edge=left ? a.X-a.Route.Radius-10 : b.X+b.Route.Radius+10;
             s.Plan.UpdateTarget(Target with {Frame=new Rect(left?edge-120:edge,0,120,1000)});
             s.Evaluate(a,1);
+            At(left?b:a,1+.5*s.MeetingFor(a)!.Value.Beat);
             double reply=1+1.5*s.MeetingFor(a)!.Value.Beat;
             var small=At(second,reply);
             s.Plan.UpdateTarget(Target);
@@ -237,6 +303,15 @@ internal static class MapleMeetingChecks
             Check(s.Reacting && small.Extra is {Art:0} && wide.Extra is {Art:13} && small.Center==wide.Center,
                 "only show a complete swing when the target leaves room on the "+(left?"left":"right"));
         }
+        HuntSmiles();
+        var missed=Space(DayMode.Hunt,new Draw(0,0,0,1,0){OptionalChoice=.01});
+        var unseen=Add(missed,0);var spectator=Add(missed,1,true);
+        missed.Evaluate(unseen,1);
+        var waiting=missed.MeetingFor(unseen)!.Value;
+        Check(waiting.ShowSwing && At(unseen,1+.5*waiting.Beat).Extra==null &&
+            At(spectator,1+1.5*waiting.Beat) is {Extra.Art:0,Gesture:false},
+            "a hunt display needs a visible first face");
+
         var board=Space(DayMode.Game,new Draw(0,0));
         var x=Add(board,0);var y=Add(board,1);
         y.X=x.X+54;
@@ -272,8 +347,9 @@ internal static class MapleMeetingChecks
         for(int i=0;i<6;i+=2)s.Evaluate(actors[i],1);
         var x=actors[0];var y=actors[1];var visitor=actors[2];
         Check(s.Count==3 && actors.All(s.IsReacting) && s.RelationFor(x,y)==Bond.Friend &&
-            s.RelationFor(actors[2],actors[3])==Bond.Rival && s.RelationFor(actors[4],actors[5])==Bond.Shy,
-            "three pairs keep independent temporary relationships");
+            s.RelationFor(actors[2],actors[3])==Bond.Friend && s.RelationFor(actors[4],actors[5])==Bond.Friend &&
+            s.MeetingFor(x)?.Turns==5 && s.MeetingFor(actors[4])?.Turns==4,
+            "three pairs keep independent conversations without invented rivalries");
         s.BeginDrag(visitor,visitor.X,1.1);
         visitor.X=x.X+40;
         s.Evaluate(y,1.3);
@@ -306,8 +382,44 @@ internal static class MapleMeetingChecks
         }
     }
 
+    private static void GameIntent()
+    {
+        foreach(bool reverse in new[]{true,false})
+        foreach(string reason in new[]{"miss","return","rapid","owner","choose","switch","cover"})
+        {
+            var space=Space(DayMode.Game,new Draw(0,1));
+            var a=Add(space,0,true);var b=Add(space,1,true);
+            var first=reverse ? b:a;var last=reverse ? a:b;
+            space.Evaluate(first,1);
+            var initial=space.MeetingFor(first);
+            space.Plan.UpdateTarget(null);
+            if(reason!="rapid"){At(last,1.02);At(first,1.02);}
+            switch(reason)
+            {
+                case "return":case "rapid":space.Plan.UpdateTarget(Target);break;
+                case "owner":space.Plan.EndTarget();break;
+                case "choose":
+                    space.Plan.Choose(DayMode.Free,null,1.03);
+                    space.Plan.Choose(DayMode.Game,Target,1.04);
+                    break;
+                case "switch":space.Plan.UpdateTarget(Target with {Target=79});break;
+                case "cover":last.PassingBehind=true;break;
+            }
+            var shown=At(first,1.05);var hidden=At(last,1.05);
+            if(reason=="cover")Check(shown.Extra==null && hidden.Extra==null,
+                "a missing target plus cover leaves neither speaker visible");
+            bool keep=reason is "miss" or "return" or "rapid";
+            Check(initial.HasValue && space.Count==1 && space.Reacting==keep &&
+                space.MeetingFor(first)==(keep ? initial:null) && space.MeetingFor(last)==(keep ? initial:null),
+                $"game intent {reason}, reverse={reverse}");
+            space.Evaluate(first,1+initial!.Value.Duration+.001);
+            Check(!space.Reacting && space.Count==1,"original game greeting deadline remains authoritative");
+        }
+    }
+
     public static void Run()
     {
+        GameIntent();
         TemporaryBond();
         SwitchDuringPair();
         Activities();

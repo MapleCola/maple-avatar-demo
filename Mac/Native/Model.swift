@@ -144,16 +144,42 @@ final class Studio:ObservableObject {
         showViewer=on;engine.send(12,[on ? 1:0])
         if !on {texture=nil;frameID=0}
     }
+    // A10 remains in the source library. Preserve the original A-codes on
+    // either side of the gap instead of numbering the filtered rows again.
+    private func galleryAllows(_ id:Int)->Bool {
+        id != 10 && info.motions.indices.contains(id) && info.counts.indices.contains(id)
+    }
+    var galleryIDs:[Int] {info.motions.indices.filter(galleryAllows)}
+    var gallerySlots:Int {galleryIDs.reduce(0){$0+info.counts[$1]}}
+    var originalSlots:Int {info.counts.reduce(0,+)}
+    @discardableResult func chooseMotion(_ id:Int)->Bool {
+        galleryAllows(id) && engine.send(18,[Double(id)])==1
+    }
+    @discardableResult func moveMotion(_ direction:MoveCommandDirection)->Bool {
+        let ids=galleryIDs
+        guard let row=ids.firstIndex(of:motion) else{return false}
+        switch direction {
+        case .left,.up:return chooseMotion(ids[(row+ids.count-1)%ids.count])
+        case .right,.down:return chooseMotion(ids[(row+1)%ids.count])
+        default:return false
+        }
+    }
     func update(_ d:[Double]){
         if d[52] != lastRevision {lastRevision=d[52];refresh()}
         guard showViewer else{return}
+        let selected=Int(d[49])
+        guard galleryAllows(selected) else {
+            // Never publish a hidden texture even if the core is out of date.
+            if selected==10 {chooseMotion(motion==11 ? 9:11)}
+            return
+        }
         if d[48] != frameID {
             frameID=d[48]
             let r=CGRect(x:d[58],y:d[59],width:d[60],height:d[61])
             previewFactor=min(2.0,244/max(1,r.width),204/max(1,r.height))
             texture=engine.texture(d[48],2)?.image.cropping(to:r)
         }
-        if Int(d[49]) != motion {motion=Int(d[49])}
+        if selected != motion {motion=selected}
         if Int(d[50]) != index {index=Int(d[50])}
         if (d[51]>0) != playing {playing=d[51]>0}
     }

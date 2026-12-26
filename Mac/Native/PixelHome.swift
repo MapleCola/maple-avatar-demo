@@ -37,6 +37,7 @@ struct RoomPlacement {
         let work,display:CGRect
         let side,percent:Int
         let position:CGPoint?
+        let revision:Double
     }
     private var previous:Input?
     private(set) var frame:CGRect?
@@ -44,8 +45,8 @@ struct RoomPlacement {
     private(set) var queries=0
     #endif
     mutating func resolve(_ engine:Runtime,work:CGRect,display:CGRect,side:Int,
-                          percent:Int=100,position:CGPoint?=nil)->CGRect? {
-        let key=Input(work:work,display:display,side:side,percent:percent,position:position)
+                          percent:Int=100,position:CGPoint?=nil,revision:Double=0)->CGRect? {
+        let key=Input(work:work,display:display,side:side,percent:percent,position:position,revision:revision)
         if previous != key {
             previous=key
             frame=engine.roomFrame(work:work,display:display,side:side)
@@ -204,6 +205,14 @@ final class PixelHome {
         tile.autoresizingMask=[.width,.height]
         tile.setAccessibilityElement(false)
     }
+    #if QA
+    // In a recorded rest scene the disposable wallpaper is itself a
+    // normal window. Keep the room above that wall and below the pets.
+    func showOnTestWallpaper() {
+        guard synthetic else{return}
+        host.level=NSWindow.Level(rawValue:NSWindow.Level.normal.rawValue+1)
+    }
+    #endif
     func prepare(synthetic:Bool) {
         self.synthetic=synthetic
         guard !synthetic else{return}

@@ -36,7 +36,7 @@ internal sealed class UIQueue : SynchronizationContext
         DispatcherTimer.Run();
     }
 }
-public static class Mac
+public static partial class Mac
 {
     static readonly UIQueue ui=new();
     static PetGroup group=null!;
@@ -69,8 +69,18 @@ public static class Mac
     }
     sealed record Number(int Value);
     static readonly ConditionalWeakTable<Frame,Number> numbers=new();
+    internal static bool MatchesWalkImage(Frame frame,double key)=>
+        numbers.TryGetValue(frame,out var held) && held.Value==key;
     static int serial;
-    static IntPtr decoder;
+    static IntPtr decoder,iconDecoder;
+    internal static unsafe void DecodeIcon(byte[] source,byte[] pixels) {
+        if(pixels.Length<IconTile.BufferSize)throw new LoadError("아이콘 크기 오류");
+        fixed(byte* src=source,dst=pixels){
+            if(iconDecoder==0 || ((delegate* unmanaged[Cdecl]<byte*,int,byte*,int>)iconDecoder)(src,source.Length,dst)!=1)
+                throw new LoadError("아이콘을 읽지 못했습니다.");
+        }
+    }
+
     internal static unsafe BitmapSource Decode(byte[] source) {
         var pixels=new byte[360000];
         fixed(byte* src=source,dst=pixels){
@@ -113,6 +123,7 @@ public static class Mac
     }
     static void CloseGroup(){
         listing?.Cancel();listing=null;roster=null;message="";
+        StopPartnerDrive();
         group?.Dispose();group=null!;
         Array.Clear(image);previous=0;
     }
@@ -145,6 +156,17 @@ public static class Mac
 #if PET_QA
     static bool isolated;
 #endif
+    const int Thoughts=WalkPacket.Tickets+MeetingSpace.MaxPets;
+    static bool ScheduledHand(ReadOnlySpan<double> d,Walker actor,FriendlyRound game,double now) =>
+        d[Thoughts+actor.Lane]==2 && actor.Space.RoundFor(actor)==game &&
+        actor.Thought.HandFrame is {} sign && game.Sign(actor.Lane,now)==sign.Feeling &&
+        numbers.TryGetValue(sign,out var key) && d[WalkPacket.Body(actor.Lane)]==key.Value;
+
+    internal static bool PairedHands(ReadOnlySpan<double> d,Walker actor,double now) {
+        if(actor.Space.RoundFor(actor) is not {} game || !ScheduledHand(d,actor,game,now))return false;
+        int lane=actor.Lane==game.Guest ? game.Inviter:game.Guest;
+        return actor.Space.At(lane) is {} peer && ScheduledHand(d,peer,game,now);
+    }
     static void Tick(Span<double> d){
         // The optional tail carries last frame's native cover decisions in,
         // and ink, usable route bounds and support IDs out. Shorter callers
@@ -190,6 +212,10 @@ public static class Mac
             if(!WalkPacket.Fits(actor.Lane,d.Length))continue;
             int offset=WalkPacket.Body(actor.Lane);
             if(d[offset]>0)d[offset+17]=group.Space.IsReacting(actor) ? 1:0;
+            if(d.Length<Thoughts+MeetingSpace.MaxPets || d[Thoughts+actor.Lane]==0 ||
+               WalkWindow.Get(actor.Lane) is not {} surface)continue;
+            if(d[Thoughts+actor.Lane]==2 ? !PairedHands(d,actor,now) : surface.CoversNeighbour(d))
+                surface.WithdrawBubble(d);
         }
         var cur=group.Current;
         var p=cur.Player;
@@ -206,6 +232,7 @@ public static class Mac
             d[49]=p.Current;d[50]=p.Showing;d[51]=p.Playing?1:0;
         }
         previous=now;
+        ObservePartnerDrive();
         d[52]=revision;d[53]=group.Space.Count;d[54]=group.Space.Encounters;d[55]=group.Space.Rolls;
         bool loading=listing!=null;
         for(int i=0;i<pets.Count && !loading;i++)loading=pets[i].Loading;
@@ -228,9 +255,9 @@ public static class Mac
         people=group.Pets.Select(s=>new {
             name=s.Spec.Name, lane=s.Lane, sample=s.Spec.Character==null, current=group.Current==s,
             ticket=Ticket(s), world=s.Spec.Character?.World??"", job=s.Spec.Character?.Job??"",
-            level=s.Spec.Character?.Level, menu=s.MenuOpen,
+            level=s.Spec.Character?.Level, menu=s.MenuOpen, partner=PartnerState(s),
             walking=s.WantsWalk, blocked=s.BlockedByPresence, loaded=s.Library.Loaded, failed=s.Library.Failed,
-            problem=s.WalkError??s.Failure??s.ExpressionError??"", loading=s.Loading,
+            problem=s.OutfitProblem??s.WalkError??s.Failure??s.ExpressionError??"", loading=s.Loading,
             trait=(int)s.Actor.Trait, speed=s.Actor.SpeedPercent, size=s.Actor.SizePercent,
             fps=group.Space.MotionFps, high=s.Actor.Options.HighJump,
             walk=Activity.Index(s.Actor.Options.Walking), jump=Activity.Index(s.Actor.Options.Jumping),
@@ -303,9 +330,9 @@ public static class Mac
         group.SetPair(first,second,(Bond)d[2],(NoticeRange)d[3]);
         return 1;
     }
-    private static int SetDay(ReadOnlySpan<double> d)
+    internal static int SetDay(ActivityPlan plan,ReadOnlySpan<double> d)
     {
-        if(d.Length!=14 || !Index(d[0],(int)DayMode.Rest+1) || d[1] is not (-1 or 1) ||
+        if(d.Length<14 || (d.Length>=15 && !Index(d[14],3)) || !Index(d[0],(int)DayMode.Rest+1) || d[1] is not (-1 or 1) ||
             !Index(d[2],2) || d[3]<0 || d[4]<0 || d[4]>uint.MaxValue || d[4]!=(uint)d[4] ||
             d[13]<=0 || d[13]>16) return -1;
         foreach(var value in d) if(!double.IsFinite(value))return -1;
@@ -318,11 +345,29 @@ public static class Mac
             target=new DesktopArea(new(d[9],d[10],d[11],d[12]),d[13],
                 (nint)(uint)d[4],new(d[5],d[6],d[7],d[8]));
         }
-        var plan=group.Space.Plan;
+        // The optional suffix describes only overlaps with the selected
+        // frame. Reject the whole packet before mutating the live plan.
+        if(d.Length>=16 && (target==null || mode is not (DayMode.Video or DayMode.Game) ||
+           !Index(d[15],WindowBand.MaxSurfaces) || d.Length!=16+4*(int)d[15]))return -1;
+        Span<System.Windows.Rect> covers=stackalloc System.Windows.Rect[d.Length>=16 ? (int)d[15] : 0];
+        for(int i=0;i<covers.Length;i++)
+        {
+            int j=16+i*4;
+            for(int k=j;k<j+4;k++)if(Math.Abs(d[k])>int.MaxValue)return -1;
+            if(d[j+2]<=0 || d[j+3]<=0)return -1;
+            covers[i]=new(d[j],d[j+1],d[j+2],d[j+3]);
+        }
+        // The 14-value legacy form has no selection or retirement marker.
+        var command=d.Length>=15 ? (int)d[14] : 0;
+        if(command==2 && (plan.Mode!=mode || !ActivityPlan.NeedsWindow(mode) || target.HasValue) ||
+            command==1 && ActivityPlan.NeedsWindow(mode) && !target.HasValue)return -1;
         plan.SetHome((int)d[1],d[2]!=0);
-        if(plan.Mode==mode && (plan.Target==null || target==null ||
+        if(command==2)plan.EndTarget();
+        else if(command!=1 && plan.Mode==mode && (plan.Target==null || target==null ||
             plan.Target.Value.Target==target.Value.Target))plan.UpdateTarget(target);
         else plan.Choose(mode,target,d[3]);
+        if(d.Length>=16)plan.SetTargetCovers(covers);
+        else plan.ClearTargetCovers();
         return 1;
     }
     private static int Appearance(ReadOnlySpan<double> d)
@@ -349,9 +394,10 @@ public static class Mac
     }
     // Pure geometry query. Keep the panel and the six seat anchors on the
     // exact same scale, including when only the Dock work area changes.
-    private static int QueryRoomFrame(Span<double> d)
+    internal static int QueryRoomFrame(ActivityPlan? plan,Span<double> d)
     {
-        if(d.Length!=9 || d[8] is not (-1 or 1) || d[2]<=0 || d[3]<=0)return -1;
+        if(d.Length is not (9 or 11) || d[8] is not (-1 or 1) || d[2]<=0 || d[3]<=0)return -1;
+        if(d.Length==11 && (d[9] is <0 or >1 || d[10] is <0 or >1))return -1;
         foreach(double value in d)
             if(!double.IsFinite(value) || Math.Abs(value)>int.MaxValue)return -1;
         var work=new System.Windows.Rect(d[0],d[1],d[2],d[3]);
@@ -359,9 +405,10 @@ public static class Mac
         var display=new System.Windows.Rect(d[4],d[5],d[6],d[7]);
         if(display!=default && (display.Width<=0 || display.Height<=0 ||
                 display.Right>int.MaxValue || display.Bottom>int.MaxValue || !display.Contains(work)))return -1;
-        var plan=group?.Space.Plan;
-        var room=HomeRoom.Frame(new DesktopArea(work,1,Monitor:display),(int)d[8],
-            plan?.HomePercent??100,plan?.HomeOffset);
+        // A drag may preview its projected destination before committing
+        // the requested ratios. Keep the existing nine-value query intact.
+        var room=HomeRoom.Panel(plan,new DesktopArea(work,1,Monitor:display),(int)d[8],
+            d.Length==11 ? new System.Windows.Point(d[9],d[10]):null);
         if(room.IsEmpty){d[..4].Clear();return 0;}
         d[0]=room.X;d[1]=room.Y;d[2]=room.Width;d[3]=room.Height;
         return 1;
@@ -406,7 +453,79 @@ public static class Mac
                     Configure(PetSpec.Samples(count==0 ? 2 : (int)d[0]));
                     return 1;
                 case 2: return WindowsSource.Live.Sync(d) ? 1:-1;
+#if PET_QA
+                case 41: return isolated ? LedgeQA.Apply(group,d) : 0;
+                case 58: return isolated && bytes.IsEmpty ? FriendlyQA.Apply(group,d) : -1;
+                case 59: return isolated && bytes.IsEmpty ? PointerQA.Read(group,d,previous) : -1;
+                case 68: return isolated && bytes.IsEmpty ? FriendGestureQA.Apply(group,d) : -1;
+                case 69: return isolated && bytes.IsEmpty ? ModeSceneQA.Read(group,d,previous) : -1;
+                case 207: return isolated && bytes.IsEmpty && group!=null ? ConversationQA.Apply(group,d,previous) : -1;
+                case 70:
+                {
+                    // QA-only readback: verify the selected slot, viewer frame and crop.
+                    if(!isolated || !viewing || !bytes.IsEmpty || d.Length!=8 || group.Pets.Count!=6)return -1;
+                    var galleryPet=group.Current;
+                    var galleryRows=galleryPet.Library.Groups;
+                    if(galleryPet.Spec.Character!=null || Ticket(galleryPet)!=d[0] ||
+                       !Index(d[1],galleryRows.Length) || !Index(d[2],galleryRows[(int)d[1]].Length) ||
+                       galleryPet.Player.Current!=d[1] || galleryPet.Player.Showing!=d[2] ||
+                       galleryPet.Player.Playing)return -1;
+                    var gallerySlot=galleryRows[(int)d[1]][(int)d[2]];
+                    if(gallerySlot.Pending)return 0;
+                    if(gallerySlot.Error!=null || gallerySlot.Frame is not {} galleryFrame)return -2;
+                    var galleryBounds=galleryFrame.Bounds;
+                    if(!numbers.TryGetValue(galleryFrame,out var galleryKey) || galleryKey.Value!=d[3] ||
+                       galleryBounds.X!=d[4] || galleryBounds.Y!=d[5] ||
+                       galleryBounds.Width!=d[6] || galleryBounds.Height!=d[7])return -3;
+                    if(!galleryFrame.Walkable || !galleryFrame.IsSample && !galleryFrame.VerifiedBody ||
+                       gallerySlot.Duplicate==null && galleryFrame.Art!=gallerySlot.Motion.Id)return -5;
+                    if(gallerySlot.Duplicate==null)return 1;
+                    // The original need not come first in numeric order. Follow the
+                    // library's own decoded-image deduplication, never a pose name.
+                    foreach(var galleryRow in galleryRows)
+                        foreach(var originalSlot in galleryRow)
+                            if(originalSlot.Code==gallerySlot.Duplicate && originalSlot.Duplicate==null &&
+                               originalSlot.Frame?.Fingerprint==galleryFrame.Fingerprint &&
+                               (galleryFrame==originalSlot.Frame || galleryFrame.Art==gallerySlot.Motion.Id))
+                                return 2+originalSlot.Motion.Id*10+originalSlot.Index;
+                    return -4;
+                }
+#endif
                 case 42: WindowsSource.Live.SyncPopup(d);return 1;
+                case 56: return bytes.IsEmpty && WindowsSource.Live.SyncPointer(d) ? 1:-1;
+                case 57:
+                    // AppKit applies a final set of masks after layout. Return
+                    // only lanes whose own partner also passed on this tick.
+                    if(bytes.IsEmpty && d.IsEmpty) {
+                        int visible=0;
+                        foreach(var pet in group.Pets)
+                            if(group.Space.RoundFor(pet.Actor)?.BothConfirmed(previous)==true)
+                                visible|=1<<pet.Lane;
+                        return visible;
+                    }
+                    // A visible hand must belong to this session's actual
+                    // unmasked frame, not an older occupant of the same lane.
+                    if(!bytes.IsEmpty || d.Length!=3 || Match(d[0],d[1])?.Actor is not {} player ||
+                        player.Thought.HandFrame is not {} sign || !numbers.TryGetValue(sign,out var code) ||
+                        code.Value!=d[2])return -1;
+                    player.ConfirmFriendly(sign,previous);
+                    return 1;
+                case 72:
+                    // A later native cut can affect only a live, already
+                    // acknowledged reply. Never issue a second receipt.
+                    if(group==null || !bytes.IsEmpty || d.Length<7 ||
+                       Match(d[0],d[1])?.Actor is not {} speaker ||
+                       WalkWindow.Get(speaker.Lane) is not {} panel)return -1;
+                    return panel.CheckReplyClip(speaker,previous,d[2],d[3..]);
+                case 71:
+                    // One native acknowledgment per visible dream. The
+                    // short-lived ticket and texture must both still match.
+                    if(group==null || !bytes.IsEmpty || d.Length<3 ||
+                       Match(d[0],d[1])?.Actor is not {} sleeper ||
+                       WalkWindow.Get(sleeper.Lane)?.VisibleDream(sleeper,previous,d[3..]) is not {} shown ||
+                       !numbers.TryGetValue(shown,out var dreamKey) || dreamKey.Value!=d[2])return -1;
+                    sleeper.Thought.ConfirmDream(sleeper,shown,previous);
+                    return 1;
                 case 3: if(d.Length<64 || !double.IsFinite(d[0]))return -1; Tick(d); break;
                 case 4:
                     if(d.Length!=1 || !Index(d[0],image.Length))return -1;
@@ -418,12 +537,16 @@ public static class Mac
                     return state.Length;
                 case 6: return d.Length==1 && d[0]<0 ? Select(d) : Settings(d);
                 case 43: return Pair(d);
-                case 44: return SetDay(d);
+                case >=170 and <=199: return PartnerCommand(op,d,bytes);
+                case 44: return SetDay(group.Space.Plan,d);
                 case 45:
                     if(d.Length!=1)return -1;
                     foreach(var pet in group.Pets)
                         if(Ticket(pet)==d[0] && pet.BeginHomework()){Notify();return 1;}
                     return 0;
+                case 60:
+                    if(!bytes.IsEmpty || d.Length!=2 || Match(d[0],d[1])?.EndHomework()!=true)return 0;
+                    Notify();return 1;
                 case 47: return Appearance(d);
                 case 48:
                     if(d.Length>1 || d.Length==1 && !Index(d[0],4) ||
@@ -431,24 +554,31 @@ public static class Mac
                     Cottage.PixelsFor(d.IsEmpty ? 0:(int)d[0]).CopyTo(bytes);
                     return 1;
                 case 50: return bytes.IsEmpty ? SetHomeScreen(d) : -1;
-                case 51: return bytes.IsEmpty ? QueryRoomFrame(d) : -1;
+                case 51: return bytes.IsEmpty ? QueryRoomFrame(group?.Space.Plan,d) : -1;
                 case 52: return bytes.IsEmpty ? ApplyAppearance(d) : -1;
                 case 53: return bytes.IsEmpty ? MoveRoom(d) : -1;
                 case 54: return bytes.IsEmpty && d.IsEmpty ? HomeRoom.SkyPhase(DateTime.Now.Hour)+1 : -1;
                 case 49:
                     // Query a single Unicode scalar, then supply the glyph rendered
                     // locally by AppKit. The tile is never saved with the roster.
-                    if(d.Length!=1 || !Index(d[0],(int)ThoughtFeeling.Curious+1) || d[0]==0)return -1;
+                    if(d.Length!=1 || !Index(d[0],DeviceEmoji.Count) || d[0]==0)return -1;
                     var feeling=(ThoughtFeeling)(int)d[0];
                     if(bytes.IsEmpty)return char.ConvertToUtf32(DeviceEmoji.Symbol(feeling),0);
                     return DeviceEmoji.Set(feeling,bytes) ? 1 : -1;
                 case 7:case 8:case 9:case 30:
-                    if(d.Length is not (4 or 5) && !(op==9 && d.Length==6 && Index(d[5],2)) ||
+                    // Release payload keeps the room pixel separate from tap
+                    // clearance. A display-origin change cancels an unclaimed
+                    // press before its displacement can be mistaken for a drag.
+                    if(d.Length is not (4 or 5) &&
+                       !(op==9 && d.Length is 6 or 7 && Index(d[5],2) && (d.Length==6 || Index(d[6],3))) &&
+                       !(op==8 && d.Length==6 && d[5]==0) ||
                        !Index(d[0],MeetingSpace.MaxPets) ||
                        !double.IsFinite(d[1]) || !double.IsFinite(d[2]) || !double.IsFinite(d[3]))return -1;
                     if(d.Length>=5 && Match(d[0],d[4])==null)return 0;
                     return WalkWindow.Get((int)d[0])?.Pointer(op,d[1],d[2],d[3],
-                        roomPixel:d.Length==6 ? d[5]==1:null)==true?1:0;
+                        roomPixel:op==9 && d.Length>=6 ? d[5]==1:null,
+                        allowTap:d.Length!=7 || d[6]==1,
+                        changedOrigin:op==8 && d.Length==6 || d.Length==7 && d[6]==2)==true?1:0;
                 case 10: _=Connect(Encoding.UTF8.GetString(bytes).Trim());break;
                 case 11:return Select(d);
                 case 12:
@@ -466,7 +596,13 @@ public static class Mac
                         group.Focus(selected);SyncDetails();
                     }
                     else if(op==16)selected.SetWalk(d[1]!=0);
-                    else if(op==17)selected.Retry();
+                    else if(op==17)
+                    {
+                        // Legacy unticketed retry can only retry ordinary frames.
+                        if(d.Length==2 && selected==group.Current)selected.RetryFromPanel();
+                        else if(selected.OutfitProblem!=null)return 0;
+                        else selected.Retry();
+                    }
                     else selected.Homework.Pulse(true);
                     break;
                 case 14: group.Space.SetDirectDrag(d[0]!=0);break;
@@ -477,7 +613,11 @@ public static class Mac
                     if(d[0]>=0)p.Select((int)d[0]);
                     else if(d[0]==-1)p.Playing=!p.Playing;
                     else p.Freeze((int)d[1]);break;
-                case 20: decoder=(IntPtr)buffer;return 1;
+                case 20:
+                    if(d.IsEmpty)decoder=(IntPtr)buffer;
+                    else if(d.Length==1 && d[0]==1 && bytes.IsEmpty)iconDecoder=(IntPtr)buffer;
+                    else return -1;
+                    return 1;
                 case 40: WindowsSource.ProbeOwner=(delegate* unmanaged[Cdecl]<uint,int>)buffer;return 1;
                 case 21: ResetRoster();break;
                 case 22:

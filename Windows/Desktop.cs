@@ -105,9 +105,13 @@ internal sealed class DrawClock
 internal interface IEnvironmentSource
 {
     Reading Read();
+    // A push-based adapter may have sampled the idle age before this tick.
+    Reading Read(double now) => Read();
     // This must be the OS focus handle, never a substitute chosen when a
     // palette or a popup occupies the front of the surface list.
     nint ActiveWindow(double now) => 0;
+    WorkKind ActiveWork(double now) => WorkKind.Unknown;
+    Rect? ActiveWorkFrame(double now) => null;
     bool HasWindowInventory => this is IDropSource;
     // A push-based host must supply a complete list first. A host that
     // enumerates on demand may become ready during the survey itself.
@@ -118,7 +122,15 @@ internal interface IEnvironmentSource
     uint? WindowOwner(nint handle) => null;
     bool IsMoving(nint handle) => false;
     DesktopArea? Display(uint id) => null;
+    // A source without a live, unprotected position supplies no invitation.
+    Point? OpenPointer(double now) => null;
+    bool PointerBlocked(Rect area) => false;
+    bool DisplayPassClear(Rect area,double now) => HasWindowInventory && !PointerBlocked(area);
 }
+
+// The host classifies the actual foreground owner. These values also cross
+// the AppKit bridge. No application names or window text enter the scene.
+internal enum WorkKind { Unknown=0, Writing=1, Development=2, Drawing=3, Editing=4, Game=5, Maple=6 }
 
 internal interface IGallerySource
 {
@@ -128,7 +140,17 @@ internal interface IGallerySource
 internal sealed partial class Scene(IEnvironmentSource source)
 {
     public nint ActiveWindow { get; private set; }
+    // Read lazily from this tick's focus snapshot. The foreground may be
+    // protected or full-screen, so a walkable ledge cannot substitute for it.
+    private double focusTime=double.NaN;
+    internal WorkKind Work => double.IsFinite(focusTime) ? source.ActiveWork(focusTime) : WorkKind.Unknown;
+    internal Rect? WorkFrame => double.IsFinite(focusTime) ? source.ActiveWorkFrame(focusTime) : null;
+    internal bool HasRecentInput(double now,double since)=>rhythm.HasRecentInput(now,since);
     public bool IsActive(nint target) => target!=0 && target==ActiveWindow;
+    internal Point? OpenPointer(double now) =>
+        !Resting && !Block.Present && source.OpenPointer(now) is {} p &&
+        double.IsFinite(p.X) && double.IsFinite(p.Y) && !PointerBlocked(new Rect(p.X,p.Y,1,1)) ? p : null;
+    internal bool PointerBlocked(Rect area) => Block.BlocksTravel(area) || source.PointerBlocked(area);
     public DrawClock Clock { get; } = new();
     public bool IsGallery(nint handle) => handle!=0 && source is IGallerySource registry && registry.IsGallery(handle);
     public bool CanExplore => source is IDropSource;
@@ -160,6 +182,7 @@ internal sealed partial class Scene(IEnvironmentSource source)
     }
     private List<DesktopArea>? snapshot;
     private int surfaceRevision;
+    internal int SurfaceRevision=>surfaceRevision;
     private readonly List<DesktopArea> candidates=new(8);
     private double sampled=-1, surveyedAt, expires;
     private int emptyStreak;
@@ -222,6 +245,7 @@ internal sealed partial class Scene(IEnvironmentSource source)
     public const uint RestAfter = 60_000;
     private readonly UserPace rhythm=new();
     public double Pace => rhythm.Value;
+    internal double ActivityOnset(double now)=>rhythm.LiftAt(now);
     public bool Dozing => Resting && rhythm.Dozing;
     private double quietSince, nextRead, changedAt, lastIdleRead = double.NegativeInfinity;
     private double resumedAt = double.NegativeInfinity;
@@ -265,6 +289,7 @@ internal sealed partial class Scene(IEnvironmentSource source)
         // Both pets share a native focus sample. Change policy immediately,
         // even during the longer idle or empty-desktop polling interval.
         nint active=source.ActiveWindow(now);
+        focusTime=now;
         if (active!=ActiveWindow)
         {
             ActiveWindow=active;
@@ -289,7 +314,8 @@ internal sealed partial class Scene(IEnvironmentSource source)
             if (prior==0 || Popup.Id==prior || sampledBlock.PopupId!=prior) return;
         }
         sampled=now;
-        var reading = source.Read();
+        var reading = source.Read(now);
+        ObserveFrameChange(reading.Area,now);
         if (reading.Area is { } front && IsActive(front.Target))
             reading=reading with { Area=front.Floor };
         TrackWindow(reading.Area);
@@ -438,6 +464,9 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         nint front=ForegroundAt(now);
         var next=new ActivityKey(front,Owner(front));
         if(front!=0 && next==focus)return front;
+        // A different document owned by the same process has the same
+        // category. Its bounds still need a new, exact foreground match.
+        if (next.Owner!=focus.Owner || front==0) work=null;
         bool overlay=next.Owner==Environment.ProcessId && !IsGallery(front);
         bool shell=front!=0 && !overlay && (front==GetShellWindow() || ShellSurface(front) || MenuSurface(front));
         var previous=focus;
@@ -450,8 +479,10 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     public int SurfaceRevision => unchecked(WindowExclusions.Revision+activityRevision);
     private int activityRevision;
     private ActivityKey activity;
-    internal void BindActivity(ActivityKey target)
+    internal void BindActivity(ActivityKey target,bool automatic)
     {
+        senseWork=automatic;
+        if (!automatic) work=null;
         if(activity==target)return;
         activity=target;
         activityRevision++;
@@ -459,6 +490,35 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     private int lastRevision;
     private double sampledAt=double.NaN;
     private nint sampledFront;
+    private bool senseWork;
+    // null means unsampled. Unknown is a valid result, including a browser.
+    private WorkKind? work;
+    private readonly Action<WorkKind> rememberWork;
+
+    // The protection cache is per process. Its first lookup may be for a
+    // sibling window, but only the actual foreground owner can supply work.
+    // The frame below still has to match the exact active window.
+    private Action<WorkKind>? WorkSample(uint owner) =>
+        senseWork && owner!=0 && owner!=Environment.ProcessId && focus.Id!=0 && focus.Id!=popupHost &&
+        sampledFront==focus.Id && owner==focus.Owner ? rememberWork : null;
+
+    public Rect? ActiveWorkFrame(double now)
+    {
+        if (now!=lastCoverTick || now!=focusAt || now!=sampledAt || focus!=coverFocus ||
+            WorkSample(focus.Owner)==null) return null;
+        foreach (var window in covers)
+            if (window.Active && window.Id==focus.Id && window.Owner==focus.Owner) return window.Bounds;
+        return null;
+    }
+
+    public WorkKind ActiveWork(double now)
+    {
+        if (!ActiveWorkFrame(now).HasValue) return WorkKind.Unknown;
+        // The protection entry may predate this focus. Only a real visit
+        // decision needs the missing category, once per foreground owner.
+        return work ??= WindowExclusions.FocusedWork(focus.Owner);
+    }
+
     private nint ForegroundAt(double now)
     {
         if (now!=sampledAt) { sampledFront=GetForegroundWindow(); sampledAt=now; }
@@ -535,6 +595,8 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(System.Drawing.Point point, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    private delegate bool MonitorCallback(nint monitor,nint dc,nint rect,nint data);
+    [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(nint dc,nint clip,MonitorCallback callback,nint data);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int key, out Box frame, int size);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int key, out int value, int size);
@@ -634,7 +696,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         bool popup = PopupStyle(style, ext);
         if (!popup && (style & 0x00C00000) == 0x00C00000) return default;
         // A visual cover is not a shell popup. Keep a captured drag alive.
-        var policy=WindowExclusions.Classify(handle,pid);
+        var policy=WindowExclusions.Classify(handle,pid,WorkSample(pid));
         if (policy.Game || policy.Excluded || activity==new ActivityKey(handle,pid)) return default;
         if (DwmGetWindowAttribute(handle, 9, out Box frame, Marshal.SizeOf<Box>()) != 0 ||
             frame.Right <= frame.Left || frame.Bottom <= frame.Top)
@@ -647,10 +709,56 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
 
     private readonly List<CoverWindow> covers=new();
     private readonly WindowPress windowPress=new();
+    private bool pointerDown;
+    // Only the automatic group asks, once per shared draw. Use this tick's
+    // cover census and button sample; never install an input hook or a timer.
+    public Point? OpenPointer(double now)
+    {
+        if (pointerDown || now!=lastCoverTick || !completeCoverList || !DisplayInfoReady || !GetCursorPos(out var p)) return null;
+        return new Point(p.X,p.Y);
+    }
+    public bool DisplayPassClear(Rect area,double now) =>
+        lastCoverTick==now && completeCoverList && !PointerBlocked(area);
+    public bool PointerBlocked(Rect area)
+    {
+        // Do not let a rear game block pointer play through an ordinary app.
+        // Share the exact visible cuts among all walkers querying this tick.
+        if (!DisplayInfoReady) return true;
+        bool game=false;
+        foreach(var window in covers)
+        {
+            if(window.Id==coverFront && GameMask.Overlaps(window.Bounds,area))return true;
+            if(!window.Priority && !window.Game)continue;
+            int count=window.LayerCount;
+            for(int k=0;k<count;k++)
+            {
+                var layer=window.Layer(k);
+                if(!GameMask.Overlaps(layer.Bounds,area))continue;
+                if(layer.Priority)return true;
+                game|=layer.Game;
+            }
+        }
+        if(!game)return false;
+        pointerCuts??=GameMask.Protected(covers);
+        foreach(var cut in pointerCuts) if(GameMask.Overlaps(cut,area))return true;
+        return false;
+    }
+    private Rect[]? pointerCuts;
+    // New input probes share no edge detector, list, deadlines or work
+    // sampler with the render clock. Retain the document beneath our menu.
+    internal WindowsSource ForInput() => new()
+    {
+        focus=focus, gallery=gallery, popupHost=popupHost, inputProbe=true
+    };
+    private bool inputProbe;
     private ActivityKey coverFocus;
     private nint coverFront=>coverFocus.Id;
     private nint clicked;
     private bool completeCoverList;
+    internal bool HasCoverOrder=>completeCoverList;
+    bool IActivityWindows.CompleteInventory=>completeCoverList;
+    private static long coverRead;
+    long IActivityWindows.LastObservation=>System.Threading.Volatile.Read(ref coverRead);
     private int coverRevision=-1;
     private double nextCoverList, lastCoverTick=double.NegativeInfinity;
 
@@ -665,11 +773,14 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         }
         else if (now==lastCoverTick) return (covers,coverFront,clicked);
         lastCoverTick=now;
+        pointerCuts=null;
+        otherDisplaysRead=false;
         var foreground=ActiveWindow(now);
         clicked=0;
         // VK_LBUTTON / VK_RBUTTON high bit only. No hook, key content, event
         // injection, pointer history or inspection of another app's contents.
-        if (windowPress.Began(GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0) && GetCursorPos(out var mouse))
+        pointerDown=!inputProbe && (GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0);
+        if (windowPress.Began(pointerDown) && GetCursorPos(out var mouse))
             clicked=GetAncestor(WindowFromPoint(mouse),2); // GA_ROOT
         if (now>=nextCoverList || focus!=coverFocus || clicked!=0 && clicked!=coverFront)
         {
@@ -679,6 +790,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             var shell=GetShellWindow();
             var h=GetTopWindow(0);
             bool sawFocus=false;
+            DisplayInfoReady=true;
             completeCoverList=h!=0;
             for (int n=0; n<WindowBand.MaxHandles && h!=0; n++,h=GetWindow(h,2))
             {
@@ -698,6 +810,12 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             if(!sawFocus && !completeCoverList && foreground!=0 && IsWindowVisible(foreground) &&
                 !IsIconic(foreground) && ReadCover(foreground,focus.Owner,foreground!=popupHost) is {} extra)
                 covers.Add(extra);
+            // Preserve individual exclusions behind the same limit without
+            // disturbing the first 64 entries or declaring the list complete.
+            if(!completeCoverList)
+                foreach(var (id,owner) in WindowExclusions.MissingSelections(covers))
+                    if(IsWindowVisible(id) && !IsIconic(id) && ReadCover(id,owner) is {Excluded:true} selection)
+                        covers.Add(selection);
         }
         else
         {
@@ -737,6 +855,46 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         return info.Monitor.Rect;
     }
 
+    // GetMonitorInfo for the owning display is the common case. Enumerate
+    // other displays only if a frame extends beyond that display, at most
+    // once per census. Never copy the owner's IsZoomed flag to a neighbour.
+    internal bool DisplayInfoReady {get;private set;}=true;
+    private readonly List<(nint Id,Rect Work,Rect Screen)> otherDisplays=new();
+    private bool otherDisplaysRead;
+    private readonly MonitorCallback collectDisplay;
+
+    private bool CollectDisplay(nint id,nint dc,nint rect,nint data)
+    {
+        var info=new MonitorInfo {Size=Marshal.SizeOf<MonitorInfo>()};
+        if(GetMonitorInfoW(id,ref info)) otherDisplays.Add((id,info.Work.Rect,info.Monitor.Rect));
+        else DisplayInfoReady=false;
+        return true;
+    }
+
+    private CoverWindow IncludeDisplays(CoverWindow window)
+    {
+        var owner=MonitorFromWindow(window.Id,0);
+        if(owner==0)return window; // The frame can be entirely off screen.
+        var info=new MonitorInfo {Size=Marshal.SizeOf<MonitorInfo>()};
+        if(!GetMonitorInfoW(owner,ref info))
+        {
+            DisplayInfoReady=false;
+            return window;
+        }
+        var display=info.Monitor.Rect;
+        window=window.OnDisplay(info.Work.Rect,display,IsZoomed(window.Id));
+        if(display.Contains(window.Bounds))return window;
+        if(!otherDisplaysRead)
+        {
+            otherDisplaysRead=true;
+            otherDisplays.Clear();
+            if(!EnumDisplayMonitors(0,0,collectDisplay,0) || otherDisplays.Count==0)DisplayInfoReady=false;
+        }
+        foreach(var other in otherDisplays)
+            if(other.Id!=owner)window=window.OnDisplay(other.Work,other.Screen,false);
+        return window;
+    }
+
     // Explorer can own both a chosen folder window and the desktop.
     // Never apply its app rule to the wallpaper or the system taskbars.
     private static readonly char[] className=new char[64];
@@ -763,26 +921,37 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         return new(front,Owner(front));
     }
 
-    ActivityWindow? IActivityWindows.Probe(ActivityKey key)
+    ActivityWindow? IActivityWindows.Probe(ActivityKey key)=>Probe(key,out _);
+
+    public ActivityWindow? Probe(ActivityKey key,out bool replaced)
     {
+        otherDisplaysRead=false;
         var h=key.Id;
-        if(h==0 || key.Owner==0 || key.Owner==Environment.ProcessId || Owner(h)!=key.Owner ||
+        replaced=false;
+        if(h==0 || key.Owner==0 || key.Owner==Environment.ProcessId)return null;
+        var owner=Owner(h);
+        replaced=owner!=0 && owner!=key.Owner;
+        if(owner!=key.Owner ||
             !IsWindowVisible(h) || IsIconic(h) || h==GetShellWindow() || ShellSurface(h) ||
             MenuSurface(h) || (GetWindowLongW(h,-16)&0x40000000)!=0 ||
             (GetWindowLongW(h,-20)&(0x80|0x08000000))!=0 || GetWindow(h,4)!=0 ||
-            ReadCover(h,key.Owner) is not {} cover || Measure(h,cover.Bounds) is not {} area)
+            ReadCover(h,key.Owner,false,out replaced) is not {} cover || Measure(h,cover.Bounds) is not {} area)
             return null;
         return new(cover,area);
     }
 
     IReadOnlyList<CoverWindow> IActivityWindows.Inventory(double now)
     {
-        // On an explicit Maple activity, resample the existing cover inventory
-        // once. No polling search or fallback to another app after pinning.
+        // ForInput creates a probe for exactly one event. If this release
+        // picks a Maple activity, resolve it from the same protected stack.
+        if(inputProbe && double.IsFinite(lastCoverTick)) return covers;
         lastCoverTick=double.NaN;
         nextCoverList=0;
         return CoverWindows(now).Windows;
     }
+
+    bool IHomeSeatProbe.WorkAreaClear(Rect area,double now)=>
+        now==lastCoverTick && HomeLayout.SeatClear(area,covers,completeCoverList);
 
     private double benchSample=double.NaN;
     bool IHomeSeatProbe.HomeSeatClear(Rect seat,double now)
@@ -794,19 +963,23 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
             ((IActivityWindows)this).Inventory(now);
             benchSample=now;
         }
-        return HomeLayout.SeatClear(seat,covers,completeCoverList);
+        return HomeLayout.SeatClear(seat,covers,completeCoverList && DisplayInfoReady);
     }
 
     // Do not use the ledge picker here. It erases excluded handles and
     // collapses maximized windows to their floor, losing the visible frame.
-    private static CoverWindow? ReadCover(nint handle,uint pid,bool active=false)
+    private CoverWindow? ReadCover(nint handle,uint pid,bool active=false) =>
+        ReadCover(handle,pid,active,out _);
+
+    private CoverWindow? ReadCover(nint handle,uint pid,bool active,out bool replaced)
     {
+        replaced=false;
         if (DwmGetWindowAttribute(handle,14,out int cloaked,4)!=0 || cloaked!=0) return null;
-        var policy=WindowExclusions.Classify(handle,pid);
+        var policy=WindowExclusions.Classify(handle,pid,WorkSample(pid));
         int ex=GetWindowLongW(handle,-20);
         int style=GetWindowLongW(handle,-16);
         active=active && CoverPolicy.CanFocus(style,ex);
-        if (!policy.Game && !active && (ex&0x20)!=0) return null;
+        if (!policy.Game && !policy.Excluded && !active && (ex&0x20)!=0) return null;
         bool needsFullWindow=false;
         if ((ex&0x80000)!=0)
         {
@@ -816,22 +989,29 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         if ((DwmGetWindowAttribute(handle,9,out Box frame,Marshal.SizeOf<Box>())!=0 ||
              frame.Right<=frame.Left || frame.Bottom<=frame.Top) &&
             !GetWindowRect(handle,out frame)) return null;
-        if (frame.Right<=frame.Left || frame.Bottom<=frame.Top || Owner(handle)!=pid) return null;
+        if (frame.Right<=frame.Left || frame.Bottom<=frame.Top) return null;
+        var verified=Owner(handle);
+        if (verified!=pid) {replaced=verified!=0;return null;}
         // A regular app can be raised without activating it. This is separate
         // from climbing eligibility, where topmost/nonactivating windows stay out.
         const int noActivateOrTopmost=0x08000000 | 0x00000008;
         bool ordinary=!policy.Game && pid!=Environment.ProcessId &&
             Eligible(style,ex & ~noActivateOrTopmost,false,GetWindow(handle,4)!=0,
                 false,true,false,false,false);
-        var monitor=FullMonitor(handle,frame.Rect);
+        var cover=IncludeDisplays(new(handle,pid,frame.Rect,policy.Game,ordinary,
+            Excluded:policy.Excluded,Active:active));
         // A translucent HUD must not masquerade as a maximized app.
-        if (needsFullWindow && (!ordinary || (ex&noActivateOrTopmost)!=0 || !monitor.HasValue)) return null;
-        if ((monitor.HasValue || policy.Excluded) && ShellSurface(handle)) return null;
-        return new(handle,pid,frame.Rect,policy.Game,ordinary,monitor.HasValue,policy.Excluded,
-            monitor.GetValueOrDefault(),active);
+        if (needsFullWindow && (!ordinary || (ex&noActivateOrTopmost)!=0 || !cover.Maximized)) return null;
+        if ((cover.Maximized || policy.Excluded) && ShellSurface(handle)) return null;
+        return cover with {Observed=System.Threading.Interlocked.Increment(ref coverRead)};
     }
     private readonly Func<nint,nint,DesktopArea?> inspect;
-    public WindowsSource() => inspect=FrontCandidate;
+    public WindowsSource()
+    {
+        collectDisplay=CollectDisplay;
+        inspect=FrontCandidate;
+        rememberWork=kind=>work=kind;
+    }
     // Floating tools should mask the edges they obscure, not become the pet's
     // active window. A complete cover also ends the fallback foreground search.
     private DesktopArea? FrontCandidate(nint h,nint shell)
@@ -924,7 +1104,7 @@ internal sealed class WindowsSource : IEnvironmentSource, ILedgeProbe, IDropSour
         }
         if (Measure(h,frame.Rect) is not { } area) return null;
         // Keep the rectangle in z-order: exclusion must not expose a rear edge.
-        return support && (picker || !area.Frame.Contains(area.Work) && !WindowExclusions.Blocks(h,pid))
+        return support && (picker || !area.Frame.Contains(area.Work) && !WindowExclusions.Blocks(h,pid,WorkSample(pid)))
             ? area : area with { Target=0 };
     }
 

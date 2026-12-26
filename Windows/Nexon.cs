@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -36,6 +35,8 @@ internal sealed class Roster(string key, Character[] members)
 
 internal sealed class Selection(string name, string key, string world, string id, string job = "", int level = 0)
 {
+    // Ephemeral identity for a schedule request. No key or character data is copied.
+    internal object ScheduleOwner { get; } = new();
     public string Name => name;
     public string Key => key;
     public string World => world;
@@ -67,19 +68,39 @@ internal sealed class Selection(string name, string key, string world, string id
     }
 }
 
-internal sealed class Nexon : IDisposable
+internal sealed partial class Nexon : IDisposable
 {
     // A group shares the two request streams available to a legacy pair.
     // Waiting for a slot is cancellable and does not consume HTTP timeout.
     internal const int RequestIntervalMs = 225;
     internal sealed class RequestPool
     {
+        // All live clients in this process share the development-key budget.
+        // Never use the key itself as a dictionary key or keep a call log.
+        internal static readonly RequestPool Shared = new();
         private readonly SemaphoreSlim slots = new(2, 2);
-        public Task Enter(CancellationToken token) => slots.WaitAsync(token);
-        public async Task ReleaseAfterInterval()
+        private readonly SemaphoreSlim authenticated = new(5, 5);
+        public async Task Enter(bool usesKey, CancellationToken token)
+        {
+            // Queued roster reads must not occupy both network slots while
+            // the app could still be drawing a previously selected avatar.
+            if (usesKey) await authenticated.WaitAsync(token).ConfigureAwait(false);
+            try { await slots.WaitAsync(token).ConfigureAwait(false); }
+            catch
+            {
+                if (usesKey) authenticated.Release();
+                throw;
+            }
+        }
+        public async Task ReleaseAfterInterval(bool usesKey)
         {
             await Task.Delay(RequestIntervalMs).ConfigureAwait(false);
             slots.Release();
+            if (!usesKey) return;
+            // A slow response can only slow the next group down. Static
+            // artwork still uses the original two throttled streams.
+            await Task.Delay(1050 - RequestIntervalMs).ConfigureAwait(false);
+            authenticated.Release();
         }
     }
 
@@ -87,10 +108,10 @@ internal sealed class Nexon : IDisposable
     private const string Look = Host + "/static/maplestory/character/look/";
     private readonly HttpClient client;
     private readonly RequestPool? requests;
-    private string? imageBase;
+    private CharacterLook? connected;
     public Nexon(HttpMessageHandler? handler = null, RequestPool? requests = null)
     {
-        this.requests = requests;
+        this.requests = requests ?? (handler == null ? RequestPool.Shared : null);
         client = new HttpClient(handler ?? new HttpClientHandler
         {
             UseCookies = false, AllowAutoRedirect = false, MaxConnectionsPerServer = 1
@@ -101,7 +122,7 @@ internal sealed class Nexon : IDisposable
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (key != null) request.Headers.Add("x-nxopen-api-key", key);
-        if (requests != null) await requests.Enter(ct).ConfigureAwait(false);
+        if (requests != null) await requests.Enter(key != null, ct).ConfigureAwait(false);
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -110,7 +131,7 @@ internal sealed class Nexon : IDisposable
             {
                 case 200: return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
                 case 429: throw new LoadError("호출 한도에 도달했습니다. 잠시 후 다시 시도하세요.", Problem.Limit);
-                case 401 or 403 when key != null: throw new LoadError("API 키와 조회 권한을 확인해 주세요.");
+                case 401 or 403 when key != null: throw new LoadError("API 키와 조회 권한을 확인해 주세요.",Problem.Account);
                 case 408 or >= 500: throw Connection();
                 default: throw new LoadError(key == null ? "이미지 누락" :
                     url.EndsWith("/character/list", StringComparison.Ordinal) ? "목록을 조회할 수 없습니다. 본인 계정의 API 키를 확인해 주세요." :
@@ -125,7 +146,7 @@ internal sealed class Nexon : IDisposable
         {
             // The existing character loader's own inter-frame pause overlaps
             // this one. A cancelled or failing read cannot bypass the limit.
-            if (requests != null) _ = requests.ReleaseAfterInterval();
+            if (requests != null) _ = requests.ReleaseAfterInterval(key != null);
         }
         static LoadError Connection() => new("넥슨에 연결할 수 없습니다.", Problem.Connection);
     }
@@ -174,36 +195,12 @@ internal sealed class Nexon : IDisposable
 
     public async Task Connect(Selection input, CancellationToken ct)
     {
-        imageBase = null;
-        Selection.ValidateKey(input.Key);
-        try
-        {
-            string id = input.Id;
-            if (!Selection.ValidId(id)) throw new LoadError("캐릭터 식별자를 확인해 주세요.");
-            using var basic = JsonDocument.Parse(await Fetch(Host + "/maplestory/v1/character/basic?ocid=" + id, input.Key, ct));
-            string? Field(string key) => basic.RootElement.GetProperty(key).GetString();
-            if (Field("character_name") != input.Name || Field("world_name") != input.World)
-                throw new LoadError("캐릭터 이름 또는 월드가 변경됐습니다. 목록을 다시 조회해 주세요.");
-            string url = Field("character_image") ?? "";
-            // Retain only a plain token at the fixed HTTPS endpoint. Drop any supplied query.
-            var path = url.Split('?', 2)[0];
-            if (!path.StartsWith(Look, StringComparison.Ordinal) || url.Contains('#')
-                || !Regex.IsMatch(path[Look.Length..], @"\A[A-Za-z0-9_-]+\z"))
-                throw new LoadError("외형 이미지 주소가 올바르지 않습니다.");
-            imageBase = path;
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or System.Collections.Generic.KeyNotFoundException)
-        {
-            throw new LoadError("캐릭터 정보 응답을 읽을 수 없습니다.");
-        }
+        connected = null;
+        connected = await ReadLook(input, null, TimeProvider.System, ct);
     }
 
-    public async Task<Frame> Load(Slot slot, CancellationToken ct)
-    {
-        if (imageBase == null) throw new LoadError("연결이 필요합니다.");
-        var bytes = await Fetch($"{imageBase}?action={slot.Code}&emotion={slot.Emotion}", null, ct).ConfigureAwait(false);
-        return await Task.Run(() => Frame.Decode(bytes, slot.Compact), ct).ConfigureAwait(false);
-    }
+    public Task<Frame> Load(Slot slot, CancellationToken ct) =>
+        LoadLook(connected, slot, ct);
 
     public async Task<ScheduleData> ReadScheduler(Selection input, CancellationToken ct)
     {

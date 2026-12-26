@@ -28,9 +28,10 @@ internal sealed class Grip(Point pointer, double center, double baseline, double
         if (!Released && double.IsFinite(cursor.X) && double.IsFinite(cursor.Y)) Cursor = cursor;
     }
     public void Release() => Released=true;
+    internal Point Desired(double zoom) => Cursor-offset*zoom;
     public Point Feet(DesktopArea area, WalkTrack path)
     {
-        Point desired=Cursor-offset*path.Scale;
+        Point desired=Desired(path.Scale);
         var span=Corridor.For(area.Floor,path,false);
         return new(span.Clamp(desired.X),Math.Clamp(desired.Y,
             Math.Min(area.Work.Top+path.AnchorY,area.Work.Bottom),area.Work.Bottom));

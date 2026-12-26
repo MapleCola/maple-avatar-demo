@@ -50,18 +50,24 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
             let o=Overlay(i)
             o.sprite.synthetic=desktop.synthetic
             desktop.ownIDs.insert(o.host.windowNumber)
+            var pressOrigin:PressOrigin?
             o.sprite.onMouse={ [weak self,weak o] op,p in
                 guard let self,let ticket=o?.ticket,ticket>0 else{return false}
                 let now=CACurrentMediaTime()
                 if op==31 {return self.openTasks(i,ticket,p,now)}
                 if op==7 {
-                    self.desktop.update(self.engine,now,false,true)
-                    guard self.canBeginInput(i,at:p) else{return false}
+                    let origin=self.desktop.origin
+                    self.desktop.update(self.engine,now,false,true,forPress:true)
+                    guard origin==self.desktop.origin,self.canBeginInput(i,at:p) else{return false}
+                    pressOrigin=origin
                 }
                 var packet=[Double(i),p.x,p.y,now,Double(ticket)]
+                if op==8 && pressOrigin != PressOrigin.current {packet.append(0)}
                 if op==9 {
-                    self.desktop.update(self.engine,now,false,true)
-                    packet.append(self.roomPixel(at:p) ? 1:0)
+                    self.desktop.update(self.engine,now,false,true,forPress:true)
+                    let stable=pressOrigin != nil && pressOrigin==self.desktop.origin && pressOrigin==PressOrigin.current
+                    packet.append(stable && self.roomPixel(at:p) ? 1:0)
+                    packet.append(stable ? (self.canBeginInput(i,at:p,tap:true) ? 1:0):2)
                 }
                 return self.engine.send(op,packet)>0
             }
@@ -89,7 +95,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         model=Studio(engine,test:isolated)
         model.day.refresh={ [weak self] now in
             guard let self else{return nil}
-            self.desktop.update(self.engine,now,false,true)
+            self.desktop.update(self.engine,now,false,true,forPress:true)
             return self.desktop
         }
         model.day.protect={ [weak self] token in self?.desktop.protectActivity(token) }
@@ -169,21 +175,29 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     // A window can arrive between painting the sprite and the mouse-down.
     // Repeat the room's full cover check on the fresh scan, for either button.
     // A captured drag still owns its mouse-up even behind a protected window.
-    private func canBeginInput(_ lane:Int,at point:CGPoint)->Bool {
-        let scene=desktop.clipScene
-        guard !scene.baseCover.contains(where:{$0.contains(point)}) else{return false}
-        let inside=WalkPacket.indoor(lane)
-        guard data.indices.contains(inside),data[inside]==1 else{return true}
-        return desktop.hasInventory && !homeCover(scene).contains(where:{$0.contains(point)})
+    private func canBeginInput(_ lane:Int,at point:CGPoint,tap:Bool=false)->Bool {
+        guard desktop.hasInventory,desktop.origin != nil,desktop.origin==PressOrigin.current else{return false}
+        let scene=desktop.clipScene,inside=WalkPacket.indoor(lane),k=WalkPacket.body(lane)
+        var covers=scene.baseCover
+        if data.indices.contains(inside),data[inside]==1 {
+            covers+=homeCover(scene)
+        } else if let popup=desktop.rising.cover {
+            let riding=data[k+18]==1 && data[k+21]==Double(desktop.rising.id)
+            if !riding {covers.append(popup)}
+        }
+        guard !covers.contains(where:{$0.contains(point)}) else{return false}
+        let layer=layers[lane]
+        return !tap || layer.sprite.exposed(in:layer.last,under:covers)
     }
     private func openTasks(_ lane:Int, _ ticket:Int, _ point:CGPoint, _ now:Double)->Bool {
-        desktop.update(engine,now,false,true)
-        guard canBeginInput(lane,at:point) else{return false}
-        model.day.beginMenu(desktop)
+        let origin=desktop.origin
+        desktop.update(engine,now,false,true,forPress:true)
+        guard origin==desktop.origin,canBeginInput(lane,at:point) else{return false}
         quickTasks.dismiss(respond:false)
         guard let pet=model.info.people.first(where:{$0.lane==lane && $0.ticket==ticket && $0.walking}),
               let screen=layers[lane].host.screen ?? NSScreen.main,
               engine.send(46,[Double(lane),point.x,point.y,now,Double(pet.ticket)])>0 else{return false}
+        model.day.beginMenu(desktop)
         model.refresh()
         let actual=CGPoint(x:point.x,y:desktop.ceiling-point.y)
         let selected=NSScreen.screens.first(where:{$0.visibleFrame.contains(actual)}) ?? screen
@@ -261,6 +275,9 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
     }
     @objc private func choosePet(_ sender:NSMenuItem) {
         guard let i=model.info.people.firstIndex(where:{$0.ticket==sender.tag}) else{return}
+        if let partner=quickTasks.partner,partner.person.ticket != sender.tag {
+            quickTasks.dismiss(respond:false)
+        }
         model.select(i,ticket:sender.tag)
         if !panel.isVisible || panel.isMiniaturized {show()}
     }
@@ -365,19 +382,30 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         guard engine.frame(&data) else{displayHome(false,now:now);pace(10);return}
         let changed=data[52] != model.lastRevision
         model.update(data)
-        if changed {ensureLayers();refreshFocusMenu()}
+        if changed {
+            // An arriving pose can change the safe room position in this tick.
+            if !homeScreen.isEmpty {displayHome(live,now:now)}
+            ensureLayers();refreshFocusMenu()
+        }
         if let pet=quickTasks.pet {
             let k=WalkPacket.body(pet.lane)
             if !model.info.drag || data[k]<=0 || data[WalkPacket.ticket(pet.lane)] != Double(pet.ticket) ||
-                !model.info.people.contains(where:{$0.lane==pet.lane && $0.ticket==pet.ticket && $0.menu && $0.walking}) {
+                !model.info.people.contains(where:{$0.lane==pet.lane && $0.ticket==pet.ticket && $0.walking &&
+                    (quickTasks.partner?.manual==true ? $0.partner?.manual==true && quickTasks.isKeyWindow : $0.menu)}) {
                 quickTasks.dismiss(respond:false)
             } else {
                 quickTasks.updateCover(desktop.menuCover,protectsFront:desktop.clipScene.foreground != nil)
                 quickTasks.updatePointer(desktop.mousePosition)
+                if quickTasks.partner != nil {
+                    let i=WalkPacket.ink(pet.lane)
+                    let ink=flip(CGRect(x:data[i],y:data[i+1],width:data[i+2],height:data[i+3]),desktop.ceiling)
+                    quickTasks.protectPartner(ink,desktop:desktop)
+                }
             }
         }
         let pt=desktop.mousePosition.map {CGPoint(x:$0.x,y:desktop.ceiling-$0.y)} ?? desktop.syntheticPointer
         var sleeping=false,any=false,seated=true
+        var hands:Int32=0
         for o in layers {
             if o.sprite.held && !desktop.synthetic {o.sprite.checkCapture(now)}
             let k=WalkPacket.body(o.lane)
@@ -390,6 +418,24 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
                      scene:desktop.clipScene,popup:desktop.rising.cover,popupID:desktop.rising.id,
                      behindWithoutExit:WindowRules.shared.behindWithoutExit)
             data[WalkPacket.cover(o.lane)]=o.coverSignal
+            if o.passingBehind,let controls=quickTasks.partner,controls.manual,
+               controls.person.lane==o.lane,controls.person.ticket==o.ticket {
+                quickTasks.dismiss(respond:false)
+            }
+            if data[WalkPacket.thought(o.lane)]==2 {hands |= 1 << o.lane}
+        }
+        // The last native clip can hide just one of two otherwise valid
+        // signs. Keep both bodies, withdrawing only that pair's hand region.
+        if hands != 0 {
+            let missing=hands & ~max(0,engine.send(57))
+            if missing != 0 {
+                for o in layers where missing & (1 << o.lane) != 0 {
+                    let view=o.sprite
+                    guard let body=view.hitBody,body.minY>0 else {continue}
+                    view.gameMask.append(CGRect(x:0,y:0,width:o.last.width,height:body.minY))
+                    view.needsDisplay=true
+                }
+            }
         }
         partnerOrder.apply(layers,data)
         if !any && !homeScreen.isEmpty {displayHome(false,now:now)}
@@ -432,7 +478,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         }
     }
     private func homeCover(_ scene:GameClip.Scene)->[CGRect] {
-        var cover=scene.windows.map(\.frame)
+        var cover=scene.homeCover
         if let panel=desktop.rising.cover {cover.append(panel)}
         return cover
     }
@@ -444,8 +490,7 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
               let i=scene.work.firstIndex(of:homeScreen),scene.displays.indices.contains(i),
               scene.displays[i].contains(point),!homeCover(scene).contains(where:{$0.contains(point)}) else{return false}
         if let moved=day.homeAnchor?.index(in:scene.displays,ids:homeIDs),moved != i {return false}
-        return roomPlacement.resolve(engine,work:homeScreen,display:scene.displays[i],side:day.homeSide,
-                                     percent:model.info.homePercent,position:day.homeAnchor?.position)==home.frame
+        return engine.roomFrame(work:homeScreen,display:scene.displays[i],side:day.homeSide)==home.frame
     }
     private func moveHome(_ point:CGPoint,grip:CGPoint,original:HomeAnchor?,finished:Bool) {
         let day=model.day
@@ -460,7 +505,10 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
                        side:day.homeSide,percent:model.info.homePercent),
               let target=HomeAnchor.move(point,grip:grip,size:room.size,in:scene.work[i],
                                         preserving:day.homeAnchor?.position),
-              home.canDrop(in:target.frame,cover:cover,scale:homeScales[i]) else{
+              let shown=engine.roomFrame(work:scene.work[i],display:scene.displays[i],
+                                         side:day.homeSide,proposal:target.point),
+              home.canDrop(in:target.frame,cover:cover,scale:homeScales[i]),
+              shown==target.frame || home.canDrop(in:shown,cover:cover,scale:homeScales[i]) else{
             // Keep the last reachable location. If a window also covered
             // that location just before release, fall back to the start.
             if finished && (!desktop.hasInventory || !home.canDrop(in:home.frame,cover:cover)) {
@@ -488,7 +536,8 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
                scene.work.indices.contains(i),
                let room=roomPlacement.resolve(engine,work:scene.work[i],display:scene.displays.indices.contains(i) ?
                                                scene.displays[i]:.zero,side:model.day.homeSide,
-                                               percent:model.info.homePercent,position:site?.position) {
+                                               percent:model.info.homePercent,position:site?.position,
+                                               revision:model.lastRevision) {
                 if home.update(model.day,frame:room,ceiling:desktop.ceiling,cover:homeCover(scene)) {next=scene.work[i]}
             }
         } else {homeDisplay=HomeDisplay()}
@@ -513,6 +562,13 @@ final class WalkApp:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuDelega
         engine?.send(15)
     }
 }
+#if !QA
+// A test invocation must never fall back to reconnecting a real account.
+if CommandLine.arguments.dropFirst().contains("--qa") {
+    FileHandle.standardError.write(Data("--qa 옵션은 시험용 빌드에서만 사용할 수 있습니다.\n".utf8))
+    exit(64)
+}
+#endif
 let app=NSApplication.shared
 let delegate=WalkApp()
 app.delegate=delegate

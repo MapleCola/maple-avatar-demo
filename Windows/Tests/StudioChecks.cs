@@ -20,6 +20,12 @@ internal static partial class Checks
         {
             var controls=new WalkSettings();
             controls.Bind(empty);
+            Check(controls.Emotes.SelectedIndex==1 && empty.Settings.UseFaceEmotes && empty.Space.Plan.UseFaceEmotes,
+                "an unset emotion preference starts with each character's own face");
+            controls.Emotes.SelectedIndex=0;
+            controls.Bind(empty);
+            Check(controls.Emotes.SelectedIndex==0 && !empty.Settings.UseFaceEmotes && !empty.Space.Plan.UseFaceEmotes,
+                "rebinding the settings page preserves an explicit device emoji choice");
             controls.Speed.Value=120;
             controls.PetSize.Value=75;
             controls.HomeSize.Value=130;
@@ -58,10 +64,10 @@ internal static partial class Checks
             Check(studio.HomePage.Pet == null && studio.Mode.Visibility==Visibility.Collapsed &&
                 string.IsNullOrEmpty(studio.Mode.Text) && walk.Speed.IsEnabled && walk.PetSize.IsEnabled &&
                 walk.HomeSize.IsEnabled && walk.HomeSize.Minimum==65 && walk.HomeSize.Maximum==180 &&
-                walk.HomeSize.TickFrequency==5 && walk.Emotes.SelectedIndex==0 &&
+                walk.HomeSize.TickFrequency==5 && walk.Emotes.SelectedIndex==1 &&
                 new[] { "Trait", "Walk", "Jump", "Climb", "Life", "High", "Relation", "Distance", "Compare", "Partner" }
                     .All(name => walk.FindName(name) == null),
-                "one global page with three sliders and device emoji, without a character heading");
+                "one global page with three sliders and character faces by default, without a character heading");
             studio.Configure(PetSpec.Samples(true), false);
             await Until(() => group.Pets.All(p => p.Walking && !p.Loading));
             CheckTaskEntry(group);
@@ -112,6 +118,7 @@ internal static partial class Checks
             Check(group.Space.Plan.HomeVisible && group.Space.Plan.HomeSide == 1 && walk.House.SelectedIndex == 1 &&
                 !group.Space.Plan.HomeOffset.HasValue && walk.CustomLocation.Visibility==Visibility.Collapsed &&
                 walk.Speed.Value == 115 && walk.PetSize.Value == 90 &&
+                walk.Emotes.SelectedIndex==0 && !group.Settings.UseFaceEmotes && !group.Space.Plan.UseFaceEmotes &&
                 group.Pets.All(p=>p.Actor.SizePercent==90 && p.Actor.SpeedPercent==115) && group.Space.MotionFps == 12 &&
                 group.Pets.Select(p => (p.Actor.Trait,p.Actor.Options)).SequenceEqual(previous),
                 "a chosen edge restores anchoring and all other settings survive switching");

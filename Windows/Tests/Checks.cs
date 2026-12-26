@@ -11,6 +11,7 @@ using System.Windows.Controls;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -43,6 +44,14 @@ internal static partial class Checks
         {
             try
             {
+                if (args.Contains("--partner-controls-only"))
+                {
+                    CheckActivityMenu();
+                    await CheckPartnerPanel();
+                    Console.WriteLine($"PASS  {passed} checks");
+                    app.Shutdown(0);
+                    return;
+                }
                 if (args.Contains("--auto-update-only"))
                 {
                     CheckAutoUpdate();
@@ -167,6 +176,7 @@ internal static partial class Checks
                 await CheckRequests();
                 await CheckSelectionContrast();
                 await CheckStudio();
+                await CheckPartnerPanel();
                 CheckAutoUpdate();
                 if (!args.Contains("--base-only"))
                 {
@@ -236,7 +246,7 @@ internal static partial class Checks
         Check(player.Current == 4 && player.Playing, "starts at A04");
         var visited = new HashSet<string>();
         double elapsed = 0;
-        for (int i = 0; i < 42; i++)
+        for (int i = 0; i < 41; i++)
         {
             var motion = player.Motion;
             elapsed += motion.Duration;
@@ -246,8 +256,14 @@ internal static partial class Checks
                 player.Advance(1.0 / 60);
             }
         }
-        Check(visited.Count == 113 && player.Current == 4 && elapsed is > 124 and < 126,
-            $"automatic cycle visits 113 slots, duration {elapsed:F2}s");
+        Check(visited.Count == 110 && visited.All(k=>!k.StartsWith("A10.")) &&
+            player.Current == 4 && elapsed + Motion.All[10].Duration is > 124 and < 126,
+            $"automatic cycle visits 110 selectable slots, duration {elapsed:F2}s");
+        player.Select(9);
+        player.Select(10);
+        Check(player.Current==11,"step over cast forward");
+        player.Select(10);
+        Check(player.Current==9,"step over cast backward");
         player.Select(-1);
         Check(player.Current == 41, "wrap back");
         player.Select(42);
@@ -413,19 +429,25 @@ internal static partial class Checks
         var size = new Size(870, 675);
         try
         {
-            foreach (var motion in Motion.All)
+            var expected = Motion.All.Where(m => m.Id != 10).ToArray();
+            Check(gallery.List.Items.Count == 41, "gallery offers 41 actions");
+            for (int i = 0; i < expected.Length; i++)
             {
-                gallery.Select(motion.Id);
+                var motion = expected[i];
+                gallery.List.SelectedIndex = i;
                 content.Measure(size);
                 content.Arrange(new Rect(size));
                 content.UpdateLayout();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                var item = gallery.List.Items[motion.Id];
+                var item = gallery.List.Items[i];
                 var row = (DockPanel)(item is ListBoxItem container ? container.Content : item);
+                if (gallery.Player.Current != motion.Id || gallery.Heading.Text != motion.Name ||
+                    ((TextBlock)row.Children[0]).Text != motion.Code || gallery.Count.Text != $"{i + 1} / 41")
+                    throw new Exception($"gallery row {i} does not select {motion.Code}");
                 if (((TextBlock)row.Children[2]).Foreground is not SolidColorBrush brush || brush.Color != Colors.White)
                     throw new Exception($"selected row foreground at {motion.Code}");
             }
-            Check(true, "selected row stays white across 42 motions and scrolling");
+            Check(true, "41 rows keep their API codes, headings and selected contrast across scrolling");
         }
         finally { gallery.Close(); }
     }
@@ -493,12 +515,28 @@ internal static partial class Checks
         gallery.Player.Playing = false;
         for (var i = 0; i < 200 && gallery.Library.Loaded < 113; i++) await Task.Delay(50);
         Check(gallery.Library.Loaded == 113 && gallery.Library.Failed == 0, "WPF sample load");
+        Check(gallery.ProgressLabel.Text == "선택 41종 110칸   ·   원본 113/113칸", "gallery separates playable motions from source frames");
+        void Step(int from, Key key, int expected, int row)
+        {
+            gallery.Select(from);
+            var input = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(gallery), 0, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            gallery.RaiseEvent(input);
+            Check(input.Handled && gallery.Player.Current == expected && !gallery.Player.Playing &&
+                gallery.List.SelectedIndex == row && gallery.Heading.Text == Motion.All[expected].Name &&
+                gallery.Count.Text == $"{row + 1} / 41", $"gallery {from} {key} selects {expected} and stays paused");
+        }
+        Step(9, Key.Right, 11, 10);
+        Step(11, Key.Left, 9, 9);
+        Step(41, Key.Right, 0, 0);
+        Step(0, Key.Left, 41, 40);
         CheckPicker(gallery, savePreview);
         var stage = gallery.Stage;
         var images = new HashSet<string>();
-        foreach (var motion in Motion.All)
+        foreach (var motion in Motion.All.Where(m => m.Id != 10))
         {
             gallery.Select(motion.Id);
+            if (gallery.Player.Current != motion.Id) throw new Exception($"wrong gallery action for {motion.Code}");
             for (int k = 0; k < motion.Count; k++)
             {
                 gallery.Player.Freeze(k);
@@ -511,7 +549,7 @@ internal static partial class Checks
                 images.Add(motion.Action(k));
             }
         }
-        Check(images.Count == 113, "WPF rendered nonempty content at 113/113 positions");
+        Check(images.Count == 110, "WPF rendered every selectable frame (110/110)");
         gallery.Select(2);
         gallery.UpdateLayout();
         if (savePreview)

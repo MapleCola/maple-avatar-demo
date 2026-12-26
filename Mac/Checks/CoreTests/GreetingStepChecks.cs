@@ -107,6 +107,10 @@ internal static class GreetingStepChecks
     private static bool Sway(Bond bond)
     {
         var t=new Trial(DayMode.Free,bond,80,100,1,0);
+        // Explicit relationships are a manual walking setting. A random
+        // invitation in automatic mode can no longer force one.
+        t.Space.Plan.Automatic=false;
+        t.Space.SetPair(0,1,bond,NoticeRange.Normal);
         double x=t.Pets[0].X,low=x,high=x;
         for(int i=0;i<78;i++)
         {

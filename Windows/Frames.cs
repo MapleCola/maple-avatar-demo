@@ -60,6 +60,8 @@ internal sealed class Frame
     public bool Walkable { get; }
     public bool IsSample { get; init; }
     // Identify the image that survived layout, including duplicate fallbacks.
+    // A validated clip can share a held drawing with a different action.
+    internal bool VerifiedBody { get; set; }
     internal int Art { get; set; } = -1;
     internal int Expression { get; set; }
     internal int DreamArt { get; init; } = -1;
@@ -73,6 +75,12 @@ internal sealed class Frame
     internal Int32Rect BubbleBounds => original==null ? default : Bubble.Bounds;
     internal bool FaceEmote { get; }
     internal Frame? DreamPicture { get; }
+    internal const int TopicMotion=91;
+    internal bool Speech { get; }
+    internal Frame? TopicPicture { get; }
+    // A seat or a screen edge may move the cloud after the clip was sampled.
+    // Reuse the original crop and jump height when that happens.
+    internal DreamShot? DreamStage { get; }
     internal void Label(Slot source)
     {
         if (Art >= 0) return;
@@ -80,14 +88,23 @@ internal sealed class Frame
         Expression = (source.Emotion[1]-'0')*10 + source.Emotion[2]-'0';
     }
 
-    public Frame(BitmapSource source, bool compact = false)
+    public Frame(BitmapSource source, bool compact = false) : this(source,compact,null) { }
+
+    // The caller owns this borrowed sheet. Store only the compact result.
+    internal static Frame FromIcon(byte[] sheet) => new(null,true,sheet);
+
+    private Frame(BitmapSource? source,bool compact,byte[]? icon)
     {
-        if (source.PixelWidth != 300 || source.PixelHeight != 300) throw new LoadError("이미지 크기 오류");
-        var converted = source.Format == PixelFormats.Pbgra32 ? source : new FormatConvertedBitmap(source, PixelFormats.Pbgra32, null, 0);
-        var raw = ArrayPool<byte>.Shared.Rent(Size);
+        if (source is not {PixelWidth:300,PixelHeight:300} && icon is not {Length:>=Size})
+            throw new LoadError("이미지 크기 오류");
+        var raw = icon ?? ArrayPool<byte>.Shared.Rent(Size);
         try
         {
-            converted.CopyPixels(raw, 1200, 0);
+            if(source!=null)
+            {
+                var converted = source.Format == PixelFormats.Pbgra32 ? source : new FormatConvertedBitmap(source, PixelFormats.Pbgra32, null, 0);
+                converted.CopyPixels(raw, 1200, 0);
+            }
             int left = 300, top = 300, right = -1, bottom = -1, solid = 0, clear = 0;
             for (int i = 0; i < 90000; i++)
             {
@@ -101,13 +118,13 @@ internal sealed class Frame
                 bottom = Math.Max(bottom, y);
             }
             if (right < 0) throw new LoadError("빈 이미지");
-            Walkable = solid > 100 && clear > 100;
+            Walkable = icon==null && solid > 100 && clear > 100;
             Bounds = new(left, top, right - left + 1, bottom - top + 1);
             Fingerprint = Convert.ToHexString(SHA256.HashData(raw.AsSpan(0, Size)));
             if (!compact) image = Create(raw);
             else packed=Pack(raw);
         }
-        finally { ArrayPool<byte>.Shared.Return(raw, true); }
+        finally { if(icon==null)ArrayPool<byte>.Shared.Return(raw, true); }
     }
 
     private static byte[] Pack(byte[] raw)
@@ -124,11 +141,15 @@ internal sealed class Frame
     // An action or one emotion, never both. Decoration frames must not
     // enter the character's original art library.
     internal Frame(byte[] pixels,Frame sleeper,Frame? inset,int motion,BubbleSite site,
-        ThoughtFeeling feeling=ThoughtFeeling.None,bool dream=true,bool right=false,Frame? portrait=null)
+        ThoughtFeeling feeling=ThoughtFeeling.None,bool dream=true,bool right=false,Frame? portrait=null,
+        DreamShot? shot=null,bool speech=false)
     {
         bool emoji=feeling!=ThoughtFeeling.None;
         if(emoji ? inset!=null || motion!=-1 || dream : inset==null || motion<0 || portrait!=null)
             throw new ArgumentException("잘못된 말풍선 그림입니다.");
+        if(dream && speech)throw new ArgumentException("잠든 캐릭터의 말풍선은 사용할 수 없습니다.");
+        Speech=speech;
+        if(!dream && motion==TopicMotion)TopicPicture=inset;
         original=sleeper.Body;
         var b=original.Bounds;
         Bubble=site;
@@ -138,13 +159,26 @@ internal sealed class Frame
             Math.Max(b.Y+b.Height,BubbleBounds.Y+BubbleBounds.Height)-top);
         Fingerprint=emoji ? $"{original.Fingerprint}/emoji/{(int)feeling}/{right}"
             : original.Fingerprint+(dream ? "/dream/" : "/action/")+inset!.Fingerprint;
+        if(speech)Fingerprint+="/speech";
+        if(TopicPicture!=null)Fingerprint+=$"/topic/{right}";
         if(portrait!=null)Fingerprint+="/face/"+portrait.Fingerprint;
         if(site.Side!=0)Fingerprint+=$"/side/{site.Side}/{site.X}/{site.Y}/{site.Diameter}";
         Walkable=original.Walkable;
         Art=original.Art; Expression=original.Expression; IsSample=original.IsSample;
         Feeling=feeling;
         ThoughtArt=motion;
-        if(dream){DreamArt=motion;DreamPicture=inset;}
+        if(dream)
+        {
+            DreamArt=motion;
+            DreamPicture=inset;
+            DreamStage=shot;
+            if(shot is {} stage)
+            {
+                var a=stage.Bounds;
+                Fingerprint+=$"/{motion}/{a.X}/{a.Y}/{a.Width}/{a.Height}/{stage.Lift}/{right}";
+                if(site.Side==0)Fingerprint+=$"/above/{site.X}/{site.Y}/{site.Diameter}";
+            }
+        }
         packed=Pack(pixels);
     }
 
@@ -192,7 +226,15 @@ internal sealed class Slot(Motion motion, int index, string emotion = "E00")
     public Frame? Frame { get=>contents; set { value?.Label(this); contents=value; } }
     public string? Error { get; set; }
     public string? Duplicate { get; set; }
+    public bool Fallback => Duplicate != null &&
+        (Frame is not {VerifiedBody:true} original || original.Art!=Motion.Id);
     public bool Pending => Frame == null && Error == null && Duplicate == null;
+    internal void Reset()
+    {
+        Frame?.ReleaseImage();
+        Frame=null;
+        Error=Duplicate=null;
+    }
 }
 
 internal sealed class Library
@@ -215,13 +257,28 @@ internal sealed class Library
         return null;
     }
 
+    // CharacterFeed already decoded this exact request. A match to some
+    // other motion remains the ordinary gallery fallback, never a swing.
+    // A repeated drawing within one motion can be an intentional hold.
+    internal void StoreCharacterBody(Slot slot,Frame frame)
+    {
+        if(!slot.Pending)return;
+        if(slot.Emotion=="E00" && frame.Art<0 && frame.Body==frame && !frame.IsSample && frame.Walkable &&
+            (!seen.TryGetValue(frame.Fingerprint,out var first) ||
+                first.Motion.Id==slot.Motion.Id && first.Frame?.VerifiedBody==true))
+            frame.VerifiedBody=true;
+        Store(slot,frame);
+    }
+
     public void Store(Slot slot, Frame frame)
     {
         if (!slot.Pending) return;
         if (seen.TryGetValue(frame.Fingerprint, out var original))
         {
             slot.Duplicate = original.Code;
-            slot.Frame = original.Frame;
+            // Preserve timing and Art on an audited authentic frame. Keep
+            // Duplicate for gallery accounting and the original fallback path.
+            slot.Frame = frame.VerifiedBody ? frame : original.Frame;
         }
         else
         {
@@ -281,9 +338,10 @@ internal sealed class Library
     {
         Display(-1);
         foreach (var group in Groups)
-            foreach (var slot in group) slot.Frame = null;
+            foreach (var slot in group) slot.Reset();
         seen.Clear();
-        Loaded = 0;
+        Loaded = Failed = 0;
+        Bounds = Rect.Empty;
     }
 
     public Frame[] ForWalk()

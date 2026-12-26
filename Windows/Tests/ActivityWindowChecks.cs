@@ -32,6 +32,7 @@ internal static partial class Checks
 
         internal static void Run()
         {
+            TargetBindingChecks.Run();
             var first=new CoverWindow(4,40,new(-140,10,500,420));
             var other=new CoverWindow(7,70,new(-120,45,150,90));
             var game=new CoverWindow(9,90,new(-200,-30,700,570),Game:true,Ordinary:false);
@@ -81,6 +82,10 @@ internal static partial class Checks
                 activity.WithTarget([moved with {Game=true}],4.2)[0].Game &&
                 activity.WithTarget([moved with {Maximized=true}],4.3)[0].Maximized,
                 "independent explicit, game and display rules survive a lost activity target");
+            desk.Entries=[other,moved];
+            activity.Follow(plan,desk,4.5);
+            Check(plan.Target?.Target==first.Id && activity.WithTarget([other],4.5).Count==2,
+                "the original owner restores its target even between scans");
             var unrelated=moved with {Owner=400};
             desk.Entries=[other,unrelated];
             activity.Follow(plan,desk,5);
@@ -88,8 +93,12 @@ internal static partial class Checks
                 "a recycled handle cannot pin another process");
             desk.Entries=[other,moved];
             activity.Follow(plan,desk,6);
-            Check(plan.Target?.Target==first.Id && activity.WithTarget([other],6).Count==2,
-                "the original owner restores its target even between scans");
+            Check(plan.Target==null && activity.WithTarget([other],6).Count==1,
+                "after a confirmed owner change the previous handle cannot resume");
+            desk.Foreground=new(first.Id,first.Owner);
+            activity.Remember(desk);
+            Check(activity.Choose(plan,DayMode.Video,desk,6.5,out _) && plan.Target?.Target==first.Id,
+                "explicit selection can pin the original owner again");
             desk.Foreground=default;
             activity.Remember(desk);
             Check(!activity.Choose(plan,DayMode.Game,desk,7,out message) && message.Length>0 &&

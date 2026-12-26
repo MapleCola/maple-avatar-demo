@@ -61,12 +61,17 @@
  <Grid>
   <Viewbox Name="ChoicesView" Stretch="Fill">
    <Canvas Name="Stage" Width="332" Height="252">
-    <Grid Name="LeftTools">
+    <StackPanel Name="LeftTools" Orientation="Horizontal">
      <Button Name="Tasks" Style="{StaticResource MenuTool}" Click="OpenTasks" ToolTip="숙제 보기 (H)"
        AutomationProperties.Name="숙제 보기" AutomationProperties.AcceleratorKey="H"/>
+     <Button Name="Together" Style="{StaticResource MenuTool}" Margin="4,0,0,0" Click="OpenTogether"
+       Background="#FDE6E6" BorderBrush="#A14A58" ToolTip="함께하기 (T)"
+       AutomationProperties.Name="함께하기" AutomationProperties.AcceleratorKey="T">
+      <TextBlock FontFamily="Segoe UI Symbol" FontSize="17" Text="♥" Foreground="#99283B" IsHitTestVisible="False"/>
+     </Button>
      <Button Name="Back" Style="{StaticResource MenuTool}" Click="GoBack" ToolTip="돌아가기 (Backspace)"
        AutomationProperties.Name="돌아가기" AutomationProperties.AcceleratorKey="Backspace" Visibility="Collapsed"/>
-    </Grid>
+    </StackPanel>
     <StackPanel Name="RightTools" Orientation="Horizontal">
      <Button Name="Release" Style="{StaticResource MenuTool}" Click="ResetActivity"
        ToolTip="활동 해제 · 평소대로 돌아가요" AutomationProperties.Name="활동 해제 · 평소대로"/>
@@ -105,5 +110,7 @@
     </DockPanel>
    </Grid>
   </Border>
+  <ContentControl Name="PartnerHost" Focusable="False" Visibility="Collapsed"
+                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
  </Grid>
 </Window>

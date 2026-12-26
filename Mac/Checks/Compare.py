@@ -172,25 +172,39 @@ if '--pointer' in sys.argv:
  mouse(30,p);tick(5);assert f[19]==0 and f[65]==0
  print('PASS pointer setting, outside click, cancellation')
  peer=f[25]
- previous=None
  for trait in (0,1,2,0,0,0):
   conf(0,trait,0)
   tick(2);p=pt()
   assert mouse(7,p)>0
   tick(4)
   mouse(9,(p[0]+2,p[1]))
-  tick(19)
+  # The automatic gesture lasts longer than the expression. Check every
+  # delivered frame, including repeated presses after the face has faded.
+  trace=[]
+  def record(count):
+   for _ in range(count):
+    tick()
+    trace.append((f[19],f[65]))
+  record(19)
   face=f[65]
-  assert f[1]==p[0] and f[19] and face in (1,2,5) and face!=previous and f[43]==0,(f[19],face,previous,f[43])
-  previous=face
+  # Automatic taps may acknowledge a click with a glance or reuse a face.
+  assert f[1]==p[0] and f[19] and face in (0,1,2,5) and f[43]==0,(f[19],face,f[43])
   for j in range(8):
    assert mouse(7,p)>0
-   tick(2)
-   assert f[19] and f[65]==face
+   record(2)
    mouse(9,p)
-   tick(2)
-   assert f[19] and f[65]==face
-  tick(44)
+   record(2)
+  assert all(active for active,_ in trace),trace
+  record(44)
+  expressive=[k for k,(_,shown) in enumerate(trace) if shown]
+  assert bool(expressive)==bool(face),trace
+  if expressive:
+   assert expressive==list(range(expressive[0],expressive[-1]+1)),trace
+   assert all(trace[k]==(1,face) for k in expressive),trace
+   assert .8<=len(expressive)*.025<=1.5,(len(expressive),trace)
+  busy=[k for k,(active,_) in enumerate(trace) if active]
+  assert busy==list(range(len(busy))) and 1.5<=len(busy)*.025<=2.2,trace
+  assert not expressive or expressive[-1]<busy[-1],trace
   assert not f[19] and not f[65] and f[1]==p[0]
  assert f[25]!=peer
  print('PASS 6 tap reactions, 48 repeats ignored with all four levels off, other pet unaffected')
@@ -216,8 +230,10 @@ if '--pointer' in sys.argv:
   else:raise AssertionError('never tapped in flight '+str(mode))
   for _ in range(250):
    tick()
-   if f[19] and f[65]:break
-  assert f[19] and f[65] in (1,2,5) and f[18]==0 and not f[10],(f[19],f[65],f[18])
+   if f[19]:break
+  assert f[19] and f[18]==0 and not f[10] and not f[22],(f[19],f[65],f[18])
+  tick(18)
+  assert f[19] and f[65] in (0,1,2,5) and f[18]==0 and not f[10] and not f[22],(f[19],f[65],f[18])
   print('PASS tap from',mode,'landed and reacted at',f[1],f[2])
   send(15,[])
 

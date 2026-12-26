@@ -56,6 +56,7 @@ internal static partial class Checks
     private static void CheckWindowsEmoji()
     {
         CheckEmojiTables();
+        CheckFaceBalloons();
         DeviceEmoji.Clear();
         try
         {

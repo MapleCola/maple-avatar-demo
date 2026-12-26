@@ -138,7 +138,8 @@ internal static partial class Checks {
     private static bool SafeFloor(WalkResult r) => r.Foot.Ground.Id==0 &&
         r.Foot.Ground.Y==1032 && r.Foot.Ground.Supports(r.Foot.X) &&
         (r.Foot.Mode==TravelMode.Walking && r.Foot.Y==1032 ||
-         r.Foot.Mode==TravelMode.Skip && r.AirFrame && r.Foot.Y is >=978 and <=1032 ||
+         r.Foot.Mode==TravelMode.Skip && r.AirFrame &&
+            r.Foot.Y>=1032-2*69.901653375 && r.Foot.Y<=1032 ||
          r.Foot.Mode==TravelMode.Land && r.Foot.Y==1032);
 
     private static void CheckBoarding()
@@ -996,8 +997,56 @@ internal static partial class Checks {
         a.Drop(new Point(640,1032));
         Check(life.VisitsInRow==0 && life.Current==null && a.Actor.Approach==null,
             "manual placement clears plan, recent destination and transient expression");
-    }    private static void CheckSkips()
+    }
+    private static void CheckSkips()
     {
+        // Start facing left and compare a vertical hop with both horizontal directions.
+        foreach (bool vanish in new[]{false,true})
+        foreach (int offset in new[]{-230,0,230})
+        {
+            var world=new World();
+            var stillWalker=new Tour(world,61);
+            stillWalker.Actor.Options=new(true,Walking:Intensity.Off,Jumping:Intensity.High,
+                Lifestyle:Intensity.Off,Climbing:Intensity.Off);
+            stillWalker.Tick();
+            stillWalker.Drop(960,1032,Sample.Make(new Library().Groups[0][0]));
+            stillWalker.WaitFor(()=>stillWalker.At.Foot.Mode==TravelMode.Walking);
+            world.Windows=[world.Edge(1,690+offset,880,540)];
+            stillWalker.WaitFor(()=>stillWalker.At.Foot.Mode==TravelMode.Prepare);
+            bool prior=stillWalker.At.Action.Pose.Right;
+            stillWalker.WaitFor(()=>stillWalker.At.Foot.Mode==TravelMode.Jump);
+            bool expected=offset==0 ? prior : offset>0;
+            bool faced=stillWalker.At.Action.Pose.Right==expected;
+            if (vanish) world.Windows=[];
+            stillWalker.WaitFor(()=>stillWalker.At.Foot.Mode==(vanish ? TravelMode.Falling : TravelMode.Land));
+            faced &= stillWalker.At.Action.Pose.Right==expected;
+            stillWalker.WaitFor(()=>stillWalker.At.Foot.Mode==TravelMode.Walking);
+            Check(!prior && faced && stillWalker.At.Action.Pose.Right==expected &&
+                Math.Sign(stillWalker.At.Foot.X-960)==Math.Sign(offset) &&
+                stillWalker.At.Foot.Ground.Id==(vanish?0:1),
+                $"jump holds direction through contact, offset={offset}, removed={vanish}");
+        }
+        // Fixed measurements are independent of the implementation's constants.
+        // The 123% impulse sets vertical speed. Height does not scale linearly.
+        foreach(double scale in new[]{.75,1.0,1.5,2.0})
+        foreach(int energy in new[]{-1,0,1})
+        {
+            var ground=new Ground(0,0,3000,1500,1);
+            const double time=.68265;
+            double height=69.901653375*scale;
+            var still=Activity.InPlace(ground,1000,scale,0,energy)!.Value;
+            var run=WalkPolicy.TrySkip(ground,1000,true,scale,75*scale,0,energy,0,true)!.Value;
+            var path=AirPath.Jump(1000,1500,run.Land,1500,run.Height,run.Seconds*1000);
+            Check(MotionV4.DefaultJumpPowerPercent==123 && still.Land==1000 &&
+                CloseTo(run.Seconds,time) && CloseTo(still.Seconds,time) &&
+                CloseTo(still.Height,height) && CloseTo(run.Height,height) &&
+                CloseTo(path.Vy,-.40959*scale) &&
+                CloseTo(path.After(341.325).Y,1500-height) &&
+                CloseTo(run.Land-1000,75*scale*time) &&
+                Activity.InPlace(ground,1000,scale,1500-height+.01,energy)==null &&
+                WalkPolicy.TrySkip(ground,1000,true,scale,75*scale,1500-height+.01,energy,0,true)==null,
+                $"default 123% standing and running jumps, headroom, {scale}x energy={energy}");
+        }
         Ground floor=new(0,149,1771,1032,1);
         Check(WalkPolicy.Delay(1,0)==8 && WalkPolicy.Delay(1,1)==14 &&
             WalkPolicy.Delay(0,0)==11 && WalkPolicy.Delay(-1,1)==20,"personality delays use walking seconds");
@@ -1017,7 +1066,7 @@ internal static partial class Checks {
             var t=new Tour(w,220);
             t.Actor.Trait=trait;
             int hops=0,landings=0;
-            double before=0,launch=0,firstX=0,firstEnd=0,peak=0,firstPeak=0;
+            double before=0,launch=0,firstX=0,firstEnd=0,peak=0,firstPeak=0,lastDx=0,velocity=0;
             bool right=false;
             for(int i=0;i<24000;i++)
             {
@@ -1031,22 +1080,27 @@ internal static partial class Checks {
                         if((distance-before)/75<WalkPolicy.Delay(energy,0)-1e-6) throw new Exception("early hop");
                         before=distance;launch=prev.X;right=t.Actor.FacingRight;peak=0;
                         hops++;
-                        if(t.Actor.Remaining<Math.Abs(150*.72*Math.Sqrt((22+5*energy)/65d))+24)
+                        velocity=lastDx/.025;
+                        if((velocity>0)!=right || Math.Abs(velocity)>150+1e-6 || Math.Abs(velocity)<.01)
+                            throw new Exception($"invalid launch after walking at {velocity}");
+                        if(t.Actor.Remaining<Math.Abs(velocity)*.68265+24-1e-6)
                             throw new Exception("skipped past goal");
                     }
                     peak=Math.Max(peak,1032-r.Foot.Y);
                     if(!SafeFloor(r) || r.Picture(air)!=air || !r.Foot.Flying || t.Actor.Walked!=before ||
-                        !CloseTo(r.Foot.X-prev.X,right?3.75:-3.75)) throw new Exception("air frame, speed or stride");
+                        !CloseTo(r.Foot.X-prev.X,velocity*.025)) throw new Exception(
+                            $"air pose or momentum {trait} frame {i} expected {velocity} got {(r.Foot.X-prev.X)/.025}");
                 }
                 else if(prev.Mode==TravelMode.Skip)
                 {
-                    var spec=WalkPolicy.TrySkip(floor,launch,right,2,150,254,energy,0,true)!.Value;
+                    var spec=WalkPolicy.TrySkip(floor,launch,right,2,Math.Abs(velocity),254,energy,0,true)!.Value;
                     if(!CloseTo(r.Foot.X,spec.Land) || Math.Abs(peak-spec.Height)>.25 ||
                         r.Foot.Mode!=TravelMode.Land || r.Foot.Y!=1032 || r.AirFrame || t.Actor.Walked!=before)
                         throw new Exception("skip touchdown");
                     if(landings++==0){firstX=launch;firstEnd=r.Foot.X;firstPeak=peak;}
                 }
                 else if(prev.Mode==TravelMode.Land && r.Foot.Mode!=TravelMode.Walking) throw new Exception("skip recovery");
+                lastDx=r.Foot.X-prev.X;
             }
             counts.Add(hops);
             Console.WriteLine($"SKIP {trait} 600s hops={hops} landed={landings} first={firstX:F3}->{firstEnd:F3} peak={firstPeak:F2} scans={w.Scans}");

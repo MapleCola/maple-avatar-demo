@@ -23,7 +23,7 @@ internal sealed record ChecklistRow(
         new[] { Name, Difficulty, Value, Detail, Status }.Where(t => t.Length > 0).Distinct());
 }
 
-internal static class Checklist
+internal static partial class Checklist
 {
     public static ChecklistRow[] Present(ProgressLine line)
     {
@@ -36,6 +36,13 @@ internal static class Checklist
         return items.Select(item => Describe(line.Title, item, line.LiveDaily)).ToArray();
     }
 
+    internal static string BossDifficulty(string value) => value.Normalize().Trim().ToLowerInvariant() switch
+        {
+            "easy" => "이지", "normal" or "노말" => "노멀", "hard" => "하드",
+            "chaos" => "카오스", "extreme" => "익스트림", "" or "unknown" => "미확인",
+            _ => value
+        };
+
     private static ChecklistRow Describe(string kind, ProgressItem item, bool liveDaily)
     {
         var name = item.Name;
@@ -44,12 +51,7 @@ internal static class Checklist
             name = name[daily.Length..].TrimStart();
         if (kind == "몬스터파크")
             name = name switch { "개인" => "캐릭터", "범위 미확인" => "이용 횟수", _ => name };
-        string difficulty = kind != "주간 보스" ? "" : item.Difficulty.Trim().ToLowerInvariant() switch
-        {
-            "easy" => "이지", "normal" or "노말" => "노멀", "hard" => "하드",
-            "chaos" => "카오스", "extreme" => "익스트림", "" or "unknown" => "미확인",
-            _ => item.Difficulty
-        };
+        string difficulty = kind == "주간 보스" ? BossDifficulty(item.Difficulty) : "";
         var tone = item.Tone is "pending" or "done" or "none" ? item.Tone : "unknown";
         var status = tone switch
         {

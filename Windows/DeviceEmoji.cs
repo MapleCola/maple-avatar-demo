@@ -7,7 +7,13 @@ namespace Avatar;
 internal static class DeviceEmoji
 {
     internal const int Side = 40, Bytes = Side * Side * 4;
-    private static readonly byte[]?[] tiles = new byte[]?[(int)ThoughtFeeling.Curious + 1];
+    // Wire IDs follow the eight feelings. A hand is a game prop, never an
+    // emotion that can be picked by Thought, a face lookup or a dream.
+    internal const ThoughtFeeling Rock = ThoughtFeeling.Curious+1, Paper = Rock+1, Scissors = Paper+1;
+    internal const int Count = (int)Scissors+1;
+    private static readonly byte[]?[] tiles = new byte[]?[Count];
+    internal static bool IsHand(ThoughtFeeling value) => value is Rock or Paper or Scissors;
+    internal static bool HandsReady => Get(Rock)!=null && Get(Paper)!=null && Get(Scissors)!=null;
 
     internal static string Symbol(ThoughtFeeling feeling) => feeling switch
     {
@@ -19,6 +25,9 @@ internal static class DeviceEmoji
         ThoughtFeeling.Focus    => "🤔",
         ThoughtFeeling.Sleepy   => "😴",
         ThoughtFeeling.Curious  => "🤨",
+        Rock                    => "✊",
+        Paper                   => "✋",
+        Scissors                => "✌️",
         _ => ""
     };
 

@@ -37,6 +37,9 @@ internal static partial class Checks
             void Verify(string name,Occlusion popup,params Rect[] cuts)
             {
                 clip.Apply(canvas,popup,host,dpi,cuts);
+                // A detached visual does not get a layout pass between changing
+                // Clip and RenderTargetBitmap.Render. Match the on-screen frame.
+                root.UpdateLayout();
                 var bitmap=new RenderTargetBitmap(w,h,96*dpi,96*dpi,PixelFormats.Pbgra32);
                 bitmap.Render(root);
                 var pixels=new byte[w*h*4];

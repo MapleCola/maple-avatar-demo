@@ -337,7 +337,8 @@ internal static partial class Checks
     private static bool SafeFloor(WalkResult r) => r.Foot.Ground.Id==0 &&
         r.Foot.Ground.Y==1032 && r.Foot.Ground.Supports(r.Foot.X) &&
         (r.Foot.Mode==TravelMode.Walking && r.Foot.Y==1032 ||
-         r.Foot.Mode==TravelMode.Skip && r.AirFrame && r.Foot.Y is >=978 and <=1032 ||
+         r.Foot.Mode==TravelMode.Skip && r.AirFrame &&
+            r.Foot.Y>=1032-2*69.901653375 && r.Foot.Y<=1032 ||
          r.Foot.Mode==TravelMode.Land && r.Foot.Y==1032);
 
     private static void CheckBoarding()

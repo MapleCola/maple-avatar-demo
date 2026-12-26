@@ -14,11 +14,16 @@ enum GameClip {
         var normal=true
         var excluded=false
         var displayLevel=true
+        // Extra geometry never becomes a ledge, menu choice or target restore.
+        var coverOnly=false
         var token:Token {Token(id:id,owner:owner)}
     }
 
     struct Scene {
         var windows=[Window]()
+        private(set) var coverWindows=[Window]()
+        private(set) var homeCover=[CGRect]()
+        private(set) var pointerCover:[CGRect]?=[]
         var gameCover=[CGRect]()
         var work=[CGRect]()
         var displays=[CGRect]()
@@ -34,13 +39,14 @@ enum GameClip {
         mutating func protect(_ token:Token?) {
             guard activity != token else{return}
             activity=token
-            update(windows,foreground:foreground)
+            update(coverWindows,foreground:foreground)
         }
         func protected(_ window:Window)->Bool {window.game || window.token==activity || window.token==foreground}
 
         mutating func update(_ stack:[Window],clickedID:Int?=nil,activeOwner:Int32?=nil,foreground requested:Token?=nil) {
             revision+=1
-            windows=stack
+            coverWindows=stack
+            windows=stack.contains(where:{$0.coverOnly}) ? stack.filter{!$0.coverOnly}:stack
             gameCover=GameClip.visibleGames(stack,activity:activity)
             // An exclusion always covers its whole rectangle. A work-area
             // filling app also covers the Dock and menu bar on that display.
@@ -57,6 +63,9 @@ enum GameClip {
                     if !masks.contains(screen) {masks.append(screen)}
                 }
             }
+            // A room sits behind every raw frame, even the covered portion
+            // of a selected window. Include the Dock/menu expansion too.
+            homeCover=stack.map(\.frame)+masks
             // The active document takes precedence over all ordinary rules,
             // even on a higher ledge or when a helper floats above the document.
             for window in stack where (window.excluded || window.token==foreground) && !window.frame.isEmpty {
@@ -64,12 +73,15 @@ enum GameClip {
             }
             fixedCover=masks
             baseCover=masks.isEmpty ? gameCover:masks+gameCover
-            touched=clickedID.flatMap { id in stack.first(where:{$0.id==id})?.token }
-            activated=activeOwner.flatMap { owner in stack.first(where:{$0.normal && $0.owner==owner})?.token }
+            pointerCover=GameClip.pointerRegions(baseCover,fixed:masks)
+            touched=clickedID.flatMap { id in windows.first(where:{$0.id==id})?.token }
+            activated=activeOwner.flatMap { owner in windows.first(where:{$0.normal && $0.owner==owner})?.token }
         }
 
         func temporary(_ window:Window)->Bool {
-            window.normal && !protected(window) && !window.excluded &&
+            // The foreground has its own fixed mask. Track an ordinary
+            // crossing underneath it until the walker clears the window.
+            window.normal && !window.game && window.token != activity && !window.excluded &&
             (maximized.isEmpty || !maximized.contains(window.token))
         }
     }
@@ -110,8 +122,8 @@ enum GameClip {
         // the user just placed. A second cover or a game always takes priority.
         func partialCover(_ scene:Scene,body:CGRect)->Int {
             guard behind.count==1,let one=behind.first,
-                  !scene.fixedCover.contains(where:{$0.intersects(body)}) else{return 0}
-            for window in scene.windows {
+                  !scene.fixedCover.contains(where:{!$0.intersection(body).isEmpty}) else{return 0}
+            for window in scene.coverWindows {
                 if scene.protected(window) && !window.frame.intersection(body).isEmpty {return 0}
                 if window.token==one && window.frame.contains(body) {return 0}
             }
@@ -170,8 +182,10 @@ enum GameClip {
                     if !exposed.isEmpty {behind.insert(key)}
                 }
             }
-            if behind.isEmpty {return scene.baseCover}
-            let visible=GameClip.visibleGames(scene.windows,also:behind,activity:scene.activity)
+            if behind.isEmpty || behind.count==1 && behind.first==scene.foreground {return scene.baseCover}
+            var transient=behind
+            if let front=scene.foreground,transient.contains(front) {transient.remove(front)}
+            let visible=GameClip.visibleGames(scene.coverWindows,also:transient,activity:scene.activity)
             return scene.fixedCover.isEmpty ? visible:scene.fixedCover+visible
         }
     }
@@ -192,6 +206,56 @@ enum GameClip {
             let hit=box.intersection($0)
             return hit.isEmpty ? nil:hit.offsetBy(dx:-box.minX,dy:-box.minY)
         }
+    }
+
+    // Op 56 accepts 64 rectangles. Only compact its copy, once per scan.
+    // Never trim the painted mask or bridge a gap to fit the wire format.
+    static func pointerRegions(_ regions:[CGRect],fixed:[CGRect]=[])->[CGRect]? {
+        guard regions.count>64 else{return regions}
+        var pieces=regions
+        if !fixed.isEmpty {
+            // Fixed rectangles form the prefix. Do not split fragments
+            // crossing their edges; that can *increase* the piece count.
+            var kept=[CGRect]()
+            for region in fixed where !kept.contains(where:{$0.contains(region)}) {
+                kept.removeAll(where:{region.contains($0)})
+                kept.append(region)
+            }
+            pieces=kept+regions.dropFirst(fixed.count).filter{r in !kept.contains(where:{$0.contains(r)})}
+        }
+        func joined(_ input:[CGRect],horizontal:Bool)->[CGRect] {
+            func row(_ r:CGRect)->CGFloat {horizontal ? r.minY:r.minX}
+            func end(_ r:CGRect)->CGFloat {horizontal ? r.maxY:r.maxX}
+            func start(_ r:CGRect)->CGFloat {horizontal ? r.minX:r.minY}
+            let sorted=input.sorted {a,b in
+                if row(a) != row(b) {return row(a)<row(b)}
+                if end(a) != end(b) {return end(a)<end(b)}
+                return start(a)<start(b)
+            }
+            var out=[CGRect]()
+            for r in sorted {
+                if let last=out.last,row(last)==row(r),end(last)==end(r),
+                   start(r)<=(horizontal ? last.maxX:last.maxY) {
+                    let union=last.union(r)
+                    // Negative origins plus fractional widths can lose an
+                    // endpoint on conversion back to origin + size.
+                    if union.minX==min(last.minX,r.minX),union.minY==min(last.minY,r.minY),
+                       union.maxX==max(last.maxX,r.maxX),union.maxY==max(last.maxY,r.maxY) {
+                        out[out.count-1]=union
+                        continue
+                    }
+                }
+                out.append(r)
+            }
+            return out
+        }
+        while pieces.count>64 {
+            let count=pieces.count
+            pieces=joined(pieces,horizontal:true)
+            if pieces.count>64 {pieces=joined(pieces,horizontal:false)}
+            if pieces.count==count {return nil}
+        }
+        return pieces
     }
 
     // A floating thought must not appear on its own over the top edge of

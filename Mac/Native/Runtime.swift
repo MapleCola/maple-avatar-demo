@@ -43,6 +43,27 @@ let readPNG: Decoder = { bytes, size, out in
         return 1
     }
 }
+// The shared icon reader establishes the PNG envelope and dimensions first.
+// Return the small premultiplied bitmap at native resolution. Both hosts use
+// the same pixel-aligned placement on the 300 × 300 sheet in IconTile.
+let readIconPNG: Decoder = { bytes, size, out in
+    autoreleasepool {
+        guard size > 0, size <= 131072,
+              let src=CGImageSourceCreateWithData(Data(bytes:bytes,count:Int(size)) as CFData,nil),
+              CGImageSourceGetType(src) as String? == "public.png", CGImageSourceGetCount(src)==1,
+              CGImageSourceGetStatus(src) == .statusComplete,
+              let img=CGImageSourceCreateImageAtIndex(src,0,nil),
+              (1...128).contains(img.width), (1...128).contains(img.height),
+              CGImageSourceGetStatusAtIndex(src,0) == .statusComplete,
+              let ctx=CGContext(data:out,width:img.width,height:img.height,bitsPerComponent:8,
+                                bytesPerRow:4*img.width,space:rgba,bitmapInfo:bgra)
+        else {return 0}
+        ctx.interpolationQuality = .none
+        ctx.setBlendMode(.copy)
+        ctx.draw(img,in:CGRect(x:0,y:0,width:img.width,height:img.height))
+        return 1
+    }
+}
 enum LaunchError:Error { case runtime,entry,frames }
 final class Runtime {
     private let call:Call
@@ -76,6 +97,8 @@ final class Runtime {
         else {throw LaunchError.entry}
         call=unsafeBitCast(fn,to:Call.self)
         _=call(20,nil,0,unsafeBitCast(readPNG,to:UnsafeMutablePointer<UInt8>.self),0)
+        var iconTarget=1.0
+        _=call(20,&iconTarget,1,unsafeBitCast(readIconPNG,to:UnsafeMutablePointer<UInt8>.self),0)
         _=call(40,nil,0,unsafeBitCast(WindowExclusions.probeOwner,to:UnsafeMutablePointer<UInt8>.self),0)
         let path=test ? "" : FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first!.appendingPathComponent("MapleAvatarMac/social-v1.json").path
         let requested=test ? samples ?? 2 : UserDefaults.standard.integer(forKey:"robots")
@@ -89,6 +112,22 @@ final class Runtime {
         defer { if !bytes.isEmpty { bytes.resetBytes(in:0..<bytes.count) } }
         let n=Int32(args.count),b=Int32(bytes.count)
         return call(op,&args,n,&bytes,b)
+    }
+    // A visible goal owns its picture. Never enter the walk texture cache.
+    func partnerPicture(lane:Int,ticket:Int,generation:Int,key:String)->CGImage? {
+        let limit=128,count=key.utf8.count,size=2+limit*limit*4
+        guard (1...512).contains(count) else{return nil}
+        var args=[Double(lane),Double(ticket),Double(generation),Double(count)]
+        var bytes=[UInt8](repeating:0,count:size)
+        defer {bytes.resetBytes(in:0..<size)}
+        bytes.replaceSubrange(0..<count,with:key.utf8)
+        guard call(175,&args,4,&bytes,Int32(size))==1 else{return nil}
+        let width=Int(bytes[0]),height=Int(bytes[1])
+        guard (1...limit).contains(width),(1...limit).contains(height),
+              let provider=CGDataProvider(data:Data(bytes[2..<(2+width*height*4)]) as CFData) else{return nil}
+        return CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,
+                       space:rgba,bitmapInfo:CGBitmapInfo(rawValue:bgra),provider:provider,decode:nil,
+                       shouldInterpolate:false,intent:.defaultIntent)
     }
     func frame(_ data:inout [Double]) -> Bool {
         let n=Int32(data.count)
@@ -105,10 +144,12 @@ final class Runtime {
         }
         return copied==1 ? pixels:nil
     }
-    func roomFrame(work:CGRect,display:CGRect,side:Int)->CGRect? {
+    func roomFrame(work:CGRect,display:CGRect,side:Int,proposal:CGPoint?=nil)->CGRect? {
         var box:[Double]=[work.origin.x,work.origin.y,work.size.width,work.size.height,
                           display.origin.x,display.origin.y,display.size.width,display.size.height,Double(side)]
-        guard call(51,&box,9,nil,0)==1 else{return nil}
+        if let proposal {box.append(proposal.x);box.append(proposal.y)}
+        let count=Int32(box.count)
+        guard call(51,&box,count,nil,0)==1 else{return nil}
         return CGRect(x:box[0],y:box[1],width:box[2],height:box[3])
     }
     func updateStatus()->UpdateProgress?{
@@ -190,6 +231,7 @@ struct Pet:Decodable,Equatable {
     let refreshing,refreshable,complete:Bool
     let rows:[ProgressLine]
     var blocked:Bool?=nil
+    var partner:PartnerInfo?=nil
     var waitingForGame:Bool {walking && blocked==true}
 }
 struct PlayerPresence:Decodable,Equatable {

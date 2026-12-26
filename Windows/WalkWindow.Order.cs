@@ -8,6 +8,7 @@ namespace Avatar;
 internal sealed partial class WalkWindow
 {
     private LayerGroup? layers;
+    private BubbleOrder bubbleOrder;
 
     private sealed class LayerGroup:IPetOrder
     {
@@ -40,6 +41,29 @@ internal sealed partial class WalkWindow
         }
 
         internal void Raised()=>order.Invalidate();
+
+        internal bool CoversNeighbour(WalkWindow owner,SpriteLayout drawing)
+        {
+            Span<BubbleOrder> peers=stackalloc BubbleOrder[MeetingSpace.MaxPets];
+            Span<Rect> bodies=stackalloc Rect[MeetingSpace.MaxPets];
+            bodies.Clear();
+            bodies[owner.lane]=drawing.Ink;
+            int count=0,seen=1<<owner.lane;
+            for(int i=windows.Count-1;i>=0;i--)
+            {
+                var w=windows[i];
+                if(w==owner || w.closed || !w.IsVisible || w.canvas.Opacity<=0 || w.covered ||
+                   w.painted is not {} other || w.actor is not {} a || a.Space.At(a.Lane)!=a)continue;
+                // A replacement can coexist with its closing predecessor.
+                if((seen & (1<<a.Lane))!=0)continue;
+                seen|=1<<a.Lane;
+                if(drawing.CoversPeer(other.Ink,owner.path.Scale,owner.Current.Right))return true;
+                bodies[a.Lane]=other.Ink;
+                if(other.Decorated && (!w.bubbleOrder.Hand || a.Space.RoundFor(a)?.BothConfirmed(owner.last)==true))
+                    peers[count++]=w.bubbleOrder;
+            }
+            return owner.bubbleOrder.YieldsTo(peers[..count],bodies);
+        }
 
         private bool PartnerVisible(Walker? partner)
         {

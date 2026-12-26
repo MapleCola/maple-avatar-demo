@@ -9,13 +9,15 @@ enum DeviceEmoji {
         guard let font=NSFont(name:"AppleColorEmoji",size:80),
               font.fontName=="AppleColorEmoji" else{return 0}
         var installed=0
-        for index in 1...8 {
+        // 1...8 are feelings. 9...11 are the three hand signs, always
+        // looked up in AppleColorEmoji, even with portrait emotes enabled.
+        for index in 1...11 {
             var feeling=Double(index)
             let value=call(49,&feeling,1,nil,0)
             guard value>0,let scalar=Unicode.Scalar(UInt32(value)),
                   var pixels=tile(scalar,font:font) else{continue}
             let size=Int32(pixels.count)
-            if call(49,&feeling,1,&pixels,size)==1 {installed+=1}
+            if call(49,&feeling,1,&pixels,size)==1 && index<=8 {installed+=1}
         }
         return installed
     }
