@@ -292,8 +292,17 @@ internal static partial class Checks
             gap = next;
         }
         Check(stepped && CloseTo(gap, target), "the pair walks into greeting range without overshoot");
-        Check(stage.Poses[0].Pose.Right == (a.X > c.X) && Math.Abs(stage.Poses[0].Center - stage.Poses[1].Center) >
-            Math.Abs(a.X - c.X), "shy pair looks and steps away");
+        // The last spacing step resets the greeting clock. The two walkers
+        // then use independent reaction delays and speeds.
+        bool TurnedAway()
+        {
+            double sign = Math.Sign(a.X - c.X);
+            return stage.Poses[0].Pose.Right == (sign > 0) && stage.Poses[1].Pose.Right == (sign < 0) &&
+                (stage.Poses[0].Center - a.X) * sign > 0 && (stage.Poses[1].Center - c.X) * sign < 0;
+        }
+        for (int i = 0; i < 20 && space.Reacting && !TurnedAway(); i++) stage.Tick();
+        Check(space.Reacting && space.Count == 2 && CloseTo(Math.Abs(a.X - c.X), target) && TurnedAway(),
+            "both shy partners look and step away during the same greeting");
         stage.Finish();
         space.SetMove(true, stage.Time);
         space.Grab(a, a.X, stage.Time);
