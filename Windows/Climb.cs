@@ -30,6 +30,7 @@ internal static class Passage
     // close enough to greet, then turn back instead of walking through it.
     public static double StopAtPeer(Walker actor, double target)
     {
+        if (actor.WalkThrough) return target;
         foreach(var peer in new Neighbours(actor))
         {
             if (peer.InTransit || actor.Space.IsHeld(peer) || !actor.Route.Aligned(peer.Route) ||
@@ -44,7 +45,7 @@ internal static class Passage
 
     public static bool CanUse(Walker actor, Ground goal, double x, double radius)
     {
-        if (goal.Id==0) return true;
+        if (goal.Id==0 || actor.ManualActive) return true;
         double width=goal.Right-goal.Left, used=0;
         foreach(var peer in new Neighbours(actor))
         {
@@ -65,6 +66,7 @@ internal static class Passage
     // another exposed fragment of the same window does not occupy this one.
     public static bool CanStay(Walker actor,Ground safe)
     {
+        if(actor.ManualActive)return true;
         double width=safe.Right-safe.Left,used=0;
         foreach(var peer in new Neighbours(actor))
         {
@@ -97,8 +99,11 @@ internal static class Passage
         double left=double.NegativeInfinity,right=double.PositiveInfinity;
         foreach(var peer in new Neighbours(actor))
         {
-            if (!peer.InTransit || actor.Route.Platform.Work!=peer.Route.Platform.Work ||
+            if (!peer.InTransit || peer.ManualActive || actor.Route.Platform.Work!=peer.Route.Platform.Work ||
                 actor.Space.IsHeld(peer)) continue;
+            // Preparation still reports the launch surface. Protect only
+            // the booked destination and the full vertical path of a rail.
+            if (actor.WalkThrough && peer.Rail==null && peer.Booking?.Id!=actor.Route.Platform.Window) continue;
             if (peer.Rail is { } rail)
             {
                 if (actor.Route.Platform.Floor<rail.Top-actor.Route.Radius) continue;
@@ -137,6 +142,7 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
     private readonly Random rng=random ?? Random.Shared;
     private int streak;
     private FrameRoute? last, older;
+    internal void ChangeBounds(Rect value)=>bounds=value;
     public void Finish(FrameRoute route)
     {
         streak=last?.Rope==route.Rope ? Math.Min(streak+1,4) : 1;
@@ -159,7 +165,8 @@ internal sealed class ClimbPlanner(Rect bounds,int lane,Random? random=null)
         {
             if (!actor.CanWalk && Math.Abs(route.X-actor.X)>.001 ||
                 Passage.StopAtPeer(actor,route.X)!=route.X) continue;
-            if (route.Exit is {} exit && actor.SkipsLedge(exit) || !Passage.Free(actor,route)) continue;
+            if (route.Exit is {} exit && (actor.SkipsLedge(exit) || actor.Space.ReservesLedge(exit)) ||
+                !Passage.Free(actor,route)) continue;
             if (!actor.Rails.FitsKnown(route,body.Scale)) continue;
             double cost=Math.Abs(route.X-actor.X)/home.Work.Width +
                 (last?.X==route.X ? .58 : older?.X==route.X ? .14 : 0) + rng.NextDouble()*.91 +

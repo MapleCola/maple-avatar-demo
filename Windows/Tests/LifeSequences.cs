@@ -13,7 +13,9 @@ internal static partial class Checks
         var feeds=new[] {new Feed{PrepareSeat=true},new Feed{PrepareSeat=true}};
         var gate=new TaskCompletionSource<Frame>(TaskCreationOptions.RunContinuationsAsynchronously);
         feeds[0].Handler=(s,_)=>s.Motion.Id==7 ? gate.Task : Task.FromResult(Sample.Make(s));
-        using var group=new PetGroup(s=>feeds[s.Name=="A"?0:1],(f,i)=>new Surface(f,i));
+        // This count isolates gallery and seat traffic. A random greeting can
+        // legitimately add an unrelated A00 expression before the viewer opens.
+        using var group=new PetGroup(s=>feeds[s.Name=="A"?0:1],(f,i)=>new Surface(f,i),encounters:new GreetingRoll(1));
         group.Configure([Demo("A"),Demo("B")],true,true);
         var a=group.Current;
         var b=group.Pets[1];
@@ -27,11 +29,36 @@ internal static partial class Checks
         await Until(()=>!a.Loading);
         foreach(var p in group.Pets)p.Actor.Options=new WalkOptions(true,10,Intensity.Auto,Intensity.Off);
         var scene=new Scene(new World());
-        var pair=group.Pets.Select(p=>new LifeWalk(p.Actor,p.Library,913+p.Lane)).ToArray();
+        var pair=group.Pets.Select(p=>new LifeWalk(p.Actor,p.Library,913+p.Lane,WarmSeatedReplies(p))).ToArray();
         for(int i=1;i<=2400;i++)foreach(var walk in pair)walk.Step(scene,i);
         Console.WriteLine($"LIFE fresh pair first seat seconds {pair[0].First:F2} {pair[1].First:F2}");
-        Check(pair.All(p=>p.First is >0 and <60) && feeds.All(f=>f.Calls.Count==8),
-            "both fresh walk-only sprites sit during activity before idle, without expression requests");
+        Check(group.Pets.All(p=>p.Walking && !p.Loading && p.Actor.Walked>0 && p.Rest.Sitting!=null) &&
+            feeds.All(f=>f.Calls.Count==8), "first minute keeps both seats available without extra reads");
+
+        // The live walkers use Random.Shared. A nearby peer can defer sitting,
+        // so also exercise both actual seat images under a repeatable approach.
+        var room=new MeetingSpace(new GreetingRoll(1));
+        var seated=group.Pets.Select(p=>
+        {
+            int seed=913+p.Lane;
+            var kit=new GreetingFrames(new RestFrames(p.Library,loadFace:()=>throw new Exception("unexpected seated read")));
+            var replies=new[] {Greeting.Smile,Greeting.Wink}.Select(kind=>
+            {
+                var cached=p.Rest.SeatedSlot(kind)!.Frame!;
+                kit.Store(kit.SeatedSlot(kind)!,cached);
+                return cached;
+            }).ToArray();
+            var actor=new Walker(p.Lane,room,kit,()=>throw new Exception("unexpected gesture read"),new Random(seed))
+                { Trait=p.Lane==0 ? Temper.Lively:Temper.Calm, Options=p.Actor.Options };
+            room.Attach(actor);
+            return new LifeWalk(actor,p.Library,seed,replies);
+        }).ToArray();
+        var fixedScene=new Scene(new World());
+        for(int i=1;i<=2400;i++)foreach(var walk in seated)walk.Step(fixedScene,i);
+        Console.WriteLine($"LIFE seeded pair first seat seconds {seated[0].First:F2} {seated[1].First:F2}");
+        Check(seated.All(p=>p.First is >0 and <60) && feeds.All(f=>f.Calls.Count==8),
+            "seeded first minute renders both early seats with no extra reads");
+        foreach(var walk in seated)room.Detach(walk.Actor);
         group.SetViewer(true);
         await Until(()=>!a.Loading);
         group.Focus(b);
@@ -55,7 +82,7 @@ internal static partial class Checks
             var p=solo.Current;
             await Until(()=>!p.Loading);
             p.Actor.Options=new WalkOptions(true,10,Intensity.Auto,Intensity.Off);
-            var only=new LifeWalk(p.Actor,p.Library,421);
+            var only=new LifeWalk(p.Actor,p.Library,421,missing ? [] : WarmSeatedReplies(p));
             var desk=new Scene(new World());
             for(int i=1;i<=4800;i++)only.Step(desk,i);
             Check(p.Walking && p.Failure==null && p.Actor.Walked>1500 && feed.Calls.Count==8 &&
@@ -97,25 +124,29 @@ internal static partial class Checks
             offline.Handler=(_,_)=>throw new Exception("unexpected load");
             var desk=new World();
             var scene2=new Scene(desk);
-            var active=new LifeWalk(p.Actor,p.Library,425);
+            var replies=WarmSeatedReplies(p);
+            var active=new LifeWalk(p.Actor,p.Library,425,replies);
             p.Actor.Trait=Temper.Lively;
             int peak=0,kept=0;
-            var extras=new[]{6,7,13,24}.SelectMany(i=>p.Library.Groups[i]).ToArray();
+            // Full galleries can pick any cached arm clip from A12 through A32.
+            var extras=p.Library.Groups.SelectMany(g=>g).Where(s=>s.Compact)
+                .Select(s=>s.Frame!).Concat(replies).Distinct().ToArray();
             for(int i=1;i<=24000;i++)
             {
                 var r=active.Step(scene2,i);
                 p.SetAirborne(r.AirFrame);
                 if(p.Loading || p.Failure!=null || offline.Calls.Count!=113)throw new Exception("new demand");
                 int live=0;
-                foreach(var slot in extras)if(slot.Frame?.Resident!=null)live++;
+                foreach(var frame in extras)if(frame.Resident!=null)live++;
                 peak=Math.Max(peak,live);
                 kept=Math.Max(kept,p.Actor.Images.Count);
             }
-            Console.WriteLine($"LIFE cache peakResidentExtras={peak} kept={kept} noExtraReads={offline.Calls.Count==113}");
-            Check(active.Swings>0 && active.Seats>0 && peak is >=3 and <=7 && kept is >0 and <=6 && offline.Calls.Count==113,
+            Console.WriteLine($"LIFE cache armFrames={active.ArmFrames} peakResidentExtras={peak} kept={kept} noExtraReads={offline.Calls.Count==113}");
+            // Six retained frames, a seated base and up to five frames of the active clip.
+            Check(active.ArmFrames>0 && active.Seats>0 && peak is >=3 and <=12 && kept is >0 and <=6 && offline.Calls.Count==113,
                 "hidden gallery, seat and arm sequences bound decoded extras with zero added reads");
             p.SetWalk(false);
-            Check(extras.All(s=>s.Frame?.Resident==null),"ending walk releases all decoded life sprites");
+            Check(extras.All(f=>f.Resident==null),"ending walk releases all decoded life sprites");
         }
 
         var removed=new Feed{PrepareSeat=true};
@@ -132,8 +163,23 @@ internal static partial class Checks
             "disposing during seat preparation discards late images");
     }
 
+    // A seated smile or wink has its own A07 image outside the 113 gallery
+    // slots. Prime only these two for a walk that must make no further reads.
+    private static Frame[] WarmSeatedReplies(PetSession pet)
+    {
+        return new[] {Greeting.Smile, Greeting.Wink}.Select(kind =>
+        {
+            var slot=pet.Rest.SeatedSlot(kind)!;
+            if(!slot.Pending)throw new Exception("unexpected eager seated reply");
+            pet.Rest.Store(slot, Sample.Make(slot));
+            return slot.Frame is {Walkable:true, Art:7, Expression:1 or 2} face ? face :
+                throw new Exception("unavailable seated reply");
+        }).ToArray();
+    }
+
     private sealed class LifeWalk
     {
+        private readonly Frame[] sittingFaces;
         public readonly Walker Actor;
         private readonly WalkMotion motion;
         private readonly Frame[] steps;
@@ -141,14 +187,15 @@ internal static partial class Checks
         private readonly WalkCycle cycle;
         private Frame? previous;
         public double First,Seconds;
-        public int Seats,Swings,Taps,Fidgets,Turns,Bursts,Doubles,Triples;
+        public int Seats,Swings,Taps,Fidgets,Turns,Bursts,Doubles,Triples,ArmFrames;
         public readonly List<double> Lengths=[];
         private int hops;
         private bool seated,swung,tapped,fidget,turn;
         private TravelMode last;
         private double started;
-        public LifeWalk(Walker actor,Library library,int seed)
+        public LifeWalk(Walker actor,Library library,int seed,params Frame[] sittingFaces)
         {
+            this.sittingFaces=sittingFaces;
             Actor=actor;
             lib=library;
             steps=lib.ForWalk();
@@ -166,13 +213,15 @@ internal static partial class Checks
             if(d.Image!=previous){_=Actor.Images.Show(d.Image);previous=d.Image;}
             if(d.Seated)
             {
-                if(d.Image!=lib.Groups[7][0].Frame || Math.Abs(d.ContactY-r.Foot.Y-r.Offset)>1)
+                if((d.Image!=lib.Groups[7][0].Frame && !sittingFaces.Contains(d.Image)) || Math.Abs(d.ContactY-r.Foot.Y-r.Offset)>1)
                     throw new Exception("wrong seated sprite or contact");
                 if(!seated){if(First==0) First=now; Seats++; started=now;}
                 Seconds+=.025;
             }
             else if(seated)Lengths.Add(now-started);
             seated=d.Seated;
+            if(r.Action.Gesture && d.Image.Art is >=12 and <=32 &&
+                Array.Exists(lib.Groups[d.Image.Art],s=>s.Frame==d.Image))ArmFrames++;
             bool swing=r.Action.Gesture && Array.Exists(lib.Groups[13],s=>s.Frame==d.Image);
             bool tap=r.Action.Gesture && Array.Exists(lib.Groups[24],s=>s.Frame==d.Image);
             bool wiggle=Actor.Life.Current==BreakPose.Fidget && d.Image==steps[2] && Actor.AtRest is >.35 and <1.15;

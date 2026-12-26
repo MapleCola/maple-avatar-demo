@@ -57,17 +57,24 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private bool descending, clearFloor;
     private bool exploredFloor;
     private nint last, older;
+    private uint? lastOwner;
+    private bool SameVisit(nint id,uint? owner)=>id==last && owner is >0 && owner==lastOwner;
     private readonly nint[] recent = new nint[6];
     private double? untilSkip;
     public (nint Last,nint Older) Visits => (last,older);
-    public void JumpLanded(nint id)
+    public void JumpLanded(nint id,Walker actor,Scene scene)
     {
         leaps=Math.Min(4,leaps+1);climbs=0;
-        Landed(id);
+        Landed(id,actor,scene,false);
     }
-    private void Landed(nint id)
+    private void Landed(nint id,Walker actor,Scene scene,bool climb)
     {
         if (id == 0) return;
+        // A reused handle must not inherit curiosity or a repeat delay.
+        // Check only at real arrivals and before deferring another visit.
+        var owner=scene.WindowOwner(id);
+        actor.Life.Arrive(id,climb,SameVisit(id,owner));
+        lastOwner=owner;
         RoutePicker.Record(recent,id);
         if (last != id) (last,older) = (id,last);
         exploredFloor=false;
@@ -80,14 +87,19 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private FrameRoute? climbing;
     private double loadDeadline;
     public ClimbPlanner Climber { get; } = new(bounds,lane,random);
+    internal void ChangeBounds(Rect value)
+    {
+        bounds=value;
+        Climber.ChangeBounds(value);
+    }
     public FrameRoute? Departure { get; private set; }
-    public void Recovered(FrameRoute route,bool arrived,Walker actor)
+    public void Recovered(FrameRoute route,bool arrived,Walker actor,Scene scene)
     {
         if (arrived)
         {
             Climber.Finish(route);
             climbs=Math.Min(4,climbs+1);leaps=0;
-            if (route.Exit is { } exit) Landed(exit.Id);
+            if (route.Exit is { } exit) Landed(exit.Id,actor,scene,true);
         }
         if (railLevel==jumping || !actor.CanJump || route.Exit.HasValue) wait=Delay(actor);
         if (railLevel!=jumping) railWait=4+4*rng.NextDouble();
@@ -99,6 +111,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     private bool watched, moved;
     private DesktopArea? lastFront;
     private double quietUntil;
+    private AttentionCue settledWindow;
 
     // Observe the shared geometry sample only. A continuously moving window neither
     // triggers repeated scans nor pins a walker at its old edge.
@@ -107,6 +120,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         var front = scene.Area;
         if (!watched || front != lastFront)
         {
+            settledWindow.Forget();
             clearFloor = false;
             moved = watched && front is { Target: not 0 } changed &&
                 changed.Target != home.Target && changed.Work == home.Work;
@@ -121,6 +135,25 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
             // A moving foreground must not freeze the frequency clock.
             moved=false;
             return null;
+        }
+        // This older foreground-window path runs before the ordinary
+        // busy check, even for a lone walker. Do not let Aim end a rest.
+        // The same geometry can be considered once, on release, with the
+        // usual distance, visibility and route checks still below.
+        if(actor.Space.Plan.Automatic)
+        {
+            if(actor.Life.Current==BreakPose.Nap || actor.Booking.HasValue || actor.Rail.HasValue)
+            {
+                moved=false;
+                return null;
+            }
+            settledWindow.Notice(offered.Target,now);
+            if(actor.Life.Busy && settledWindow.Pending(offered.Target,now))return null;
+            if(!settledWindow.Decide(offered.Target,now))
+            {
+                moved=false;
+                return null;
+            }
         }
         moved = false;
         if (offered.Work != home.Work || offered.Target == home.Target) return null;
@@ -143,6 +176,11 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
     }
     public void Cancel(Walker actor, bool reset = false)
     {
+        if(actor.Space.Plan.Automatic && moved)
+        {
+            moved=false;
+            settledWindow.Forget();
+        }
         if (reset || pending.HasValue || climbing.HasValue)
         {
             if (reset || pending.HasValue || railLevel==jumping) wait=Delay(actor);
@@ -188,7 +226,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         foreach (var edge in VisibleEdges.All(scene,home.Floor,bounds,lane,solo,SizePercent))
         {
             if (offered.HasValue && edge.Area != offered || actor.Space.Avoids(edge.Area.Target) ||
-                !inspect && actor.SkipsLedge(edge.Part)) continue;
+                !inspect && (actor.SkipsLedge(edge.Part) || actor.Space.ReservesLedge(edge.Part))) continue;
             var candidate = !actor.CanWalk ? Activity.FromHere(actor,from,edge,last,older) :
                 WalkPolicy.Approach(actor.X,actor.FacingRight,from,edge.Part,
                 edge.Path.TravelScale,edge.Ceiling,home.Work.Height,actor.Options.HighJump,
@@ -210,7 +248,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
 
     // Consume only actual steps, not elapsed wall time, transport, pauses or airtime.
     public WalkPolicy.Skip? Skip(Scene scene, DesktopArea home, Walker actor, Ground floor, WalkTrack path, bool solo, double now,
-        double walkedSeconds, bool free)
+        double walkedSeconds, bool free, double strideRate)
     {
         if (!actor.CanJump || !free || !clearFloor || moved || floor.Id != 0 || pending.HasValue || climbing.HasValue ||
             actor.Approach.HasValue || actor.Space.Moving || actor.Space.IsReacting(actor) ||
@@ -226,7 +264,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         }
         untilSkip = Math.Max(0,untilSkip.Value - walkedSeconds);
         if (untilSkip > 0) return null;
-        double speed = MotionV4.Rate(actor.SpeedPercent) * scale;
+        double speed = MotionV4.Rate(actor.SpeedPercent) * scale * strideRate;
         double minFoot = home.Work.Top + path.AnchorY;
         var hop=actor.CanWalk
             ? WalkPolicy.TrySkip(floor,actor.X,actor.FacingRight,scale,speed,minFoot,energy,0,true)
@@ -360,7 +398,7 @@ internal sealed class Excursion(Rect bounds, int lane, Random? random = null)
         // The offered-window path has already run and never incurs this pause.
         if(!exploredFloor && ground.Id==0 && actor.CanWalk && actor.CanJump &&
             actor.Options.Jumping==Intensity.Auto && actor.Life.VisitsInRow>=2 &&
-            normal is { } same && same.Area.Target==last &&
+            normal is { } same && same.Area.Target==last && SameVisit(last,scene.WindowOwner(last)) &&
             rng.NextDouble()<.51-.32*actor.Life.Needs.Exploration)
         {
             exploredFloor=true;

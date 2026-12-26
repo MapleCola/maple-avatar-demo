@@ -22,6 +22,13 @@ internal sealed class WalkGoals(Random random)
     public bool Visiting => visiting;
     private double initialDistance, settling;
     private Corridor support;
+
+    // An unseen passerby cannot crowd a walk or interrupt a visit. Keep
+    // the place of someone already resting or committed to a landing.
+    private static bool OccupiesPlace(Walker peer) =>
+        !peer.WalkThrough || peer.VisibleOnPath || peer.Idle || peer.LastSitting ||
+        peer.Corner.Waiting || peer.Booking.HasValue || peer.Rail.HasValue;
+
     private void CancelVisit()
     {
         if(visiting) active=false;
@@ -48,7 +55,7 @@ internal sealed class WalkGoals(Random random)
         {
             foreach(var peer in new Passage.Neighbours(actor))
             {
-                if(peer.Route.Platform!=route.Platform) continue;
+                if(peer.Route.Platform!=route.Platform || !OccupiesPlace(peer)) continue;
                 double gap=Math.Abs(actor.X-peer.X);
                 bool near=gap<=actor.Space.NoticeDistance(actor,peer);
                 // A close-range setting may put the adjacent seat just
@@ -110,7 +117,7 @@ internal sealed class WalkGoals(Random random)
         double cost=0;
         foreach(var peer in new Passage.Neighbours(actor))
         {
-            if(peer.InTransit || peer.Route.Platform!=actor.Route.Platform) continue;
+            if(peer.InTransit || peer.Route.Platform!=actor.Route.Platform || !OccupiesPlace(peer)) continue;
             double near=actor.Space.NoticeDistance(actor,peer);
             if(near>0) cost=Math.Max(cost,1-Math.Abs(x-peer.X)/near);
         }
@@ -186,7 +193,7 @@ internal sealed class WalkGoals(Random random)
                     room * (.35 + random.NextDouble() * .65)));
                 goal = start + (right ? distance : -distance);
             }
-            else if(voluntary && leavingCorner==0 && actor!.Refuge.Visit(actor,ground,random) is {} home)
+            else if(voluntary && leavingCorner==0 && !actor!.AutomaticVideo && actor.Refuge.Visit(actor,ground,random) is {} home)
             {
                 visiting=true;
                 goal=(home-ground.Left)/span;
@@ -194,6 +201,18 @@ internal sealed class WalkGoals(Random random)
             else
                 goal = Pick(start, right, oldX.HasValue ? (oldX.Value - ground.Left) / span : null,
                     trait,exploration,ground,actor);
+            if(actor is { AutomaticVideo:true } && !visiting)
+                goal=(actor.VideoStroll(ground,ground.Left+goal*span,random)-ground.Left)/span;
+            if(actor!=null)
+            {
+                double chosen=ground.Left+goal*span;
+                double adjusted=actor.GameStop(ground,chosen,random);
+                if(adjusted!=chosen)
+                {
+                    goal=(adjusted-ground.Left)/span;
+                    visiting=false;
+                }
+            }
             oldX = null;
             active = true;
             depart = false;

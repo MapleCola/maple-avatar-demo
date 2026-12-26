@@ -240,7 +240,9 @@ internal sealed class Preferences
     public int SpeedPercent => Percent(data.SpeedPercent,MotionV4.ValidSpeed,data.Speeds);
     public int SizePercent => Percent(data.SizePercent,WalkTrack.ValidSize,data.Sizes,DefaultSizePercent);
     public int HomePercent => Percent(data.HomePercent,HomeRoom.ValidPercent);
-    public bool UseFaceEmotes => data.UseFaceEmotes.ValueKind==JsonValueKind.True;
+    // Keep an explicit device-emoji choice. Before a choice has been made,
+    // try the user's own cached face first. Hand signs remain device glyphs.
+    public bool UseFaceEmotes => data.UseFaceEmotes.ValueKind is JsonValueKind.True or JsonValueKind.Undefined;
     internal bool HasGlobalAppearance => data.SpeedPercent.ValueKind!=JsonValueKind.Undefined;
 
     internal void SetGlobalAppearance(int speed,int size,int homePercent,bool useFaceEmotes)

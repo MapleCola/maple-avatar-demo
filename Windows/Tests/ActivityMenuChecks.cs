@@ -42,6 +42,7 @@ internal static partial class Checks
                 "only five activities in the initial speech menu");
             Check(Matches(ActivityBubble.Main,3) && menu.FindName("Now")==null, "only Maple lights for a boss activity, with no status strip");
             var game = menu.Stage.Children.OfType<System.Windows.Controls.Button>().First();
+            var oldWork = menu.Stage.Children.OfType<System.Windows.Controls.Button>().ElementAt(2);
             game.ApplyTemplate();
             Check(game.Template.FindName("Bubble",game) is System.Windows.Shapes.Path path && PetMenu.IsButtonHit(path)
                 && !PetMenu.IsButtonHit(menu.Stage) && !PetMenu.IsButtonHit(menu.ChoicesView)
@@ -50,6 +51,11 @@ internal static partial class Checks
             menu.Stage.Children.OfType<System.Windows.Controls.Button>().ElementAt(3).RaiseEvent(new RoutedEventArgs(click));
             Check(Matches(ActivityBubble.Maple,0) && !pet.Homework.Scheduled,
                 "Maple subchoices do not load tasks");
+            // The old page owned the "Work" button. Delivering
+            // it would commit a mode without needing any external window.
+            oldWork.RaiseEvent(new RoutedEventArgs(click));
+            Check(Matches(ActivityBubble.Maple,0) && group.Space.Plan.Mode==DayMode.Boss && pet.MenuOpen && !pet.Homework.Scheduled,
+                "a detached activity button cannot send its old command into another page");
             group.Space.Plan.Choose(DayMode.Free,null,MeetingSpace.Clock);
             menu.Back.RaiseEvent(new RoutedEventArgs(click));
             Check(Matches(ActivityBubble.Main,-1) &&
@@ -58,8 +64,8 @@ internal static partial class Checks
             Check(menu.Schedule.State == pet.Homework && pet.Homework.Scheduled && !group.Pets[1].Homework.Scheduled,
                 "only the clicked character starts a task watch");
             menu.ChecklistBack.RaiseEvent(new RoutedEventArgs(click));
-            Check(menu.Schedule.State == null && !pet.Homework.Scheduled && pet.MenuOpen,
-                "returning to activities releases task interest without closing the menu");
+            Check(menu.Schedule.State == null && !pet.Homework.Scheduled && pet.MenuOpen && !pet.EndHomework(),
+                "returning to activities releases task interest and its response without closing the menu");
         }
         finally { menu.Dismiss(false); }
         Check(!pet.MenuOpen && !pet.Homework.Scheduled, "close releases the walking character");

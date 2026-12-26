@@ -113,12 +113,33 @@ internal static class CornerRestChecks
     public static void Run()
     {
         EmptyAndFresh();
+        SoloExpressions();
         Occupancy();
         PlacementAndCover();
         PairAndIdle();
         ColdStart();
         WakeWithLedge();
         ResumeAfterRest();
+    }
+
+    private static void SoloExpressions()
+    {
+        var t=new Runway();
+        t.Pair.Plan.Automatic=true;
+        var pet=t.One;
+        var frames=new GreetingFrames(pet.Rest);
+        var rng=new Random(219);
+        pet.Actor.Corner.Arrive(0,true);
+        int blinks=0,previous=0;
+        for(int tick=0;tick<40*80;tick++)
+        {
+            var frame=pet.Actor.Corner.Pose(frames,pet.Actor,rng,.025);
+            if(frame is not {Art:7,Expression:0 or 6})
+                throw new Exception("a solitary corner blink became an unsolicited smile");
+            if(previous==0 && frame.Expression==6)blinks++;
+            previous=frame.Expression;
+        }
+        Check(blinks>=8 && pet.Requests==0,"automatic solo rest passes two former fourth-blink smile cycles in the same seat");
     }
 
     private static void ResumeAfterRest()

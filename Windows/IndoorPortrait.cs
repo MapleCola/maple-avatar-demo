@@ -30,9 +30,25 @@ internal static class IndoorPortrait
         catch { ArrayPool<byte>.Shared.Return(raw,true);throw; }
         finally { if(release)frame.ReleaseImage(); }
     }
+    private const int ProneRadius=36, SeatRadius=33;
     internal const double ProneScale=1.20, SeatScale=1.30;
-    internal static double ChairScale(Frame frame,double unit)=>
-        unit*(frame.IsSample ? 1.04 : frame.Art==4 ? ProneScale : SeatScale);
+    internal static double ChairScale(Frame frame,double unit)
+    {
+        double scale=unit*(frame.IsSample ? 1.04 : frame.Art==4 ? ProneScale : SeatScale);
+        if(frame.Art is not (4 or 7))return scale;
+        var b=frame.Bounds;
+        double shift=frame.Art==7 ? MotionV4.Seat:0;
+        double radius=Math.Max(150-b.X,b.X+b.Width-150);
+        double above=Math.Max(0,200-b.Y);
+        double below=Math.Max(0,b.Y+b.Height-200);
+        // Keep the original chair footprint and the adjacent bubble space.
+        // A longer hat reduces the scale of the whole pose, never its pixels.
+        double limit=HomeRoom.Radius*unit-1;
+        if(!frame.IsSample)limit=Math.Min(limit,scale*(frame.Art==4 ? ProneRadius:SeatRadius));
+        return Math.Min(scale,Math.Min(limit/Math.Max(1,radius),
+            Math.Min((HomeRoom.Above*unit-1)/Math.Max(1,above-shift),
+                     (HomeRoom.Below*unit-1)/Math.Max(1,below+shift))));
+    }
 
     internal static Frame Fit(Frame source)
     {
@@ -43,7 +59,7 @@ internal static class IndoorPortrait
         {
             if(entry.Chair!=null)return entry.Chair;
             bool prone=frame.Art==4;
-            int x=prone ? 114:117, y=prone ? 136:129;
+            int x=150-(prone ? ProneRadius:SeatRadius), y=prone ? 136:129;
             int right=300-x, bottom=prone ? 213:201;
             var b=frame.Bounds;
             if(b.X>=x && b.X+b.Width<=right && b.Y>=y && b.Y+b.Height<=bottom)
@@ -51,18 +67,41 @@ internal static class IndoorPortrait
             var pixels=Read(frame);
             try
             {
-                // Keep the central pixels, even with a very wide weapon.
-                // The copy is used exclusively on the chair. The library,
-                // the gallery and the walk's hit mask retain the whole frame.
+                // These are starting bounds, not a crop. Hats, tails and
+                // ribbons may cross any of the four edges in either pose.
+                // Only a clear strip can separate art from distant effects.
+                Span<byte> rows=stackalloc byte[300],columns=stackalloc byte[300];
+                rows.Clear();
+                columns.Clear();
+                for(int row=b.Y;row<b.Y+b.Height;row++)
+                for(int col=b.X;col<b.X+b.Width;col++)
+                    if(pixels[row*Stride+col*4+3]!=0)rows[row]=columns[col]=1;
+                while(y>0 && rows[y-1]!=0)y--;
+                while(bottom<300 && rows[bottom]!=0)bottom++;
+                while(x>0 && columns[x-1]!=0)x--;
+                while(right<300 && columns[right]!=0)right++;
+                int start=x;
+                if(prone)
+                {
+                    // Preserve the established centring of the prone pose.
+                    // No resampling: translate the entire visible silhouette.
+                    while(x<right && columns[x]==0)x++;
+                    while(right>x && columns[right-1]==0)right--;
+                    start=150-(right-x)/2;
+                }
+                if(start==x && b.X>=x && b.X+b.Width<=right && b.Y>=y && b.Y+b.Height<=bottom)
+                    return entry.Chair=frame;
+                int end=start+right-x;
                 Array.Clear(pixels,0,y*Stride);
                 Array.Clear(pixels,bottom*Stride,Bytes-bottom*Stride);
                 int count=0;
                 for(int row=y;row<bottom;row++)
                 {
                     int at=row*Stride;
-                    Array.Clear(pixels,at,x*4);
-                    Array.Clear(pixels,at+right*4,x*4);
-                    for(int i=at+4*x+3;i<at+4*right;i+=4)if(pixels[i]>64)count++;
+                    if(start!=x)Buffer.BlockCopy(pixels,at+4*x,pixels,at+4*start,4*(right-x));
+                    Array.Clear(pixels,at,4*start);
+                    Array.Clear(pixels,at+4*end,Stride-4*end);
+                    for(int i=at+4*start+3;i<at+4*end;i+=4)if(pixels[i]>64)count++;
                 }
                 if(count<=100)return entry.Chair=frame;
                 var bitmap=BitmapSource.Create(300,300,96,96,PixelFormats.Pbgra32,null,pixels,Stride);
@@ -90,7 +129,9 @@ internal static class IndoorPortrait
             var raw=Read(frame);
             try
             {
-                int cx=145,cy=frame.Art switch {7=>165,6=>139,_=>156};
+                // A06 artwork is already anchored at the feet. The host applies
+                // the upward jump offset after decoding, outside this sheet.
+                int cx=145,cy=frame.Art switch {7=>165,6=>162,_=>156};
                 int w=40,h=38;
                 if(frame.IsSample)
                 {

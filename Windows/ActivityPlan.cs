@@ -7,12 +7,17 @@ namespace Avatar;
 // adapters retain the window owner and only pass live, anonymous geometry.
 internal enum DayMode { Free, Game, Video, Work, Boss, Hunt, Rest }
 
-internal sealed class ActivityPlan
+internal sealed partial class ActivityPlan
 {
     public DayMode Mode {get; private set;}
     public double Since {get; private set;}
     public int Revision {get; private set;}
+    // A missed scan changes where we may walk, not what the user chose.
+    // Keep the last window ID across that gap. The owner stays native.
+    internal int IntentRevision {get; private set;}
+    private nint selectedId;
     public DesktopArea? Target {get; private set;}
+    internal MeetingSpace? HomeGroup {get; init;}
     public int HomeSide {get; private set;}=1;
     public bool HomeVisible {get; private set;}=true;
     public int HomePercent {get; private set;}=100;
@@ -37,6 +42,11 @@ internal sealed class ActivityPlan
     // not create invisible benches on every floor. A standalone simulation
     // can leave this unspecified to use the supplied floor.
     internal Rect? HomeScreen {get; set;}
+    // A host voting from the last drawn floors can stage a replacement.
+    // The current room remains authoritative until that host publishes it.
+    internal DesktopArea? HomeFloorHint {get;set;}
+    internal DesktopArea HomeVote(DesktopArea floor) =>
+        HomeFloorHint is {} hint && HomeScreen==floor.Work && hint.Work!=floor.Work ? hint:floor;
     public bool Automatic {get; set;}
     public static bool NeedsWindow(DayMode mode) =>
         mode is DayMode.Game or DayMode.Video or DayMode.Boss or DayMode.Hunt;
@@ -46,7 +56,10 @@ internal sealed class ActivityPlan
         if(!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         if(!double.IsFinite(now) || now<0) throw new ArgumentOutOfRangeException(nameof(now));
         if(!NeedsWindow(mode)) target=null;
+        IntentRevision++;
+        selectedId=target?.Target ?? 0;
         if(mode==Mode && Target?.Target==target?.Target) {UpdateTarget(target);return;}
+        ClearTargetCovers();
         Mode=mode;
         Since=now;
         Target=target;
@@ -55,8 +68,22 @@ internal sealed class ActivityPlan
     public void UpdateTarget(DesktopArea? target)
     {
         if(!NeedsWindow(Mode)) return;
+        if(target is {Target:not 0} live)
+        {
+            if(selectedId!=0 && selectedId!=live.Target) IntentRevision++;
+            selectedId=live.Target;
+        }
+        if(Target!=target) ClearTargetCovers();
         if(Target?.Target!=target?.Target) Revision++;
         Target=target;
+    }
+    internal void EndTarget()
+    {
+        // An owner change can arrive while the old window is already absent.
+        if(selectedId==0)return;
+        selectedId=0;
+        IntentRevision++;
+        UpdateTarget(null);
     }
     public void SetHome(int side,bool visible)
     {
@@ -68,8 +95,11 @@ internal sealed class ActivityPlan
     }
     public bool Gathering(double now,int lane) => Mode switch
     {
-        DayMode.Work or DayMode.Video => true,
-        // The audience drifts home individually. Callback order is immaterial.
+        DayMode.Work => true,
+        DayMode.Video => !Automatic || Target.HasValue && coverCount<0,
+        // Automatic rest closes new greetings immediately. Only the
+        // legacy coordinated walk retains the staggered trip home.
+        DayMode.Rest when Automatic => true,
         DayMode.Rest => now-Since>=4+(lane*5%MeetingSpace.MaxPets)*1.2,
         _ => false
     };
@@ -79,5 +109,6 @@ internal sealed class ActivityPlan
 
 internal sealed partial class MeetingSpace
 {
-    public ActivityPlan Plan {get;}=new();
+    private ActivityPlan? activityPlan;
+    public ActivityPlan Plan=>activityPlan??=new(){HomeGroup=this};
 }

@@ -6,7 +6,7 @@ import AppKit
 struct ActivityLayout {
     let frame:CGRect
     let bubbles:[CGRect]
-    let auxiliary:[CGRect] // Homework/back, release (optional), close.
+    let auxiliary:[CGRect] // Homework/back, release (optional), close, together.
     let notice:CGRect
     let target:CGRect
     let scrolling:Bool
@@ -34,20 +34,12 @@ struct ActivityLayout {
     }
     func contains(_ point:CGPoint)->Bool {
         guard frame.contains(point) else{return false}
-        if scrolling || notice.contains(point) {return true}
-        for r in auxiliary where r.contains(point) {
-            return CGPath(roundedRect:r,cornerWidth:8,cornerHeight:8,transform:nil).contains(point)
-        }
-        for r in bubbles where r.insetBy(dx:-8,dy:-8).contains(point) {
-            let aim=CGPoint(x:target.midX-r.midX,y:target.midY-r.midY)
-            if Self.outline(r,toward:aim).contains(point) {return true}
-        }
-        return false
+        return scrolling || notice.contains(point) || button(at:point) != nil
     }
 
     // Keep overlapping free bands: two short blocks on the same side should
     // not erase a full-height strip on the other side of the pet.
-    private static func subtract(_ block:CGRect,from spaces:[CGRect])->[CGRect] {
+    static func subtract(_ block:CGRect,from spaces:[CGRect])->[CGRect] {
         var next=[CGRect]()
         for r in spaces {
             let i=r.intersection(block)
@@ -140,15 +132,32 @@ struct ActivityLayout {
             keep(trailing)
             let reset=active ? CGRect(x:trailing.minX,y:trailing.minY,width:28,height:28):.null
             let close=CGRect(x:trailing.maxX-28,y:trailing.minY,width:28,height:28)
+            // Preserve all five controls and any warning first. In a thin
+            // strip the ordinary controls can use a 4pt gap, just like the
+            // reset/close pair. A balloon still needs room for its 8pt tail.
             var box=bubbles.reduce(leading.union(trailing)){$0.union($1)}
             var notice=CGRect.null
             if error {
                 guard let warning=nearby(rect(x,box.maxY+37,compact ? 202:250,44)) else{return nil}
                 notice=warning
+                keep(warning)
                 box=box.union(warning)
             }
+            var together=CGRect.null
+            if !maple {
+                together=nearby(rect(leading.midX-42,leading.midY,30,30)) ?? .null
+                if together.isNull {
+                    spaces=available
+                    for r in bubbles {spaces=subtract(r.insetBy(dx:-10,dy:-10),from:spaces)}
+                    for r in [leading,trailing,notice] where !r.isNull {
+                        spaces=subtract(r.insetBy(dx:-4,dy:-4),from:spaces)
+                    }
+                    together=nearby(rect(leading.midX-32,leading.midY,28,28)) ?? .null
+                }
+                if !together.isNull {box=box.union(together)}
+            }
             return Self(frame:box.insetBy(dx:-margin,dy:-margin),bubbles:bubbles,
-                        auxiliary:[leading,reset,close],notice:notice,target:target,scrolling:false)
+                        auxiliary:[leading,reset,close,together],notice:notice,target:target,scrolling:false)
         }
         // When a document is active, only move the existing buttons. Don't
         // shrink them or turn them into a scroll panel to fit a thin strip.
@@ -174,30 +183,26 @@ struct ActivityLayout {
 
 struct ActivityCommand {
     let title:String,symbol:String,mode:DayMode?,detail:String
-    init(_ title:String,_ symbol:String,_ mode:DayMode?,_ detail:String=""){
+    init(_ title:String,_ symbol:String,_ mode:DayMode?,_ detail:String){
         self.title=title;self.symbol=symbol;self.mode=mode;self.detail=detail
     }
     static let main=[
-        Self("게임할 거야","🎮",.game),
-        Self("유튜브 볼 거야","📺",.video),
-        Self("일할 거야","💼",.work),
-        Self("메이플 할 거야","🍁",nil),
-        Self("나 쉴 거야","😴",.rest)
+        Self("게임할 거야","🎮",.game,"고른 창 밖에서 산책하거나 게임을 구경해요"),
+        Self("유튜브 볼 거야","📺",.video,"영상 창을 구경하다 다 가려지면 쉬거나 놀아요"),
+        Self("일할 거야","💼",.work,"작업 창 밖에 자리를 잡고 틈틈이 움직여요"),
+        Self("메이플 할 거야","🍁",nil,"보스와 재획 중 골라 주세요"),
+        Self("나 쉴 거야","😴",.rest,"집 안이나 바깥에서 각자 쉬어요")
     ]
     static let maple=[
-        Self("보스","🐉",.boss,"게임 밖에서 조용히 응원해요"),
-        Self("재획","💰",.hunt,"게임 밖에서 뛰놀며 오래 어울려요")
+        Self("보스","🐉",.boss,"게임 창에서 조금 떨어져 조용히 구경해요"),
+        Self("재획","💰",.hunt,"게임 창 밖에서 자유롭게 뛰놀아요")
     ]
     func selected(_ current:DayMode)->Bool {
         if let mode {return current==mode}
         return current == .boss || current == .hunt
     }
     func hint(active:Bool)->String {
-        if mode==nil {return title+" · 보스 또는 재획"}
-        if active {return title+" · 다시 누르면 해제"}
-        if !detail.isEmpty {return title+" · "+detail}
-        if mode == .game || mode == .video {return title+" · 고른 창을 가리지 않아요"}
-        return title
+        title+" · "+(active && mode != nil ? "다시 누르면 평소대로 돌아가요" : detail)
     }
 }
 
@@ -212,10 +217,18 @@ final class ActivityMenu:ObservableObject {
     // Leave a little more than the normal tail margin for the active glow.
     var obstacles:[CGRect] {protectsFront ? blocked.map{$0.insetBy(dx:-12,dy:-12)}:blocked}
     private(set) var layout:ActivityLayout?
+    private(set) var presentation=0
+    let origin=PressOrigin.current
+    var press=ActivityPress()
     private(set) var maple=false
     private(set) var message:String
     @Published private(set) var focus:Int?
     var items:[ActivityCommand] {maple ? ActivityCommand.maple:ActivityCommand.main}
+
+    private var hasPartner:Bool {
+        guard !maple,let layout else{return false}
+        return layout.scrolling || layout.auxiliary.indices.contains(3) && !layout.auxiliary[3].isNull
+    }
 
     init(_ panel:TaskPanel,_ day:DayController,near target:CGRect,at point:CGPoint,
          display:CGRect,peers:[CGRect],blocked:[CGRect]) {
@@ -231,29 +244,43 @@ final class ActivityMenu:ObservableObject {
             panel.dismiss(respond:false)
             return
         }
+        press.cancel()
+        presentation+=1
         if !reflow {focus=nil}
         maple=sub;self.message=message;layout=plan
+        if focus==items.count+3 && !hasPartner {focus=nil}
         panel.renderActivities(plan,view:ActivityOptions(menu:self,day:day,layout:plan))
     }
-    func choose(_ index:Int) {
-        guard let panel,panel.menuState===self,!panel.showingHomework else{return}
+    func choice(_ index:Int)->ActivityPress.Choice? {
+        guard index>=0,index<=items.count+(hasPartner ? 3:2),index != items.count+1 || day.mode != .free else{return nil}
+        let request:DayMode?
+        if index==items.count+1 {request = .free}
+        else if items.indices.contains(index),let mode=items[index].mode {request=day.mode==mode ? .free:mode}
+        else {request=nil}
+        return .init(index:index,maple:maple,mode:request)
+    }
+    func choose(_ index:Int,presentation:Int?=nil,observed:Desktop?=nil) {
+        guard let panel,panel.menuState===self,!panel.showingHomework,panel.partner==nil,
+              presentation==nil || presentation==self.presentation,let choice=choice(index) else{return}
+        press.cancel()
         let count=items.count
         if index==count {if maple {show()} else {panel.showHomework()};return}
         if index==count+2 {panel.dismiss(respond:false);return}
-        let requested:DayMode
-        if index==count+1 {requested = .free}
-        else {
-            guard items.indices.contains(index) else{return}
-            guard let mode=items[index].mode else{show(true);return}
-            requested=day.mode==mode ? .free:mode
+        if index==count+3 {panel.showPartner();return}
+        guard let requested=choice.mode else{show(true);return}
+        let scan=observed ?? (requested.needsWindow ? day.refresh?(CACurrentMediaTime()):nil)
+        if let scan {
+            blocked=scan.menuCover
+            protectsFront=scan.clipScene.foreground != nil
         }
-        if day.choose(requested) {panel.dismiss(respond:false)}
+        if day.choose(requested,observed:scan) {panel.dismiss(respond:false)}
         else {show(maple,message:day.message)}
     }
     func keyboard(_ event:NSEvent)->Bool {
         if !event.modifierFlags.intersection([.command,.control,.option]).isEmpty {return false}
+        if event.isARepeat && ![48,123,124,125,126].contains(event.keyCode) {return true}
         let count=items.count
-        let order=Array(0...count)+(day.mode == .free ? []:[count+1])+[count+2]
+        let order=Array(0...count)+(hasPartner ? [count+3]:[])+(day.mode == .free ? []:[count+1])+[count+2]
         switch event.keyCode {
         case 51,117:
             if maple {show()}
@@ -268,6 +295,8 @@ final class ActivityMenu:ObservableObject {
             if let focus {choose(focus)} else {focus=0}
         case 4:
             panel?.showHomework()
+        case 17 where hasPartner:
+            panel?.showPartner()
         default:
             guard let value=Int(event.charactersIgnoringModifiers ?? ""),(1...count).contains(value)
                 else{return false}
@@ -339,17 +368,18 @@ struct ActivityOptions:View {
     let layout:ActivityLayout
     let entries:[ActivityCommand]
     let maple:Bool
+    let presentation:Int
     let message:String
     init(menu:ActivityMenu,day:DayController,layout:ActivityLayout) {
         self.menu=menu;self.day=day;self.layout=layout
-        entries=menu.items;maple=menu.maple;message=menu.message
+        entries=menu.items;maple=menu.maple;message=menu.message;presentation=menu.presentation
     }
     private func command(_ index:Int)->some View {
         let id=entries.count+index,focused=menu.focus==id
-        let titles=[maple ? "돌아가기":"숙제 보기","해제","닫기"]
-        let helps=[maple ? "돌아가기 (⌫)":"숙제 보기 (H)","해제 · 평소대로 산책해요","닫기 (Esc)"]
-        let symbols=[maple ? "↩️":"📋","🔄","×"]
-        return Button{menu.choose(id)} label:{
+        let titles=[maple ? "돌아가기":"숙제 보기","해제","닫기","함께하기"]
+        let helps=[maple ? "돌아가기 (⌫)":"숙제 보기 (H)","해제 · 평소대로 산책해요","닫기 (Esc)","함께하기 (T) · 반응, 직접 조작, 찜, 게임 정보, 코디"]
+        let symbols=[maple ? "↩️":"📋","🔄","×","❤️"]
+        return Button{menu.choose(id,presentation:presentation)} label:{
             Text(verbatim:symbols[index])
                 .font(index==2 ? .system(size:18,weight:.medium):.custom("AppleColorEmoji",fixedSize:16))
                 .fixedSize()
@@ -362,7 +392,7 @@ struct ActivityOptions:View {
             }
             .contentShape(RoundedRectangle(cornerRadius:8))
         }.buttonStyle(.plain).accessibilityLabel(titles[index]).help(helps[index])
-            .accessibilityIdentifier(["activity-"+(maple ? "back":"homework"),"activity-release","activity-close"][index])
+            .accessibilityIdentifier(["activity-"+(maple ? "back":"homework"),"activity-release","activity-close","activity-together"][index])
     }
     private var warning:some View {
         Text(message).font(.system(size:11.5,weight:.medium)).lineLimit(3)
@@ -379,7 +409,7 @@ struct ActivityOptions:View {
         let shape=SpeechShape(aim:vector)
         return SpeechButton(command:entries[i],index:i,active:entries[i].selected(day.mode),
                             focused:menu.focus==i,shape:shape){
-            menu.choose(i)
+            menu.choose(i,presentation:presentation)
         }
     }
     private func centered(_ r:CGRect)->CGPoint {
@@ -390,18 +420,19 @@ struct ActivityOptions:View {
             ScrollView {
                 VStack(spacing:16) {
                     HStack(spacing:5) {
-                        command(0).frame(width:28,height:28)
-                        if day.mode != .free && layout.frame.width>=108 {command(1).frame(width:28,height:28)}
-                        command(2).frame(width:28,height:28)
+                        command(0).frame(width:28,height:28).background(ActivityMarker(index:entries.count))
+                        if day.mode != .free && layout.frame.width>=108 {command(1).frame(width:28,height:28).background(ActivityMarker(index:entries.count+1))}
+                        command(2).frame(width:28,height:28).background(ActivityMarker(index:entries.count+2))
                     }.id(entries.count)
-                    if day.mode != .free && layout.frame.width<108 {command(1).frame(width:28,height:28)}
+                    if day.mode != .free && layout.frame.width<108 {command(1).frame(width:28,height:28).background(ActivityMarker(index:entries.count+1))}
+                    if !maple {command(3).frame(width:30,height:30).background(ActivityMarker(index:entries.count+3)).id(entries.count+3)}
                     if !message.isEmpty {warning.fixedSize(horizontal:false,vertical:true)}
                     ForEach(entries.indices,id:\.self){i in
-                        bubble(i,at:layout.frame).frame(width:54,height:54).id(i)
+                        bubble(i,at:layout.frame).frame(width:54,height:54).background(ActivityMarker(index:i)).id(i)
                     }
                 }.padding(.vertical,12)
             }
-            .onChange(of:menu.focus){_,i in if let i {reader.scrollTo(min(entries.count,i))}}
+            .onChange(of:menu.focus){_,i in if let i {reader.scrollTo(i==entries.count+3 ? i:min(entries.count,i))}}
         }
         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:11))
     }

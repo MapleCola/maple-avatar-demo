@@ -65,7 +65,10 @@ internal readonly record struct ProgressLine
     }
 }
 
-internal readonly record struct ScheduleData(ProgressLine[]? Lines, DateOnly? ReportDay = null);
+internal readonly record struct ScheduleData(ProgressLine[]? Lines, DateOnly? ReportDay = null)
+{
+    internal object? ReplyOwner {get;init;}
+}
 
 internal static class KoreanCalendar
 {
@@ -166,7 +169,10 @@ internal static class SchedulerParser
                 continue;
             }
             var difficulty = weekly ? Text(row, "difficulty") : null;
-            var key = difficulty == null ? name : $"{name} ({difficulty})";
+            // Resolve conflicts in the complete registration set, before the 96-item display limit.
+            var key = weekly ? name.Normalize() + "\u001e" + Checklist.BossDifficulty(difficulty ?? "")
+                : Checklist.QuestKey(name);
+            if (key.Length == 0) { missing = true; continue; }
             var state = weekly ? null : Text(row, "quest_state");
             bool? completed = weekly ? Flag(row, "complete_flag")
                 : state switch { "2" => true, "1" => false, _ => null };
@@ -183,9 +189,10 @@ internal static class SchedulerParser
             $"등록한 {title}가 없습니다." + suffix, note: bossLimit ?? "");
         var parts = new List<string>();
         if (bossLimit != null) parts.Add(bossLimit);
-        var pending = entries.Where(p => p.Value.Tone == "pending").Select(p => p.Key).ToArray();
-        var uncertain = entries.Where(p => p.Value.Tone == "unknown").Select(p => p.Key).ToArray();
-        var done = entries.Where(p => p.Value.Tone == "done").Select(p => p.Key).ToArray();
+        static string Label(ProgressItem item) => item.Difficulty.Length == 0 ? item.Name : $"{item.Name} ({item.Difficulty})";
+        var pending = entries.Values.Where(item => item.Tone == "pending").Select(Label).ToArray();
+        var uncertain = entries.Values.Where(item => item.Tone == "unknown").Select(Label).ToArray();
+        var done = entries.Values.Where(item => item.Tone == "done").Select(Label).ToArray();
         bool ambiguous = missing || uncertain.Length > 0;
         if (ambiguous) parts.Add("등록 또는 진행 상태를 확인할 수 없는 항목이 있습니다.");
         string note = string.Join("\n", parts);
@@ -418,7 +425,7 @@ internal static class SchedulerParser
             Content(daily, Park),
             Content(weekly, Culvert),
             Content(weekly, Epic)
-        ], day);
+        ], day) { ReplyOwner=expected?.ScheduleOwner };
     }
 }
 

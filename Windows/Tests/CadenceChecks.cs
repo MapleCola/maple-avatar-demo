@@ -38,10 +38,10 @@ internal static partial class Checks
                 Trait = Temper.Steady, SpeedPercent = speed, Options = new WalkOptions(true,Lifestyle:Intensity.Off)
             };
             space.Attach(a);
-            a.Advance(route,path,default,false,0,0);
+            a.Advance(route,path,default,false,0,.2);
             a.X = 500;
+            a.NewPath(); // Start the measured walk without the randomized spawn delay.
             a.Aim(1700);
-            a.Advance(route,path,default,false,.2,.2);
             return a;
         }
 

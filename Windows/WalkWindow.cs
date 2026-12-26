@@ -97,15 +97,22 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
     private void RefreshInput()
     {
         if (closed || hwnd==0) return;
-        if (menu != null && (session?.MenuOpen != true || actor?.Space.DirectDrag != true))
+        if (menu != null && (!menu.FollowsPet || actor?.Space.DirectDrag != true))
             menu.Dismiss(false);
         bool active=actor!=null && (actor.Space.IsHeld(actor) || IsMouseCaptured ||
             !covered && painted.HasValue && DirectDrag.CanPress(actor));
         // Opaque pixels in a layered window can intercept another process
         // even after HTTRANSPARENT. Make the bubble click-through at the OS
         // level too. Keep capture, and never disarm a distant body in advance.
-        if (active && !IsMouseCaptured && !actor!.Space.IsHeld(actor) && painted is {Decorated:true} art)
-            active=GetCursorPos(out var cursor) && !art.OverDecoration(new Point(cursor.X,cursor.Y));
+        if (active && !IsMouseCaptured && !actor!.Space.IsHeld(actor) && painted is {} art)
+        {
+            // The tall, narrow guide shares the body HWND. OS clicks on
+            // its exposed rope must still reach the window underneath.
+            bool hanging=actor.InHome && guide.Visibility==Visibility.Visible;
+            if (hanging || art.Decorated)
+                active=GetCursorPos(out var cursor) && (hanging ? HasPixel(new Point(cursor.X,cursor.Y)):
+                    !art.OverDecoration(new Point(cursor.X,cursor.Y)));
+        }
         var pointer=active ? !actor!.DragWindow.HasValue && !actor.Space.IsHeld(actor) ? Cursors.Hand : Cursors.SizeAll : null;
         if (accepting==active)
         {
@@ -127,7 +134,8 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
 
     private IntPtr HitTestOverlay(IntPtr handle, int message, IntPtr w, IntPtr l, ref bool handled)
     {
-        if (message==0x1f) CancelPress(); // WM_CANCELMODE
+        if (message==0x1f || message==0x7e && gesture.Pressed &&
+            actor!=null && !actor.Space.IsHeld(actor)) CancelPress(); // WM_CANCELMODE / WM_DISPLAYCHANGE
         if (message==0x21 && accepting) // WM_MOUSEACTIVATE
         {
             handled=true;
@@ -147,12 +155,15 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
         if (IsMouseCaptured) ReleaseMouseCapture();
     }
 
+    private bool CanBeginInput(Point pointer) =>
+        !covered && !IsMouseCaptured && !gesture.Pressed && !GameMask.Covers(windowCuts,pointer);
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (actor==null || !accepting || painted is not { } drawing) return;
+        if (closed || !IsVisible || actor==null || !accepting || painted is not { } drawing) return;
         var pointer=Physical(e);
-        if (GameMask.PassThrough(windowCuts,pointer,IsMouseCaptured) ||
+        if (!CanBeginInput(pointer) || !ReadProtection(pointer,actor.InHome,InputKind.Press,out _,out _,out _) ||
             !gesture.Press(actor,pointer,drawing,path.Scale,Current,dpi,MeetingSpace.Clock,hitPixel)) return;
         if (!CaptureMouse()) CancelPress();
         e.Handled=true;
@@ -190,22 +201,17 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
             e.Handled = true;
             return;
         }
-        if (closed || !accepting || session == null || menu != null || painted is not { } drawing) return;
+        if (closed || !IsVisible || !accepting || session == null || menu != null || painted is not { } drawing) return;
         var pointer = Physical(e);
         var target = session;
-        if (!HasPixel(pointer)) return;
-        if(DesktopActivities.Capture(target.Actor.Space.Plan) is {} front && ActiveFrame!=front)
-        {
-            ActiveFrame=front;
-            MenuCuts=[..MenuCuts,front];
-            if(GameMask.Covers(MenuCuts,pointer))return;
-        }
+        if (!HasPixel(pointer) || !CanBeginInput(pointer) ||
+            !ReadProtection(pointer,target.Actor.InHome,InputKind.OpenMenu,out var candidate,out var opening,out _)) return;
         if (!target.OpenMenu(false)) return;
         menuAnchor=pointer;
         e.Handled = true;
         try
         {
-            var panel = menu = new PetMenu(this, target, pointer, drawing.Ink);
+            var panel = menu = new PetMenu(this, target, pointer, drawing.Ink, candidate, opening);
             panel.Closed += (_, _) => { if (menu == panel) menu = null; };
             panel.Show();
         }
@@ -250,7 +256,7 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
         this.lane = lane;
         this.frames = frames;
         this.scene = scene ?? new Scene(new WindowsSource());
-        gesture=new(this.scene);
+        gesture=new(this.scene,TapClear);
         cycle = new WalkCycle(lane);
         bounds = Frame.Union(frames);
         driver = new WalkMotion(bounds, lane);
@@ -288,6 +294,7 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
             UpdatePosition(MeetingSpace.Clock);
             subscribed = true;
             this.scene.Clock.Add(UpdatePosition);
+            this.scene.Clock.Drawn+=CheckBubbles;
             if(actor!=null)layers=LayerGroup.Join(this,actor.Space);
         };
         Closing += (_, _) => menu?.Dismiss(false);
@@ -300,7 +307,11 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
             painted = null;
             layers?.Remove(this);
             layers=null;
-            if (subscribed) this.scene.Clock.Remove(UpdatePosition);
+            if (subscribed)
+            {
+                this.scene.Clock.Remove(UpdatePosition);
+                this.scene.Clock.Drawn-=CheckBubbles;
+            }
             subscribed = false;
             air = null;
             setAir = null;
@@ -334,6 +345,31 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
         return new(track, action, new TransitPoint(default, action.Center, track.Top + track.AnchorY, TravelMode.Walking, 0), false, step.Seated);
     }
 
+    // A later lane may move into the picture or lose a hand this tick.
+    // Withdraw only the decoration before WPF commits the shared frame.
+    private void CheckBubbles(double now)
+    {
+        if(painted is not {Decorated:true} drawing)return;
+        if(DeviceEmoji.IsHand(drawing.Image.Feeling)) {
+            if(actor!=null && actor.Space.RoundFor(actor)?.BothConfirmed(now)==true)return;
+        }
+        else if(layers?.CoversNeighbour(this,drawing)!=true)
+        {
+            if(actor==null || drawing.Image.DreamArt<0 && !actor.Thought.ShowingReply)return;
+            bool visible=!covered && !resize && IsVisible;
+            var cloud=drawing.DecorationPixels(path.Scale,Current.Right);
+            foreach(var cut in windowCuts)
+                if(GameMask.Overlaps(cut,cloud) || GameMask.Overlaps(cut,drawing.Ink)){visible=false;break;}
+            if(visible)actor.Thought.ConfirmDream(actor,drawing.Image,now);
+            if(visible || !actor.Thought.ShowingReply)return;
+        }
+        if(actor!=null)actor.Thought.WithdrawReply(actor);
+        var body=drawing.Image.Body;
+        painted=drawing with {Image=body};
+        sprite.Source=body.Image;
+        RefreshInput();
+    }
+
     private void UpdatePosition(double now)
     {
         if (closed || hwnd == 0) return;
@@ -351,6 +387,7 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
         // Publish the displayed room before the first walker can choose a seat.
         // Use each pet's last actual monitor rather than a newly focused app.
         var observed=scene.CoverWindows(now);
+        if(actor!=null)activity?.ObserveTarget(actor.Space.Plan,observed.Windows,scene.ActivitySource?.HasCoverOrder==true,now);
         var windows=activity?.WithTarget(observed.Windows,now) ?? observed.Windows;
         Rect[]? indoorCuts=null;
         if(activity!=null && actor!=null)
@@ -420,9 +457,10 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
             actor.Occluded = mask.BodyHit;
             actor.PassingBehind = behind && !held && !result.OnPopup;
             actor.PartialCover = actor.PassingBehind ? passage.PartialCover : 0;
-            if (menu != null && (mask.BodyHit || session?.MenuOpen != true || GameMask.Covers(windowCuts,menuAnchor)))
+            if (menu != null && (mask.BodyHit || !menu.FollowsPet ||
+                (menu.Driving ? behind : GameMask.Covers(windowCuts,menuAnchor))))
                 menu.Dismiss(false);
-            else menu?.CheckCover(MenuCuts);
+            else menu?.CheckCover(MenuCuts,drawing.Ink,areaValue);
             if (gesture.Pressed && (mask.BodyHit || !gesture.Valid(actor,now))) CancelPress();
         }
         guide.Update(climbing,host,path.Scale,device);
@@ -463,12 +501,17 @@ internal sealed partial class WalkWindow : Window, IWalkSurface, IRestSurface
 
         if (!resize && actor != null)
             driver.RecordDrawing(drawing.Center, drawing.ContactY);
+        bubbleOrder=bubbleOrder.Next(drawing,path.Scale,Current.Right,lane,now,painted is {Decorated:true});
         painted = drawing;
         RefreshInput();
         // The short-lived thought or dream already owns its decoded cells.
         var bitmap = actor is { ReuseImages:true } && !idle && !drawing.Decorated
             ? actor.Images.Show(chosen) : chosen.Image;
         if (sprite.Source != bitmap) sprite.Source = bitmap;
+        // The mask is final here. In particular a clear body does not mean
+        // that a window above its head left the hand sign visible.
+        if (DeviceEmoji.IsHand(chosen.Feeling) && !resize && !held && !Suppressed && IsVisible)
+            actor?.ConfirmFriendly(chosen,now);
         double direction = Current.Right ? -1 : 1;
         if (flip.ScaleX != direction) flip.ScaleX = direction;
         var relative = drawing.Origin(host,path.Scale,device);

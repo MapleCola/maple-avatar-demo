@@ -7,14 +7,24 @@ final class Inspection {
     var began=0.0, stop=false, last = -1, ticks=0
     var cpu=clock()
     let args=CommandLine.arguments
+    var quietScene:Bool {args.contains("--quiet-scene")}
     var movie:AnyObject?
     var homeProbe=HomeProbe()
     var platform:PlatformCheck?
     var windowCheck=WindowRuleCheck()
     var gameCoverCheck:GameCoverCheck?
     var activeCheck:ActiveWindowCheck?
+    var ledgeCheck:LedgeFriendsCheck?
+    var pointerCheck:PointerPlayCheck?
+    var passingCheck:PassThroughCheck?
+    var modeScene:ModeSceneCheck?
+    let galleryCheck=GalleryCheck()
+    var friendlyCheck=FriendlyRoundCheck()
+    let jumpStudy=JumpStudy()
+    let conversationStudy=ConversationStudy()
     var sixPassed=true
     var activityMenuPassed=true
+    let partnerPanelCheck=PartnerPanelCheck()
     var dayPassed=true,daySends=0
     let roomCheck=RoomCheck()
     let visitCheck=HouseVisitCheck()
@@ -39,12 +49,17 @@ final class Inspection {
         let work=NSScreen.screens[0].visibleFrame
         print("screen",work,"pid",getpid())
         wall=NSWindow(contentRect:work,styleMask:.borderless,backing:.buffered,defer:false)
-        let sky=Painted();sky.sky=true;wall.contentView=sky;wall.isReleasedWhenClosed=false
+        let sky=Painted();sky.sky=true;sky.quietScene=quietScene
+        wall.contentView=sky;wall.isReleasedWhenClosed=false
         wall.animationBehavior = .none;wall.orderFrontRegardless()
         a.desktop.wall=wall.windowNumber;a.desktop.qaIdle=0
         gameCoverCheck=GameCoverCheck(args)
         if args.contains("--active-window") {activeCheck=ActiveWindowCheck()}
-        let dual=args.contains("--two") || args.contains("--day-check") || gameCoverCheck?.needsSecondWindow==true || activeCheck != nil
+        if args.contains("--ledge-friends") {ledgeCheck=LedgeFriendsCheck()}
+        if args.contains("--pointer-play") {pointerCheck=PointerPlayCheck()}
+        if args.contains("--pass-through") {passingCheck=PassThroughCheck()}
+        if args.contains("--mode-scene") {modeScene=ModeSceneCheck()}
+        let dual=args.contains("--two") || args.contains("--day-check") || modeScene != nil || gameCoverCheck?.needsSecondWindow==true || activeCheck != nil || ledgeCheck != nil
         let story=args.contains("--story")
         let f=dual ? CGRect(x:work.minX+work.width*0.08,y:work.minY+32,width:work.width*0.40,height:work.height*(story ? 0.32:0.40)).integral :
             CGRect(x:work.minX+work.width*0.24,y:work.minY+18,width:work.width*0.52,height:work.height*0.335).integral
@@ -56,6 +71,19 @@ final class Inspection {
             let w=NSWindow(contentRect:g,styleMask:lake.styleMask,backing:.buffered,defer:false)
             w.title="여름 언덕";w.contentView=view;w.isReleasedWhenClosed=false;w.animationBehavior = .none
             hills=w
+        }
+        if quietScene {
+            // Hide presentation chrome only on the disposable sample windows.
+            // Keep real AppKit frames, level, key status and normal hit testing.
+            for w in [lake,hills].compactMap({$0}) {
+                let original=w.frame
+                w.titleVisibility = .hidden;w.titlebarAppearsTransparent=true
+                w.styleMask.insert(.fullSizeContentView)
+                for button:NSWindow.ButtonType in [.closeButton,.miniaturizeButton,.zoomButton] {
+                    w.standardWindowButton(button)?.isHidden=true
+                }
+                w.setFrame(original,display:false)
+            }
         }
         lake.animationBehavior = .none;a.panel.animationBehavior = .none
         a.panel.setFrameOrigin(CGPoint(x:work.midX-ControlRoom.size.width/2,y:work.midY-a.panel.frame.height/2+(story ? -16:28)))
@@ -90,6 +118,10 @@ final class Inspection {
         }
         gameCoverCheck?.setup(self)
         activeCheck?.setup(self)
+        ledgeCheck?.setup(self)
+        pointerCheck?.setup(self)
+        passingCheck?.setup(self)
+        modeScene?.setup(self)
         if args.contains("--record"),#available(macOS 15.0,*) {
             let recorder=Movie();movie=recorder
             DispatchQueue.main.asyncAfter(deadline:.now()+0.65){Task{@MainActor in await recorder.start(self.dest.appendingPathExtension("mp4"))}}
@@ -247,7 +279,12 @@ final class Inspection {
     }
     // Use actual view events, including a short hold before release, in an isolated sample.
     private var tapFaces=[Int]()
-    private var priorTap:Int?
+    private var tapActive=false, tapRuns=0, lastTapFace=0
+    // A glance has no expression. A visible expression may fade before the
+    // gesture ends, but it cannot change or start again within the same tap.
+    private var tapFacesValid:Bool {
+        tapFaces.count<=1 && tapFaces.allSatisfy { [1,2,5].contains($0) }
+    }
     private var repeatCount=0
     private func checkTap(_ second:Int) {
         let d=a.data
@@ -264,12 +301,13 @@ final class Inspection {
             let trait=second>11 ? 0 : (second-3)/4
             a.model.edit { $0.trait=trait; $0.walk=5; $0.life=0; $0.jump=0; $0.climb=0 }
             let sky=wall.contentView as! Painted
-            sky.legend=["클릭 한 번으로 표정 하나","","","클릭 반응 시험판    /    오프라인 샘플"]
+            sky.legend=["한 번 누르면 눈길이나 표정으로 답해요","","","클릭 반응 시험판    /    오프라인 샘플"]
             sky.needsDisplay=true
-            portraits[0].title="민트   /   "+["활발","조용","느긋"][trait]
+            portraits[0].title="민트   /   자동 산책    \((second-3)/4+1)번째"
             let p=CGPoint(x:d[1],y:d[2]-32*d[3])
             mouse(.leftMouseDown,p)
             tapFaces=[]
+            tapActive=false;tapRuns=0;lastTapFace=0
             repeatCount=0
             if !a.layers[0].sprite.held {print("FAIL press",trait);return}
             pointer=p
@@ -277,8 +315,9 @@ final class Inspection {
             for n in 1...6 {
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.38+Double(n)*0.16) { [self] in
                     guard pointer==p else{return}
+                    let active=a.data[19]==1
                     mouse(.leftMouseDown,p)
-                    if a.layers[0].sprite.held {repeatCount+=1}
+                    if active && a.layers[0].sprite.held {repeatCount+=1}
                     mouse(.leftMouseUp,p)
                     sky.legend[0]="연속 클릭   \(repeatCount)회   ·   같은 반응 유지"
                     sky.needsDisplay=true
@@ -287,15 +326,13 @@ final class Inspection {
         case 4,8,12,16,20,24:
             let trait=second>12 ? 0 : (second-4)/4
             print("tap",trait,"x",d[1],"face",d[65],"gesture",d[19])
-            guard let p=pointer,d[19]==1,abs(d[1]-p.x)<0.01,let face=tapFaces.first,
-                  [1,2,5].contains(face),face != priorTap else {
+            guard let p=pointer,d[19]==1,abs(d[1]-p.x)<0.01,tapRuns==1,tapFacesValid else {
                 print("FAIL tap",trait,tapFaces);return
             }
-            priorTap=face
             shot(a.layers[0].sprite,"tap-\((second-4)/4)")
         case 6,10,14,18,22,26:
-            if d[19] != 0 || d[18] != 0 || d[57] != 0 || tapFaces.count != 1 || repeatCount != 6 {
-                print("FAIL resume",second,repeatCount,tapFaces)
+            if d[19] != 0 || d[18] != 0 || d[57] != 0 || tapRuns != 1 || !tapFacesValid || repeatCount != 6 {
+                print("FAIL resume",second,repeatCount,tapFaces,"gestures",tapRuns)
             }
             print("tap released",second,d[1],"faces",tapFaces,"repeated",repeatCount)
             let sky=wall.contentView as! Painted
@@ -405,6 +442,20 @@ final class Inspection {
         if began==0 {began=now;cpu=clock()}
         let t=now-began
         ticks+=1
+        if args.contains("--conversation-study") {conversationStudy.run(self,t);return}
+        if args.contains("--gallery-check") {galleryCheck.run(self,t);return}
+        if args.contains("--jump-study") {jumpStudy.tick(self,t);return}
+        if args.contains("--dream-study") {visitCheck.dreamStudy(self,t);return}
+        if args.contains("--indoor-fit") {
+            if last != Int(t) {last=Int(t);visitCheck.hats(self,last)}
+            return
+        }
+        if args.contains("--door-study") {visitCheck.departure(self,t);return}
+        if let modeScene {modeScene.run(self,t,now);return}
+        if let ledgeCheck {ledgeCheck.run(self,t,now);return}
+        if let pointerCheck {pointerCheck.run(self,t,now);return}
+        if let passingCheck {passingCheck.run(self,t,now);return}
+        if args.contains("--friendly-round") {friendlyCheck.step(self,now);return}
         if let gameCoverCheck {gameCoverCheck.run(self,t);return}
         if let activeCheck {activeCheck.run(self,t);return}
         if args.contains("--badge-check"){
@@ -449,10 +500,14 @@ final class Inspection {
             let b=24*i
             if args.contains("--tap-check") && i==0 {
                 portraits.first?.update(a.layers[0].sprite,d,0)
-                if let p=pointer,d[19]>0 {
-                    if abs(d[1]-p.x)>0.01 {print("FAIL movement",d[1],p.x)}
-                    let face=Int(d[65])
-                    if face>0 && tapFaces.last != face {tapFaces.append(face)}
+                if let p=pointer {
+                    let active=d[19]==1
+                    if active && !tapActive {tapRuns+=1}
+                    tapActive=active
+                    if active && abs(d[1]-p.x)>0.01 {print("FAIL movement",d[1],p.x)}
+                    let face=active ? Int(d[65]) : 0
+                    if face != 0 && face != lastTapFace {tapFaces.append(face)}
+                    lastTapFace=face
                 }
             }
             if args.contains("--story") {
@@ -491,6 +546,7 @@ final class Inspection {
         }
         if args.contains("--pull-down") {pullDown(t);return}
         if args.contains("--window-check") {windowCheck.run(self,t);return}
+        if args.contains("--partner-panel") {partnerPanelCheck.run(self,t);return}
         if args.contains("--activity-menu") {
             if last != Int(t) {last=Int(t);checkActivityMenu(last)}
             return

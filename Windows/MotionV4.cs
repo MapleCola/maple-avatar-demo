@@ -7,7 +7,17 @@ internal static class MotionV4
 {
     public const int Cycle = 48, Step = Cycle / 4, ClimbStep = 16, StandMs = 300, Seat = 11;
     public const double ReferenceUnitsPerSecond = 125;
-    public const double UnitsPerSecond = ReferenceUnitsPerSecond * .6;
+    private const double DesktopRatio = .6;
+    public const double UnitsPerSecond = ReferenceUnitsPerSecond * DesktopRatio;
+    // This is the app default, independent of character stats and jump frequency.
+    internal const int DefaultJumpPowerPercent = 123;
+    // Apply the same projection as walking, keeping time independent of DPI.
+    private const double GroundImpulse = 555d * DefaultJumpPowerPercent / 100;
+    private const double GroundGravity = 2000;
+    internal const double JumpSeconds = 2 * GroundImpulse / GroundGravity;
+    internal const double JumpHeight = DesktopRatio * GroundImpulse * GroundImpulse / (2 * GroundGravity);
+    internal static double FlightSeconds(double height,double scale) =>
+        Math.Sqrt(8 * height / (GroundGravity * DesktopRatio * scale));
     public static bool ValidSpeed(int value) => value is >= 75 and <= 125 && value % 5 == 0;
     public static double Rate(int percent) => UnitsPerSecond * percent / 100d;
     public static int Foot(double distance) => (int)Math.Floor((Math.Abs(distance) + 1e-9) / Step) % 4;

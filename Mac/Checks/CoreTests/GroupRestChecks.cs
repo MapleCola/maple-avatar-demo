@@ -15,6 +15,7 @@ internal static class GroupRestChecks
         internal readonly Walker[] Pets;
         internal readonly WalkResult[] Results;
         internal readonly RestFrames[] Frames;
+        internal readonly Library[] Books;
         private readonly WalkMotion[] drivers;
         private readonly WalkCycle[] cycles;
         private readonly Frame[] ordinary;
@@ -23,8 +24,13 @@ internal static class GroupRestChecks
         internal double[] Positions=>Pets.Select(w=>w.X).ToArray();
         internal SpriteLayout Drawing(int i,bool reserve=true)=>
             SpriteLayout.Plan(Floor,Results[i],ordinary[i],Results[i].Action.Extra,reserve);
-        internal SpriteLayout WithThought(int i,double seconds)=>
-            SpriteLayout.Plan(Floor,Results[i],ordinary[i],Results[i].Action.Extra,false,Pets[i],Now+seconds);
+        internal SpriteLayout WithThought(int i,double seconds,bool displayed=true)
+        {
+            var pet=Pets[i];
+            var draw=SpriteLayout.Plan(Floor,Results[i],ordinary[i],Results[i].Action.Extra,false,pet,Now+seconds);
+            if(displayed && draw.Image.DreamArt>=0)pet.Thought.ConfirmDream(pet,draw.Image,Now+seconds);
+            return draw;
+        }
         internal Rect Ink(int i)=>Drawing(i).Ink;
         internal DesktopArea Video(double x,double width,double bottom=960)=>
             Floor with {Target=37,Frame=new Rect(Floor.Work.Left+x,0,width,bottom)};
@@ -55,13 +61,14 @@ internal static class GroupRestChecks
             Scene=new(this);
             Pets=new Walker[count];
             Frames=new RestFrames[count];
+            Books=new Library[count];
             drivers=new WalkMotion[count];
             cycles=new WalkCycle[count];
             Results=new WalkResult[count];
             ordinary=new Frame[count];
             for(int i=0;i<count;i++)
             {
-                var book=new Library();
+                var book=Books[i]=new Library();
                 ordinary[i]=Sample.Make(book.Groups[0][0],i);
                 var frames=Frames[i]=new RestFrames(book);
                 if(!cold)
@@ -79,6 +86,22 @@ internal static class GroupRestChecks
                 cycles[i]=new(i,new Random(825+i));
             }
             Tick();
+        }
+
+        internal void Shelter(int size=80,int percent=145)
+        {
+            Plan.SetAppearance(percent,false);
+            foreach(var p in Pets)p.SizePercent=size;
+        }
+
+        internal double OutsideScale(Walker pet)=>
+            WalkTrack.Place(Floor,new Rect(111,116,78,84),pet.Lane,out _,Pets.Length==1,pet.SizePercent).Scale;
+
+        internal void SetBody(int i,Frame body,Frame seat)
+        {
+            ordinary[i]=body;
+            drivers[i]=new(Frame.Union([body]),i,new Random(234+i));
+            Frames[i].Store(Frames[i].Seat,seat);
         }
 
         internal void Tick()
@@ -169,7 +192,9 @@ internal static class GroupRestChecks
         SleepFrames();
         Checks.CheckBedtimeQueue();
         RoomSleep();
+        WakeDepartures();
         StablePortraits();
+        IndoorHatChecks.Run();
         IndoorThoughts();
         ScreenScale();
         EnterAndLeave();
@@ -180,7 +205,9 @@ internal static class GroupRestChecks
     private static void Audience(int n)
     {
         var g=new Room(n);
-        g.Plan.Automatic=n%2==0;
+        // The ordered audience is retained by the manual mode. Automatic
+        // participation and cover continuity are in VideoAudienceChecks.
+        g.Plan.Automatic=false;
         var video=g.Video(630,1140);
         g.Plan.Choose(DayMode.Video,video,g.Now);
         g.Settle();
@@ -199,7 +226,7 @@ internal static class GroupRestChecks
     private static void MoveVideo()
     {
         var g=new Room(6,3000,1.5);
-        g.Plan.Automatic=true;
+        g.Plan.Automatic=false;
         var video=g.Video(0,1600);
         g.Plan.Choose(DayMode.Video,video,g.Now);
         g.Settle();
@@ -237,7 +264,7 @@ internal static class GroupRestChecks
     private static void TightVideo()
     {
         var g=new Room(6);
-        g.Plan.Automatic=true;
+        g.Plan.Automatic=false;
         g.Plan.Choose(DayMode.Video,g.Video(0,2400),g.Now);
         g.Settle();
         var order=g.Pets.OrderBy(w=>w.X).ToArray();
@@ -291,7 +318,10 @@ internal static class GroupRestChecks
     private static void QuietWork()
     {
         var g=new Room(6);
-        g.Plan.Automatic=true;
+        g.Shelter();
+        // The fixed household row is the manual mode. WorkdayChecks exercises
+        // autonomous placement, awake gestures and foreground changes.
+        g.Plan.Automatic=false;
         g.Plan.SetHome(-1,true);
         g.Plan.Choose(DayMode.Work,null,g.Now);
         g.Settle();
@@ -324,7 +354,8 @@ internal static class GroupRestChecks
     private static void Home()
     {
         var g=new Room(6);
-        g.Plan.Automatic=true;
+        g.Shelter();
+        g.Plan.Automatic=false; // legacy timed return
         g.Plan.SetHome(-1,false);
         g.Plan.Choose(DayMode.Rest,null,g.Now);
         var before=g.Pets.Select(w=>w.Walked).ToArray();
@@ -367,15 +398,18 @@ internal static class GroupRestChecks
         foreach(var mode in new[]{DayMode.Work,DayMode.Rest})
         {
             var g=new Room(6,(int)(scale*1840),scale);
-            g.Plan.Automatic=true;
+            g.Shelter();
+            g.Plan.Automatic=false; // exercise all indoor seats via legacy return
             g.Plan.SetHome(side,true);
             g.Plan.Choose(mode,null,g.Now);
             if(mode==DayMode.Rest)g.For(10.2);
             g.Settle();
             var work=g.Floor.Work;
             double margin=Math.Round(10*scale,MidpointRounding.AwayFromZero);
-            double left=side<0 ? work.Left+margin:work.Right-336*scale-margin;
-            var room=new Rect(left,work.Bottom-360*scale,336*scale,360*scale);
+            double zoom=Math.Min(1.45*scale,work.Height/360);
+            double width=Math.Round(336*zoom),height=Math.Round(360*zoom);
+            double left=side<0 ? work.Left+margin:work.Right-width-margin;
+            var room=new Rect(left,work.Bottom-height,width,height);
             Check(g.Separate() && g.Pets.All(p=>p.InHome && p.GroupSeated && room.Contains(g.Ink(p.Lane))) &&
                   g.Pets.Select(p=>p.IndoorSeat).Order().SequenceEqual(Enumerable.Range(0,6)),
                 $"six occupied indoor positions at {scale}x, side={side}, mode={mode}");
@@ -384,13 +418,12 @@ internal static class GroupRestChecks
                 int seat=pet.IndoorSeat,row=seat/2;
                 var ink=g.Ink(pet.Lane);
                 var draw=g.Drawing(pet.Lane,false);
-                double x=left+(104+12*row+104*(seat%2))*scale;
-                double y=work.Bottom-(34+104*row)*scale;
+                double x=left+CottageChecks.SeatX[seat]*width/168;
+                double y=work.Bottom-(34+104*row)*height/360;
                 if(Math.Abs(pet.X-x)>.01 || Math.Abs(g.Results[pet.Lane].Foot.Y-y)>.01 ||
                    Math.Abs(draw.ContactY-y-MotionV4.Seat*g.Results[pet.Lane].Path.Scale)>1.01 ||
-                   draw.Ink!=ink ||
-                   ink.Left<x-46*scale || ink.Right>x+46*scale || ink.Top<y-80*scale ||
-                   ink.Bottom>y+18*scale || ink.Bottom<y-1)
+                   draw.Ink!=ink || !draw.Box.Contains(ink) || ink.Bottom<y-1 ||
+                   g.Results[pet.Lane].Path.Scale!=g.OutsideScale(pet))
                     throw new Exception($"indoor bounds {seat}, {scale}x {ink} at {x}, {y}");
             }
         }
@@ -401,6 +434,7 @@ internal static class GroupRestChecks
         foreach(var (offset,side) in new[]{(new Point(.43,.42),1),(new Point(1,0),-1),(new Point(0,.1),1)})
         {
             var g=new Room(6);
+            g.Shelter();
             g.Plan.HomeScreen=g.Floor.Work;
             g.Plan.SetHome(side,true);
             g.Plan.SetHomeOffset(offset);
@@ -416,7 +450,10 @@ internal static class GroupRestChecks
                 foreach(var p in g.Pets)p.SizePercent=j%2==0 ? 50:150;
                 g.Tick();
                 var room=HomeRoom.Bounds(g.Plan,g.Floor);
-                if(!g.Separate() || !g.Pets[0].Checking || !g.Floor.Work.Contains(room))
+                // Large bodies can overlap in a small shelter. Keep the
+                // non-overlap check for generous rooms and small bodies.
+                bool spacious=j%2==0 && g.Plan.HomePercent>=100;
+                if(spacious && !g.Separate() || !g.Pets[0].Checking || !g.Floor.Work.Contains(room))
                     throw new Exception("room lost a seat or menu while moving "+j);
                 foreach(var p in g.Pets)
                 {
@@ -424,11 +461,12 @@ internal static class GroupRestChecks
                     var r=g.Results[p.Lane];
                     if(!p.GroupSeated || !p.InHome || p.IndoorSeat!=seats[p.Lane] ||
                        Math.Abs(p.X-seat.X)>.01 || Math.Abs(r.Foot.Y-seat.Y)>.01 ||
-                       Math.Abs(r.Path.Scale-g.Results[0].Path.Scale)>.0001 || !room.Contains(g.Ink(p.Lane)))
+                       r.Path.Scale!=g.OutsideScale(p) || !g.Floor.Work.Contains(g.Ink(p.Lane)) ||
+                       spacious && !room.Contains(g.Ink(p.Lane)))
                         throw new Exception($"drift after moving the room, tick {j}, seat {seats[p.Lane]}");
                 }
             }
-            Check(true,"six occupants follow moving seats and house size independent of outdoor size "+side);
+            Check(true,"six occupants follow moving seats while retaining their outdoor scale "+side);
             g.Pets[0].EndMenu(false);
             g.Plan.Choose(DayMode.Free,null,g.Now);
             g.For(3);
@@ -440,10 +478,10 @@ internal static class GroupRestChecks
         one.Plan.SetAppearance(65,false);
         var above=HomeRoom.Bounds(one.Plan,one.Floor);
         var site=HomeRoom.Seat(above,4);
-        one.Drag(0,new Point(site.X,site.Y-12));
+        one.Drag(0,site);
         one.For(2);
         Check(one.Pets[0].IndoorSeat==4 && Math.Abs(one.Results[0].Foot.Y-site.Y)<.01 &&
-            above.Contains(one.Ink(0)),"manual placement uses the elevated bench's physical height");
+            one.Floor.Work.Contains(one.Ink(0)) && one.Results[0].Path.Scale==one.OutsideScale(one.Pets[0]),"manual placement uses the elevated bench's physical height");
         one.Plan.SetHomeOffset(new Point(1,.5));
         one.Plan.SetAppearance(180,false);
         one.Tick();
@@ -480,6 +518,7 @@ internal static class GroupRestChecks
     private static void RoomSleep()
     {
         var g=new Room(6);
+        g.Shelter();
         g.Plan.HomeScreen=g.Floor.Work;
         foreach(var p in g.Pets)
         {
@@ -502,9 +541,9 @@ internal static class GroupRestChecks
         var ages=new double[6];
         var glanced=new bool[6];
         var reclosed=new bool[6];
-        int combinations=0;
-        // A single random group need not contain every possible choice.
-        // Start new episodes, rather than changing a sleeping pet in place.
+        int postures=0;
+        // This room has no local E08 artwork. Both postures must fall back
+        // to their fully shut E06.1, never either half of a normal blink.
         for(int episode=0;episode<8;episode++)
         {
             if(episode>0)
@@ -520,18 +559,17 @@ internal static class GroupRestChecks
                 var f=chosen[i]=g.Results[i].Action.Extra!;
                 var kit=g.Frames[i];
                 var lids=f.Art==4 ? kit.ProneEyes:kit.Expressions;
-                int lid=Array.FindIndex(lids,s=>s.Frame==f);
-                if(f.Expression!=6 || lid is <0 or >1 || f.Art is not (4 or 7))
-                    throw new Exception($"invalid indoor posture or eyes {i}/{f.Art}/{f.Expression}/{lid}");
-                combinations|=1<<(lid+(f.Art==4 ? 2:0));
+                if(f.Expression!=6 || f!=lids[1].Frame || f.Art is not (4 or 7) || !p.RestSleeping)
+                    throw new Exception($"invalid fallback sleeper {i}/{f.Art}/{f.Expression}");
+                postures|=f.Art==4 ? 1:2;
             }
-            if(combinations==15 && chosen.Any(f=>f.Art==4))break;
+            if(postures==3 && chosen.Any(f=>f.Art==4))break;
         }
-        Check(combinations==15,"six independent sleepers exercise both eye choices in both postures");
+        Check(postures==3,"without local companion art both postures use fully shut eyes");
         for(int t=0;t<40*185;t++)
         {
             if(t==440)g.Plan.SetHomeOffset(new Point(.19,.19));
-            if(t==840)g.Plan.SetAppearance(130,false);
+            if(t==840)g.Plan.SetAppearance(155,false);
             if(t==1200)g.Idle=1000000;
             if(t==3600)g.Idle=0;
             g.Tick();
@@ -542,6 +580,8 @@ internal static class GroupRestChecks
                 if(!g.Pets[i].GroupSeated || f?.Art!=chosen[i].Art || r.Sitting!=(f.Art==7) ||
                     f!=chosen[i] && f.Expression!=0)
                     throw new Exception($"indoor pose changed during sleep {i}/{t}");
+                if(g.Pets[i].RestSleeping!=(f.Expression==6))
+                    throw new Exception($"sleep state differs from the displayed eyes {i}/{t}");
                 if(f.Expression==0)
                 {
                     if(t<40*55 || ages[i]>.91)throw new Exception("frequent or long waking");
@@ -566,6 +606,99 @@ internal static class GroupRestChecks
             "an undisturbed sleeper dozes again after the tap");
     }
 
+    private static void WakeDepartures()
+    {
+        // Staggered manual drops give each seat a different elapsed time.
+        // Stay longer than a normal visit before asking to resume walking.
+        Room Rest(int count,int seed)
+        {
+            var g=new Room(count,seed:seed);
+            g.Shelter();
+            g.Plan.HomeScreen=g.Floor.Work;
+            g.Plan.SetHomeOffset(new Point(.5,.39));
+            g.Plan.Automatic=true;
+            g.Tick();
+            var room=HomeRoom.Bounds(g.Plan,g.Floor);
+            for(int i=0;i<count;i++)
+            {
+                var f=g.Frames[i];
+                foreach(var slot in new[]{f.Prone,f.ProneEyes[1]})f.Store(slot,Sample.Make(slot,i));
+                foreach(int art in new[]{5,6,8,9})
+                    foreach(var slot in f.MotionFrames(art))f.Store(slot,Sample.Make(slot,i));
+                g.Drag(i,HomeRoom.Seat(room,i));
+                g.For(.5);
+            }
+            g.Plan.Choose(DayMode.Rest,null,g.Now);
+            g.For(15);
+            if(g.Pets.Any(w=>!w.RestSleeping || w.IndoorSeat!=w.Lane))
+                throw new Exception("missing indoor sleepers");
+            return g;
+        }
+
+        var orders=new HashSet<string>();
+        bool prone=false,ladder=false,rope=false;
+        foreach(int seed in new[]{74,151,276})
+        {
+            var g=Rest(6,seed);
+            var art=g.Results.Select(r=>r.Action.Extra!.Art).ToArray();
+            prone|=art.Contains(4);
+            g.WithThought(0,0);
+            g.For(1);
+            var dream=g.WithThought(0,0).Image;
+            if(dream.DreamArt<0)throw new Exception("missing pre-wake dream");
+            _=dream.Image;
+            g.Plan.Choose(DayMode.Free,null,g.Now);
+            int[] left=new int[6];
+            for(int t=1;t<=40*16 && g.Pets.Any(p=>p.InHome);t++)
+            {
+                g.Tick();
+                foreach(var p in g.Pets)
+                {
+                    int i=p.Lane;
+                    var frame=g.Results[i];
+                    if(!p.GroupSeated && left[i]==0)left[i]=t;
+                    if(left[i]==0 && (frame.Action.Extra?.Art!=art[i] || frame.Action.Extra.Expression!=0))
+                        throw new Exception("changed posture or closed eyes while waiting");
+                    if(p.InHome && (p.RestSleeping || g.WithThought(i,0).Image.DreamArt>=0 ||
+                       frame.Path.Scale!=g.OutsideScale(p)))throw new Exception("stale sleep or scale change");
+                    ladder|=p.InHome && frame.Action.Extra?.Art==8;
+                    rope|=p.InHome && frame.Climbing!=null;
+                }
+                if(t==1 && dream.Resident!=null)throw new Exception("dream survived the first waking tick");
+            }
+            int[] ticks=left.Order().ToArray();
+            if(ticks[0]<=1 || ticks[^1]>80 || ticks.Zip(ticks.Skip(1)).Any(p=>p.Second-p.First<4) ||
+               g.Pets.Any(p=>p.InHome))throw new Exception("invalid departure ticks "+string.Join(",",left));
+            orders.Add(string.Join(",",Enumerable.Range(0,6).OrderBy(i=>left[i])));
+        }
+        Check(orders.Count>1 && prone && ladder && rope,
+            "rest clears dreams at once, then friends leave in varying order by the stairs or rope");
+
+        var pair=Rest(2,84);
+        pair.Plan.Choose(DayMode.Free,null,pair.Now);
+        pair.Tick();
+        pair.Plan.Choose(DayMode.Rest,null,pair.Now);
+        pair.For(8);
+        Check(pair.Pets.All(p=>p.InHome && p.RestSleeping),"choosing rest again cancels both departures");
+        pair.Plan.Choose(DayMode.Free,null,pair.Now);
+        pair.Tick();
+        pair.Plan.SetHome(1,false);
+        pair.Tick();
+        Check(pair.Pets.All(p=>!p.GroupSeated && !p.RestSleeping),"a hidden room cancels departure delays");
+        var boss=Rest(2,74);
+        boss.Plan.Choose(DayMode.Free,null,boss.Now);
+        boss.Tick();
+        var old=boss.Positions;
+        boss.Plan.Choose(DayMode.Boss,boss.Video(1250,700),boss.Now);
+        boss.Tick();
+        Check(boss.Pets.All(p=>!p.GroupSeated && !p.RestSleeping && p.X!=old[p.Lane]),
+            "choosing a boss interrupts all waiting seats on the first tick");
+        var one=Rest(1,74);
+        one.Plan.Choose(DayMode.Free,null,one.Now);
+        one.Tick();
+        Check(!one.Pets[0].GroupSeated,"one sleeper still leaves immediately");
+    }
+
     private static void StablePortraits()
     {
         // A one-pixel hat difference can change the limiting dimension at
@@ -583,7 +716,7 @@ internal static class GroupRestChecks
             return new Frame(bitmap,true);
         }
         var g=new Room(6,1920,monitorHeight:810);
-        g.Plan.SetAppearance(65,false);
+        g.Shelter();
         g.Plan.SetHomeOffset(new Point(1,0));
         foreach(var f in g.Frames)
         {
@@ -606,13 +739,13 @@ internal static class GroupRestChecks
                 if(r.Action.Extra?.Expression==0)glanced|=1<<i;
                 if(r.Path!=original[i].Path || r.Foot.Y!=original[i].Foot.Y ||
                     r.Action.Extra?.Art!=original[i].Action.Extra?.Art ||
-                    r.Path.Scale<1.18*HomeRoom.Unit(room))
+                    r.Path.Scale!=g.OutsideScale(g.Pets[i]))
                     throw new Exception($"indoor scale changed on lane {i}, tick {t}");
             }
         }
         Check(glanced==63 && g.Separate() && g.Pets.All(p=>room.Contains(g.Ink(p.Lane))) &&
             g.Frames.All(f=>f.Seat.Frame!.Bounds.Width>280 && f.Prone.Frame!.Bounds.Width>280),
-            "all eyes reopen without changing the chair size, pivot or original wide artwork");
+            "all eyes reopen without changing the outdoor size, pivot or original wide artwork");
     }
 
     private static void IndoorThoughts()
@@ -627,11 +760,16 @@ internal static class GroupRestChecks
                 if(!DeviceEmoji.Set(feeling,tile))throw new Exception("room emoji registration failed");
             foreach(int side in new[]{-1,1})
             foreach(int height in new[]{810,1080,2160})
+            foreach(int size in new[]{70,80})
             {
                 var g=new Room(6,height*2,monitorHeight:height);
-                g.Plan.Automatic=true;
+                // Check both a roomy fit and the fixed-size demo roster.
+                g.Shelter(size,145);
+                g.Plan.Automatic=false; // deliberately fill every bench before checking bubble geometry
                 g.Plan.SetHome(side,true);
-                g.Plan.Choose(DayMode.Rest,null,g.Now);
+                // A settled indoor rest is now genuine sleep. Exercise the
+                // ordinary action/emoji sequence on the awake work benches.
+                g.Plan.Choose(DayMode.Work,null,g.Now);
                 g.For(10.2);
                 g.Settle();
                 int seen=0;
@@ -642,13 +780,18 @@ internal static class GroupRestChecks
                     var pose=g.Results[i].Action.Pose;
                     double scale=g.Results[i].Path.Scale;
                     g.WithThought(i,0);
-                    foreach(double time in new[]{20.0,52.0})
+                    foreach(double time in new[]{28.0,84.0})
                     {
                         var art=g.WithThought(i,time);
                         var image=art.Image;
-                        if(!art.Decorated || !p.GroupSeated || seat<0 ||
+                        if(!p.GroupSeated || p.RestSleeping || seat<0 || scale!=g.OutsideScale(p) ||
                            bare.Ink!=art.Ink || bare.ContactY!=art.ContactY || image.Body!=bare.Image.Body ||
-                           image.DreamArt>=0 || (image.ThoughtArt>=0)==(image.Feeling!=ThoughtFeeling.None))
+                           image.DreamArt>=0)
+                            throw new Exception($"indoor thought changed the body at {side}/{height} seat {seat}, t={time}");
+                        if(size==80 && !art.Decorated && bare.Box==art.Box &&
+                           SpriteLayout.Beside(HomeRoom.Bounds(g.Plan,g.Floor),seat,bare.Image,
+                               bare.Center,bare.ContactY,scale,pose.Right)==null)continue;
+                        if(!art.Decorated || (image.ThoughtArt>=0)==(image.Feeling!=ThoughtFeeling.None))
                             throw new Exception($"invalid indoor thought at {side}/{height} seat {seat}, t={time}");
                         var b=SpriteLayout.Pixels(image.BubbleBounds,art.Center,art.ContactY,scale,pose.Right);
                         var mid=new Point(b.Left+b.Width/2,b.Top+b.Height/2);
@@ -662,7 +805,9 @@ internal static class GroupRestChecks
                         seen|=1<<(seat+(image.ThoughtArt>=0 ? 0:6));
                     }
                 }
-                Check(seen==4095,$"individual actions and emoji avoid all six bodies and clicks, {side}/{height}");
+                Check((seen>>6)==(seen&63) && (size==70 ? seen==4095 :
+                    System.Numerics.BitOperations.PopCount((uint)seen)>=8),
+                    $"individual actions and emoji avoid all six bodies and clicks, {side}/{height}/{size}%");
             }
         }
         finally { DeviceEmoji.Clear(); }
@@ -675,6 +820,7 @@ internal static class GroupRestChecks
             (2160,2.0,1.25),(2700,2.5,1.0)})
         {
             var g=new Room(6,(int)(shortSide*1.4*dpi),dpi,monitorHeight:(int)(shortSide*dpi));
+            g.Shelter(50,100);
             g.Plan.HomeScreen=g.Floor.Work;
             g.Plan.Choose(DayMode.Work,null,g.Now);
             g.Settle();
@@ -687,18 +833,17 @@ internal static class GroupRestChecks
             {
                 int seat=w.IndoorSeat,row=seat/2;
                 var ink=g.Ink(w.Lane);
-                double x=house.Left+(104+12*row+104*(seat%2))*unit;
+                double x=house.Left+2*CottageChecks.SeatX[seat]*unit;
                 double y=g.Floor.Work.Bottom-(34+104*row)*house.Height/360;
                 if(Math.Abs(w.X-x)>.01 || Math.Abs(g.Results[w.Lane].Foot.Y-y)>.01 ||
                    ink.Left<x-46*unit || ink.Right>x+46*unit ||
                    ink.Top<y-80*unit || ink.Bottom>y+18*unit)
                     throw new Exception($"misaligned physical seat {seat}, {auto}x {dpi}x");
             }
-            // Use a pointer near the outside of the real cell, far enough
-            // above the foot to distinguish the room scale from desktop DPI.
+            // Release on the physical upper-left deck after DPI conversion.
             var one=new Room(1,(int)(shortSide*1.4*dpi),dpi,monitorHeight:(int)(shortSide*dpi));
             one.Plan.HomeScreen=one.Floor.Work;
-            one.Drag(0,new Point(house.Left+88*unit,house.Top+59*unit));
+            one.Drag(0,HomeRoom.Seat(house,4));
             one.For(2);
             Check(one.Pets[0].IndoorSeat==4 && one.Pets[0].GroupSeated,
                 $"the physical room accepts a scaled manual drop at {auto}x");
@@ -717,27 +862,26 @@ internal static class GroupRestChecks
         g.Plan.HomeScreen=g.Floor.Work;
         g.Plan.Choose(DayMode.Work,null,g.Now);
         int levels=0;
-        bool outside=false,shrinking=false,stood=false;
+        bool outside=false,stood=false;
         double standAt=0;
         for(int i=0;i<40*32 && !w.GroupSeated;i++)
         {
             g.Tick();
             var r=g.Results[0];
+            if(r.Path.Scale!=full)throw new Exception("body resized on entry");
             if(!w.InHome)
             {
-                if(r.Path.Scale!=full)throw new Exception("premature shrink");
                 outside|=r.Action.Pose.Index>=3;
                 continue;
             }
             if(w.X<g.Floor.Work.Left+10 || w.X>g.Floor.Work.Left+346)
-                throw new Exception("shrink outside the room");
-            shrinking|=r.Path.Scale<full && r.Path.Scale>1;
+                throw new Exception("entry outside the room");
             for(int row=0;row<3;row++)
                 if(Math.Abs(r.Foot.Y-(926-row*104))<.01)levels|=1<<row;
             if(levels==7 && !r.Sitting && !stood) {stood=true;standAt=g.Now;}
         }
-        Check(outside && shrinking && levels==7 && stood && w.GroupSeated && g.Now-standAt>=.6,
-            "full-size approach, gradual reduction, three real contacts and a standing pause");
+        Check(outside && levels==7 && stood && w.GroupSeated && g.Now-standAt>=.6,
+            "constant size on approach and entry, three real contacts and a standing pause");
         var here=g.Drawing(0);
         w.BeginMenu();
         g.For(.3);
@@ -750,13 +894,14 @@ internal static class GroupRestChecks
         for(int i=0;i<100 && w.InHome;i++)
         {
             g.Tick();
+            if(g.Results[0].Path.Scale!=full)throw new Exception("body resized on exit");
             double y=g.Results[0].Foot.Y;
             if(y<previous-.01 || y-previous>30)throw new Exception("abrupt exit from a bench");
             midway|=y>728 && y<920;
             previous=y;
         }
         Check(midway && !w.InHome && w.IndoorSeat==-1 && previous==g.Floor.Work.Bottom &&
-            g.Results[0].Path.Scale==full,"free mode descends the steps before restoring floor scale");
+            g.Results[0].Path.Scale==full,"free mode descends the steps without resizing");
         g.Plan.Choose(DayMode.Work,null,g.Now);
         g.Settle();
         w.BeginMenu();
@@ -771,7 +916,7 @@ internal static class GroupRestChecks
 
     private static void DirectSeats()
     {
-        var target=new Point(-126,688);
+        var target=new Point(-173,718); // Left end of the upper-right deck seat.
         foreach(string reason in new[]{"hidden","unknown display","different display","covered","popup","unverified","video"})
         {
             var g=new Room(1);
@@ -781,7 +926,7 @@ internal static class GroupRestChecks
                 case "hidden":g.Plan.SetHome(1,false);break;
                 case "unknown display":g.Plan.HomeScreen=null;break;
                 case "different display":g.Plan.HomeScreen=new Rect(0,0,2400,1020);break;
-                case "covered":g.Obstacle=new Rect(-69,650,80,120);break;
+                case "covered":g.Obstacle=new Rect(-92,650,80,120);break;
                 case "popup":g.Block=new ScreenBlock(true,new Rect(-155,632,10,70));break;
                 case "unverified":g.Inventory=false;break;
                 case "video":g.Plan.Choose(DayMode.Video,g.Video(400,1300),g.Now);break;
@@ -794,7 +939,7 @@ internal static class GroupRestChecks
         pair.Drag(0,target);
         pair.For(2);
         var visitor=pair.Pets[0];
-        Check(visitor.InHome && visitor.GroupSeated && visitor.IndoorSeat==5 && visitor.X==-114 &&
+        Check(visitor.InHome && visitor.GroupSeated && visitor.IndoorSeat==5 && visitor.X==-128 &&
             pair.Results[0].Foot.Y==718,"a real pointer release chooses the upper right bench");
         pair.For(5.95);
         Check(visitor.GroupSeated && pair.Space.Other(pair.Pets[1])==null,"an indoor visitor leaves the free walker independent");
@@ -807,14 +952,14 @@ internal static class GroupRestChecks
         var work=new Room(1);
         work.Plan.HomeScreen=work.Floor.Work;
         work.Plan.Choose(DayMode.Work,null,work.Now);
-        work.Drag(0,new Point(-242,891));
+        work.Drag(0,HomeRoom.Seat(HomeRoom.Bounds(work.Plan,work.Floor),0));
         work.For(16);
         Check(work.Pets[0].IndoorSeat==0 && work.Pets[0].GroupSeated,
             "a manual work seat lasts past the free-mode stay");
         work.Drag(0,target);
         work.For(2);
         Check(work.Pets[0].IndoorSeat==5 && work.Pets[0].GroupSeated,
-            "a scaled body can be grabbed and moved to another tier");
+            "a seated body can be grabbed and moved to another tier");
         work.Drag(0,new Point(-1360,620));
         Check(!work.Pets[0].InHome && !work.Space.Moving,"an outside drop releases the seat and grip");
     }
@@ -822,6 +967,7 @@ internal static class GroupRestChecks
     private static void Exceptions()
     {
         var g=new Room(5);
+        g.Shelter();
         var fixedPet=g.Pets[2];
         fixedPet.Options=fixedPet.Options with {Walking=Intensity.Off};
         double fixedX=fixedPet.X;

@@ -174,14 +174,15 @@ internal static partial class Checks
         t.Reset(start,267);
         Tick(goal,0);
         Tick(goal,.165);
-        var p = Tick(goal,.18,false);
-        Check(p.Mode == TravelMode.Jump && CloseTo(p.X,316.5) && CloseTo(p.Y,148.25),
+        const double quarter=.68265/4;
+        var p = Tick(goal,quarter,false);
+        Check(p.Mode == TravelMode.Jump && CloseTo(p.X,316.5) && CloseTo(p.Y,197-.75*69.901653375),
             "airborne loss of source alone leaves destination valid");
         var unchanged = Tick(goal,3,false);
         Check(p == unchanged,"jump does not warp after a long blocked dispatcher");
-        for (int i=0;i<3;i++) p = Tick(goal,.18,false);
+        for (int i=0;i<3;i++) p = Tick(goal,quarter,false);
         Check(p.Mode == TravelMode.Land && p.Ground.Id == 2 && p.X == 465 && p.Y == 164 &&
-            Tick(goal,.17).Mode == TravelMode.Walking,"720ms jump reaches live target, 170ms settle");
+            Tick(goal,.17).Mode == TravelMode.Walking,"683ms jump reaches live target, 170ms settle");
         foreach (var change in new[] {bottom, goal with {Left=620,Right=800}, goal with {Id=3,Left=750,Right=830}})
         {
             t.Reset(start,267);
@@ -191,8 +192,8 @@ internal static partial class Checks
             var a = Tick(change,.01);
             var b = Tick(change,.008);
             Check(a.Mode == TravelMode.Falling && CloseTo(a.X,before.X) && CloseTo(a.Y,before.Y) &&
-                b.X > a.X && b.Y < a.Y && CloseTo(b.X,267+198*128d/720) &&
-                CloseTo(b.Y,MotionV4.Arc(208,164,65,128d/720)), "lost or moving destination conserves motion");
+                b.X > a.X && b.Y < a.Y && CloseTo(b.X,267+198*128d/682.65) &&
+                CloseTo(b.Y,MotionV4.Arc(208,164,69.901653375,128d/682.65)), "lost or moving destination conserves motion");
         }
         t.Reset(start,230);
         t.RecordDrawing(229.5,230);
@@ -298,7 +299,9 @@ internal static partial class Checks
         WalkResult B(double dt) => db.Advance(scene,scene.Area!.Value,b,ordinary,false,false,dt,now);
         var r=A(0);
         B(0);
-        for(int i=0;i<4;i++) { r=A(.1); B(.1); }
+        // Calm starts between .27 and .63 seconds. Compare the next full
+        // stride only after both actors have completed their departure delays.
+        for(int i=0;i<7 && b.Walked==0;i++) { r=A(.1); B(.1); }
         Check(a.Walked>b.Walked && b.Walked>0 && r.Foot.X<0 && r.Foot.Y==490, "different departures on a negative-origin monitor");
         double d=a.Walked, e=b.Walked;
         r=A(.1);

@@ -72,8 +72,8 @@ internal static class Activity
 
     public static WalkPolicy.Skip? InPlace(Ground floor,double x,double scale,double minFoot,int energy)
     {
-        double height=(22+5*energy)*scale;
+        double height=MotionV4.JumpHeight*scale;
         if(floor.Id!=0 || !floor.Supports(x) || floor.Y-height<minFoot || scale<=0) return null;
-        return new(x,height,.72*Math.Sqrt(height/(65*scale)));
+        return new(x,height,MotionV4.JumpSeconds);
     }
 }

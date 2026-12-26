@@ -13,6 +13,10 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
     nint gallery,active;
     public nint ActiveWindow(double _) => active;
     internal Rect? Foreground { get; private set; }
+    // A retained foreground still masks sprites, but isn't proof of activity.
+    WorkKind? observedWork;
+    public WorkKind ActiveWork(double now) => Fresh(now) ? observedWork ?? WorkKind.Unknown : WorkKind.Unknown;
+    public Rect? ActiveWorkFrame(double now) => Fresh(now) && observedWork.HasValue ? Foreground : null;
     public bool HasWindowInventory {get;private set;}
     // AppKit samples its actual backing pixel. Older pointer packets use
     // the shared point sampler. Neither result can extend the physical room.
@@ -30,7 +34,12 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
             if(Rect.Intersect(window.Frame,seat) is {Width:>0,Height:>0})return false;
         return true;
     }
-    uint idle;
+    uint? idle;
+    double? sampledAt;
+    // A normal poll is 150 ms, or 250 ms at rest. Allow one delayed draw,
+    // then keep only the geometry for shielding. Legacy packets lack TIME.
+    private bool Fresh(double now) => HasWindowInventory &&
+        (sampledAt is not {} at || now>=at && now-at<=.45);
     public int SurfaceRevision {get;private set;}
     internal static unsafe delegate* unmanaged[Cdecl]<uint,int> ProbeOwner;
     public unsafe uint? WindowOwner(nint handle)
@@ -41,6 +50,59 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
     }
     bool mouseDown;
     public bool IsMoving(nint handle)=>mouseDown;
+    private readonly List<Rect> pointerMasks=new();
+    private bool masksReady;
+    private Point? pointer;
+    private double pointerTime;
+    public Point? OpenPointer(double now) =>
+        Fresh(now) && !mouseDown && now>=pointerTime && now-pointerTime<=.30 ? pointer:null;
+    public bool DisplayPassClear(Rect area,double now)
+    {
+        if(!Fresh(now) || sampledAt.HasValue && !masksReady || PointerBlocked(area))return false;
+        // Legacy packets also identify excluded and full-screen surfaces
+        // as cover-only entries in the desktop inventory.
+        foreach(var w in windows)
+            if((w.CoverOnly || w.Target==active) && Rect.Intersect(area,w.Frame) is {Width:>0,Height:>0})
+                return false;
+        return true;
+    }
+    public bool PointerBlocked(Rect area)
+    {
+        if(Foreground is {} front && Rect.Intersect(area,front) is {Width:>0,Height:>0})return true;
+        foreach(var r in pointerMasks)
+            if(Rect.Intersect(area,r) is {Width:>0,Height:>0})return true;
+        return false;
+    }
+
+    // Op 56 is optional and replaces the previous sample. The native host
+    // already knows which regions are masked, including moving game windows.
+    // An empty packet revokes the position without sending protected points.
+    internal bool SyncPointer(ReadOnlySpan<double> d)
+    {
+        pointer=null;
+        pointerMasks.Clear();
+        masksReady=false;
+        if(d.IsEmpty)return true;
+        bool masksOnly=d[0]==-0x4D41534B; // MASK, no timestamp or pointer
+        int start=masksOnly ? 1:3;
+        if(d.Length<start || d.Length>start+64*4 || (d.Length-start)%4!=0 || !masksOnly && d[0]<0)return false;
+        foreach(double value in d)if(!double.IsFinite(value))return false;
+        for(int i=start;i<d.Length;i+=4)
+        {
+            if(d[i+2]<=0 || d[i+3]<=0 || !double.IsFinite(d[i]+d[i+2]) || !double.IsFinite(d[i+1]+d[i+3]))return false;
+            pointerMasks.Add(new Rect(d[i],d[i+1],d[i+2],d[i+3]));
+        }
+        masksReady=true;
+        if(masksOnly)return true;
+        var pt=new Point(d[1],d[2]);
+        if(Fresh(d[0]) && At(pt) is {} screen && screen.Work.Contains(pt) &&
+           pt.X<screen.Work.Right && pt.Y<screen.Work.Bottom && !PointerBlocked(new Rect(pt.X,pt.Y,1,1)))
+        {
+            pointer=pt;
+            pointerTime=d[0];
+        }
+        return true;
+    }
     ScreenBlock block;
     private PopupObservation popup;
     public PopupObservation ObservePopup(double now,ScreenBlock _) =>
@@ -69,6 +131,10 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         // No packet means a failed scan. Keep the last valid geometry but
         // never interpret an unobserved desktop as an empty one.
         HasWindowInventory=false;
+        observedWork=null;
+        pointer=null;
+        idle=null;
+        sampledAt=null;
         if (d.IsEmpty) return true;
         // Validate both counts against the actual remaining space before
         // multiplying or changing the previous scan, including on overflow.
@@ -81,6 +147,27 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
         // a protected document with a zero handle (no boardable ledge).
         const int marker=-0x46524F4E;
         int tail=d.Length-end-n,frontSlot=0;
+        const int timeMarker=-0x54494D45;
+        if (tail>=2 && d[^2]==timeMarker)
+        {
+            if (tail is not (4 or 7 or 9 or 11 or 14 or 16) || d[^1]<0) return false;
+            sampledAt=d[^1];
+            d=d[..^2];
+            tail-=2;
+        }
+        else if (tail>=1 && d[^1]==timeMarker) return false;
+        // WORK is valid only after a complete FRON record from this scan.
+        const int workMarker=-0x574F524B;
+        WorkKind? kind=null;
+        if (tail is 7 or 14)
+        {
+            if (d[^2]!=workMarker || d[^4]!=marker || d[^1]<0 ||
+                d[^1]>(int)WorkKind.Maple || d[^1]!=(int)d[^1]) return false;
+            kind=(WorkKind)(int)d[^1];
+            d=d[..^2];
+            tail-=2;
+        }
+        else if (tail is 6 or 13 || tail is 5 or 12 && d[^2]==workMarker) return false;
         if (tail is 5 or 12 && d[^2]==marker)
         {
             if (d[^1]<1 || d[^1]>m || d[^1]!=(int)d[^1]) return false;
@@ -94,7 +181,7 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
             tail-=2;
         }
         else if (tail is 4 or 11 && d[^1]==marker) return false;
-        idle=(uint)Math.Clamp(d[0],0,uint.MaxValue);
+        if (d[0] is >=0 and <=uint.MaxValue) idle=(uint)d[0];
         gallery=(nint)d[1];
         block=d[6]>0 ? new(true,new Rect(d[4],d[5],d[6],d[7])):default;
         mouseDown=d.Length>end && d[end]!=0;
@@ -125,17 +212,22 @@ internal sealed class WindowsSource : IEnvironmentSource, IDropSource, ILedgePro
             if (frontSlot!=0 ? i+1==frontSlot : active!=0 && item.Target==active)
                 Foreground=item.Frame;
         }
+        if (HasWindowInventory && Foreground.HasValue) observedWork=kind;
         return true;
     }
-    public Reading Read()
+    public Reading Read()=>Read(sampledAt ?? 0);
+    public Reading Read(double now)
     {
+        uint? age=Fresh(now) ? idle : null;
+        if (age is {} ms && sampledAt is {} at)
+            age=(uint)Math.Min(uint.MaxValue,ms+Math.Ceiling((now-at)*1000));
         // Keep tracking window moves behind a floating toolbar. Coverage is
         // still applied to every contact, including automatic placement.
         foreach(var front in windows) {
-            if(!front.CoverOnly) return new(front,idle,block);
-            if(front.Frame.Contains(front.Work)) return new(front.Floor,idle,block);
+            if(!front.CoverOnly) return new(front,age,block);
+            if(front.Frame.Contains(front.Work)) return new(front.Floor,age,block);
         }
-        return new(screens.Count>0 ? screens[0] : null,idle,block);
+        return new(screens.Count>0 ? screens[0] : null,age,block);
     }
     public bool Available(nint id)=>Follow(id)!=null;
     public DesktopArea? Follow(nint id) {
@@ -193,17 +285,130 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
     double last,scale;
     SpriteLayout draw;
     private bool presented;
+    private BubbleOrder bubbleOrder;
     public double InkTop=>draw.Ink.Top;
+    internal bool CoversNeighbour(ReadOnlySpan<double> data)
+    {
+        Span<BubbleOrder> peers=stackalloc BubbleOrder[MeetingSpace.MaxPets];
+        Span<Rect> bodies=stackalloc Rect[MeetingSpace.MaxPets];
+        bodies.Clear();
+        bodies[lane]=draw.Ink;
+        int count=0;
+        for(int i=0;i<active.Length;i++)
+        {
+            if(i==lane || data[WalkPacket.Body(i)]<=0 || active[i] is not {} other)continue;
+            if(draw.CoversPeer(other.draw.Ink,scale,pose.Right))return true;
+            bodies[i]=other.draw.Ink;
+            if(other.draw.Decorated && (!other.bubbleOrder.Hand || Mac.PairedHands(data,other.pet,last)))
+                peers[count++]=other.bubbleOrder;
+        }
+        return bubbleOrder.YieldsTo(peers[..count],bodies);
+    }
+
+    // AppKit clips the final panel after both the walking and peer passes.
+    // Ignore masks in transparent margins, but require an unobstructed
+    // body and bubble before recording a dream or a spoken reply.
+    internal Frame? VisibleDream(Walker actor,double now,ReadOnlySpan<double> mask)
+    {
+        if(!presented || pet!=actor || last!=now || !draw.Decorated ||
+           draw.Image.DreamArt<0 && !actor.Thought.NeedsConfirmation(draw.Image) ||
+           ClipState(mask)!=0)return null;
+        return draw.Image;
+    }
+
+    // Validate the full payload before mutating anything, even when its
+    // first rectangle would have been sufficient to cover a picture.
+    private int ClipState(ReadOnlySpan<double> mask)
+    {
+        if(mask.Length>64*4 || mask.Length%4!=0)return -1;
+        int covered=0;
+        var cloud=draw.DecorationPixels(scale,pose.Right);
+        for(int i=0;i<mask.Length;i+=4)
+        {
+            double x=mask[i],y=mask[i+1],w=mask[i+2],h=mask[i+3];
+            if(!(x>=0 && y>=0 && w>0 && h>0 &&
+                 x+w<=draw.Box.Width+.001 && y+h<=draw.Box.Height+.001))return -1;
+            var cut=new Rect(draw.Box.Left+x,draw.Box.Top+y,w,h);
+            if(GameMask.Overlaps(cut,cloud) || GameMask.Overlaps(cut,draw.Ink))covered=1;
+        }
+        return covered;
+    }
+
+    internal int CheckReplyClip(Walker actor,double now,double key,ReadOnlySpan<double> mask)
+    {
+        if(!presented || pet!=actor || last!=now || !draw.Decorated || mask.IsEmpty ||
+           !actor.Thought.ShowingReply || actor.Thought.NeedsConfirmation(draw.Image) ||
+           draw.Image.DreamArt>=0 || !Mac.MatchesWalkImage(draw.Image,key))return -1;
+        int state=ClipState(mask);
+        return state>0 ? RemoveBubble():state;
+    }
+
+    private int RemoveBubble()
+    {
+        pet.Thought.WithdrawReply(pet);
+        var body=draw.Image.Body;
+        draw=draw with {Image=body};
+        return Mac.Hold(WalkPacket.Image(lane),body,body.Image);
+    }
+
+    // Preserve the host, hit area and foot position. Clear the diagnostic
+    // picture too so a suppressed dream cannot be counted as displayed.
+    internal void WithdrawBubble(Span<double> data)
+    {
+        if(!draw.Decorated)return;
+        data[WalkPacket.Body(lane)]=RemoveBubble();
+        data[WalkPacket.Tickets+MeetingSpace.MaxPets+lane]=0;
+        Inspect(data.Slice(WalkPacket.Inspect(lane),5));
+#if PET_QA
+        int cue=WalkPacket.Tickets+2*MeetingSpace.MaxPets+lane;
+        if(data.Length>cue)data[cue]=0;
+        int check=WalkPacket.Tickets+4*MeetingSpace.MaxPets+1+8*MeetingSpace.MaxPets+lane;
+        if(data.Length>check)data[check]=0;
+#endif
+    }
     internal void WriteCover(Span<double> data) {
         var bounds=data.Slice(WalkPacket.Ink(lane),4);
         var ink=draw.Ink;
         bounds[0]=ink.X;bounds[1]=ink.Y;bounds[2]=ink.Width;bounds[3]=ink.Height;
         const int thoughts=WalkPacket.Tickets+MeetingSpace.MaxPets;
-        if(data.Length>=thoughts+MeetingSpace.MaxPets)data[thoughts+lane]=draw.Decorated ? 1:0;
+        if(data.Length>=thoughts+MeetingSpace.MaxPets)
+            data[thoughts+lane]=!draw.Decorated ? 0:DeviceEmoji.IsHand(draw.Image.Feeling) ? 2:
+                pet.Thought.NeedsConfirmation(draw.Image) ? 3:1;
         // Keep the old packet and its optional diagnostic tail stable.
         const int indoors=thoughts+2*MeetingSpace.MaxPets;
         if(data.Length>=indoors+MeetingSpace.MaxPets)data[indoors+lane]=pet.InHome ? 1:0;
 #if PET_QA
+        // JumpStudy requests one additional scalar for its single local walker.
+        // draw.Center is rounded to pixels, which obscures short partial steps.
+        const int rawX=indoors+MeetingSpace.MaxPets;
+        if(lane==0 && data.Length>rawX)data[rawX]=pet.X;
+        // A native sleep study extends only its own buffer. The normal wire
+        // packet stays fixed. WithdrawBubble clears the final dream id.
+        int offset=rawX+1+lane*8;
+        if(data.Length>=offset+8) {
+            var sample=data.Slice(offset,8);
+            sample.Clear();
+            sample[0]=SleepFaces.IsSleeping(draw.Image.Body)?1:0;
+            sample[1]=(pet.RestSleeping || pet.Life.Current==BreakPose.Nap)?1:0;
+            sample[7]=-1;
+            if(draw.Image.DreamArt>=0) {
+                var boundsDream=draw.DecorationPixels(scale,pose.Right);
+                sample[2]=boundsDream.Left;sample[3]=boundsDream.Top;
+                sample[4]=boundsDream.Width;sample[5]=boundsDream.Height;
+                sample[6]=draw.Image.DreamStage?.Lift ?? 0;
+                sample[7]=DreamLoot.ItemId(session.Greetings,draw.Image);
+            }
+        }
+        // Separate QA-only tail for an isolated panel or conversation study.
+        // Match object identity on the final visible drawing, never names.
+        int check=rawX+1+8*MeetingSpace.MaxPets+lane;
+        if(data.Length>check) {
+            var icon=draw.Image.TopicPicture;
+            var album=session.Rest.Stories;
+            data[check]=draw.Decorated && icon!=null ?
+                !draw.Image.Speech ? 1 : album.Pinned?.Icon==icon ? 3 :
+                album.Topics.Any(t=>t.Icon==icon && t.InUse) ? 2 : 4 : 0;
+        }
         // Optional diagnostic tail. 0 = none, positive = action + 1,
         // negative = device emoji. A mixed composition fails loudly.
         const int contents=thoughts+MeetingSpace.MaxPets;
@@ -246,18 +451,20 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         }
         Closed?.Invoke(this,EventArgs.Empty);
     }
-    public bool Pointer(int op,double x,double y,double now,bool homework=true,bool? roomPixel=null) {
+    public bool Pointer(int op,double x,double y,double now,bool homework=true,bool? roomPixel=null,
+        bool allowTap=true,bool changedOrigin=false) {
         var p=new Point(x,y);
         if(op==31) {
             if(drag.Pressed){drag.End(pet,driver);return false;}
             return presented && scale>0 && DirectDrag.CanPress(pet) && DirectDrag.Hits(draw,p,scale,pose.Right,alpha) && session.OpenMenu(homework);
         }
         if(op==7)return presented && scale>0 && drag.Press(pet,p,draw,scale,pose,1,now,alpha);
+        if(changedOrigin && !pet.Space.IsHeld(pet)) {drag.End(pet,driver);return false;}
         if(op==8 && drag.Track(pet,driver,p,now))return true;
         if(op==9) {
             var source=WindowsSource.Live;
             source.DropPixel=roomPixel;
-            try {drag.Finish(pet,driver,scene,p,now);}
+            try {drag.Finish(pet,driver,scene,p,now,allowTap && presented);}
             finally {source.DropPixel=null;}
         }
         else drag.End(pet,driver);
@@ -276,6 +483,11 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         // a previous character's cover or a stale signal after a hidden frame.
         pet.PassingBehind=presented && passingBehind && !drag.Pressed;
         pet.PartialCover=pet.PassingBehind ? partialCover : 0;
+        bool wasDecorated=presented && draw.Decorated;
+        // Unlike a dream, an unseen answer must not resume later when
+        // a native mask or a third walker moves away from its position.
+        if(wasDecorated && now>last && pet.Thought.NeedsConfirmation(draw.Image))
+            pet.Thought.WithdrawReply(pet);
         presented=false;
         scene.Update(now);
         if(scene.Area is not {} area)return;
@@ -293,6 +505,7 @@ internal sealed class WalkWindow(Frame[] frames,int lane,Scene scene) : IWalkSur
         var stage=driver.DisplayArea;
         draw=SpriteLayout.Plan(stage,r,frames[pose.Index],r.Picture(air.Frame),
             useBottomReserve:false,actor:pet,now:now,block:scene.Block,foreground:scene.ForegroundFrame);
+        bubbleOrder=bubbleOrder.Next(draw,scale,pose.Right,lane,now,wasDecorated);
         // A popup on a neighbouring display can share an edge without covering a pixel.
         // A known Dock panel is clipped to its actual rectangle in Swift.
         pet.Occluded=!r.OnPopup && scene.Block.PopupId==0 && Occlusion.For(scene.Block,draw.Ink).BodyHit;

@@ -337,9 +337,13 @@ final class RhythmCheck {
     private func exchanges(_ pair:[Seat],one:Bool) throws {
         let sequences=[[2,-1,1,-2,2,-1],[4,-4,4,-5,4,-4],[5,-5,2,-5,5,-2]]
         var seen=Set<Int>()
+        // QA 58 carries the live FriendlyAnswer above the portrait flags.
+        // Here we drive the core only, without committing native hand frames.
+        // A play invitation must therefore abort one tick after its reveal.
+        let offerLengths=[1:3.05,2:2.85,3:4.15,4:3.15]
         var faces=[[Double:Data](),[Double:Data]()]
         for encounter in 0..<64 {
-            var previous=0,replies=[Int](),duration=0,recovered=0
+            var previous=0,replies=[Int](),duration=0,recovered=0,offer=0
             for tick in 0..<(32*40) {
                 if encounter>0 || tick>0 {try advance(0)}
                 try seated(pair,"greeting",tick)
@@ -350,6 +354,14 @@ final class RhythmCheck {
                     if recovered==20 {break}
                     continue
                 }
+                // Read after the answer but before the shortest exchange ends.
+                if duration==52 {
+                    let observation=Int(app.engine.send(58))
+                    guard observation==0 || observation>0 && observation&7==1 &&
+                          offerLengths[observation>>5] != nil else {throw Failure(reason:"invalid seated reply")}
+                    offer=observation>>5
+                }
+                if offer==4 && Int(app.engine.send(58))&7>1 {throw Failure(reason:"unpainted game scored")}
                 if duration%8==0 {Thread.sleep(forTimeInterval:0.001)}
                 // Every expression code must keep its own pixels even when
                 // a thought bubble changes the texture key above the head.
@@ -370,6 +382,15 @@ final class RhythmCheck {
             }
             let seconds=Double(duration)/40
             print("rhythm exchange",encounter,"elapsed s",seconds,"replies",replies,"neutral",recovered)
+            if let expected=offerLengths[offer] {
+                guard abs(seconds-expected)<0.10,recovered==20 else {
+                    throw Failure(reason:"incorrect short exchange \(offer)")
+                }
+                print("rhythm PASS seated short reply",offer,"recovered",recovered)
+                // No short encounter can stand in for any of the original
+                // sequences, even when the test follows a tap.
+                continue
+            }
             guard let bond=sequences.firstIndex(where:{$0.first==replies.first}),
                   replies==sequences[bond],abs(seconds-[8.1,7.2,9.0][bond])<0.1,recovered==20 else {
                 throw Failure(reason:"inconsistent or missing exchange \(encounter)")

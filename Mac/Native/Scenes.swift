@@ -185,6 +185,11 @@ func photo(_ c:CGContext,_ r:CGRect,_ alternate:Bool){
 final class Painted:NSView {
     override var isFlipped:Bool {true}
     var sky=false, alternate=false
+    var quietScene=false
+    override func didAddSubview(_ subview:NSView) {
+        super.didAddSubview(subview)
+        if quietScene && subview is Portrait {subview.isHidden=true}
+    }
     var legend=[String]()
     private func drawLegend() {
         guard legend.count==4 else{return}
@@ -214,7 +219,7 @@ final class Painted:NSView {
         if sky {c.scaleBy(x:bounds.width/1600,y:bounds.height/833);wallpaper(c)}
         else {photo(c,bounds,alternate)}
         c.restoreGState()
-        if sky {drawLegend()}
+        if sky && !quietScene {drawLegend()}
     }
 }
 #endif
@@ -228,6 +233,7 @@ final class Portrait:NSView {
     var key=0.0, next=0.0
     var image:CGImage?
     var title:String?
+    var ledgeCaption:String? {didSet {if oldValue != ledgeCaption {needsDisplay=true}}}
     var caption="",mood="",cadence=""
     var facing=false, dreaming=false
     func update(_ sprite:SpriteView,_ d:[Double],_ i:Int){
@@ -271,8 +277,8 @@ final class Portrait:NSView {
             (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color])
         }
         label(title ?? (lane==0 ? "민트   /   활발":"보라   /   조용"),135,14,16,tint,.semibold)
-        label(caption,135,39,25,.white,.bold)
-        if !cadence.isEmpty {label(cadence,292,43,20,tint,.bold)}
+        label(ledgeCaption ?? caption,135,39,25,.white,.bold)
+        if ledgeCaption==nil && !cadence.isEmpty {label(cadence,292,43,20,tint,.bold)}
         label(mood,135,80,16,.white.withAlphaComponent(0.86),.medium)
         if let image {
             c.saveGState(); c.clip(to:CGRect(x:5,y:3,width:123,height:112));c.interpolationQuality = .none

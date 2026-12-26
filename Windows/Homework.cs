@@ -9,7 +9,7 @@ namespace Avatar;
 
 // One object per character. The app and the context menu share the last snapshot,
 // a single request and one wake-up timer on the same UI dispatcher.
-internal sealed class Homework : IDisposable
+internal sealed partial class Homework : IDisposable
 {
     private readonly IScheduleSource source;
     private readonly TimeProvider clock;
@@ -157,6 +157,9 @@ internal sealed class Homework : IDisposable
             var day = result.ReportDay ?? requestedDay;
             if (day > requestedDay) throw new FormatException();
             last = result.Lines;
+            ReplyRevision++;
+            replyOwner = result.ReplyOwner;
+            replyDate = result.ReportDay;
             received = now;
             reported = day;
             failed = false;

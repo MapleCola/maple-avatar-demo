@@ -31,6 +31,29 @@ func verifyPartnerOrder() {
     let baseline=[3,1,4,0,5,2]
     for i in baseline.reversed(){layers[i].host.show(at:box)}
     expect(order(all)==baseline && set(0)==0,"preserve initial panel order")
+    // Cross the front and back panels without a greeting. Only a grip
+    // changes the order, and letting go restores the pre-crossing stack.
+    func cross(_ x:CGFloat) {
+        layers[2].host.show(at:box.offsetBy(dx:x,dy:0))
+        layers[3].host.show(at:box.offsetBy(dx:80-x,dy:0))
+    }
+    var stable=true
+    for x:CGFloat in [0,20,40,60,80] {
+        cross(x)
+        if set(0) != 0 || order(all) != baseline {stable=false}
+    }
+    expect(stable,"ordinary crossing keeps the same front panel")
+    let raised=[2,3,1,4,0,5]
+    layers[2].sprite.held=true
+    expect(set(0)>0 && order(all)==raised,"capture alone promotes the rear walker")
+    cross(40)
+    layers[2].sprite.held=false
+    expect(set(0,1<<2)==0 && order(all)==raised,"the held packet keeps priority through overlap")
+    cross(0)
+    expect(set(0)>0 && order(all)==baseline,"release after crossing restores the original stack")
+    expect(set(0,1<<2)>0 && order(all)==raised && set(0)>0 && order(all)==baseline,
+           "a new engine-only grip works without a prior greeting")
+    layers[3].host.show(at:box)
     let pair=(1<<2)|(1<<5)
     set(pair)
     expect(order(all)==[5,2,3,1,4,0],"a pair covers all four passing panels")

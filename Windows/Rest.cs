@@ -40,15 +40,64 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     [
         new(Motion.All[4],0,"E06.0"),new(Motion.All[4],0,"E06.1")
     ];
+    // These two images are optional. Keep them out of the blink
+    // sequence, the standing reaction kit and the feed's request queue.
+    internal SleepFaces SleepFaces { get; } = new();
+    internal PartnerStories Stories { get; } = new(time ?? TimeProvider.System);
+    internal Slot[] DreamIcons { get; set; } = [];
+    internal Slot ProneSleepFace { get; } = new(Motion.All[4],0,"E08.1");
+    internal Slot SeatedSleepFace { get; } = new(Motion.All[7],0,"E08.1");
+    // Include both lids and every seated reaction before a glance or tap.
+    // Loading an outfit is rare. A warm layout only compares slot references.
+    private Slot[]? indoorSlots;
+    private Frame?[]? indoorSources;
+    private HomeRoom.Silhouette indoorBounds;
+    internal HomeRoom.Silhouette IndoorBounds()
+    {
+        var slots=indoorSlots??=[Prone,Seat,..ProneEyes,ProneSleepFace,SeatedSleepFace,
+            Expressions[0],Expressions[1],Expressions[2],..seated];
+        var known=indoorSources??=new Frame?[slots.Length];
+        bool changed=false;
+        for(int i=0;i<slots.Length;i++)
+        {
+            var slot=slots[i];
+            var frame=slot is {Error:null,Fallback:false} ? slot.Frame:null;
+            if(frame==known[i])continue;
+            known[i]=frame;
+            changed=true;
+        }
+        if(changed)
+        {
+            indoorBounds=default;
+            foreach(var source in known)
+                if(source is {Walkable:true,Art:4 or 7})
+                    indoorBounds=indoorBounds.Include(IndoorPortrait.Fit(source));
+        }
+        return indoorBounds;
+    }
     private Slot? sleepFace;
-    private Frame? Lying=>Prone is { Duplicate:null,Frame:{Walkable:true,Art:4,Expression:0} prone } ? prone:null;
-    private Slot? NeedProne=>sleepFace==null ? null:Prone.Pending ? Prone:
-        Lying!=null && sleepFace.Pending ? sleepFace:null;
+    private bool holdProne;
+    private Frame? Lying=>Prone is { Fallback:false,Error:null,Frame:{Walkable:true,Art:4,Expression:0} prone } ? prone:null;
+    private Frame? SleepSeat=>Seat is {Fallback:false,Error:null} ? Sitting:null;
+    private Slot? NeedProne
+    {
+        get
+        {
+            if(sleepFace is not {} eye || eye!=ProneEyes[0] && eye!=ProneEyes[1])return null;
+            if(Prone.Pending)return Prone;
+            return Lying!=null && eye.Pending ? eye:null;
+        }
+    }
 
     internal void BeginSleep(int lid,bool prone)
     {
         EndSleep();
-        if(!prone)return;
+        if(lid==2)
+        {
+            sleepFace=prone ? ProneSleepFace:SeatedSleepFace;
+            return;
+        }
+        if(!prone || lid is not (0 or 1))return;
         sleepFace=ProneEyes[lid];
         if(NeedProne==null)return;
         Retry(onDemand:true,seatedRequest:true);
@@ -56,16 +105,46 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     }
     internal void EndSleep()
     {
+        holdProne=false;
         if(sleepFace==null)return;
         sleepFace.Frame?.ReleaseImage();
-        Prone.Frame?.ReleaseImage();
+        if(sleepFace==ProneSleepFace)ProneEyes[1].Frame?.ReleaseImage();
+        if(sleepFace==SeatedSleepFace)Expressions[1].Frame?.ReleaseImage();
+        (sleepFace.Motion.Id==4 ? Prone:Seat).Frame?.ReleaseImage();
         sleepFace=null;
     }
+    private static Frame? SleepImage(Slot slot,Frame neutral,int expression)=>
+        slot is {Fallback:false,Error:null,Frame:{Walkable:true} image} && image.Body==image && image.Art==neutral.Art &&
+        image.Expression==expression && image.Fingerprint!=neutral.Fingerprint ? image:null;
+
     internal Frame? Sleeping(int lid,bool peek)
     {
-        if(sleepFace?.Frame is {} face && Lying is {} awake)
-            return peek ? awake:face;
-        return peek ? Sitting : Expressions[lid].Frame ?? Expressions[1-lid].Frame ?? Sitting;
+        // A glance changes the eyes only. If the local variant is missing,
+        // keep that same posture with E06.1, never a half-open blink frame.
+        if(lid==2)
+        {
+            if(sleepFace is not {} slot || slot!=ProneSleepFace && slot!=SeatedSleepFace)return null;
+            bool prone=slot==ProneSleepFace;
+            var neutral=prone ? Lying:SleepSeat;
+            if(peek || neutral==null)return neutral;
+            if(SleepImage(slot,neutral,8) is {} special)return special;
+            return SleepImage(prone ? ProneEyes[1]:Expressions[1],neutral,6) ?? neutral;
+        }
+        if(lid is 0 or 1 && sleepFace is {} eye && eye==ProneEyes[lid])
+        {
+            // Waiting for a first prone image may use the seat. Losing it
+            // later must wake the sleeper in place and end the dream.
+            var awake=Lying;
+            var face=awake==null ? null:SleepImage(eye,awake,6);
+            // Fail can mark an already populated slot. Its old pixels are
+            // invalid, but that is not a reason to sit up during a nap.
+            if(face!=null || lid==1 && eye is {Error:not null,Frame:not null})holdProne=true;
+            if(holdProne)return peek ? awake:face ?? awake;
+        }
+        var seat=lid==0 ? Sitting:SleepSeat;
+        if(peek || seat==null)return seat;
+        if(lid==0 && Expressions[0].Frame is {} halfway)return halfway;
+        return SleepImage(Expressions[1],seat,6) ?? seat;
     }
     // The standing and seated versions of an emotion can contain different
     // pixels. The greeting kit shares only the standing smile with idle.
@@ -74,6 +153,39 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         Expressions[3], new(Motion.All[0],0,"E01.0"), new(Motion.All[6],0,"E09.0"),
         new(Motion.All[0],0,"E04.0"), new(Motion.All[0],0,"E05.0")
     ];
+    // Optional standing reactions belong to the same short-lived library
+    // as the ordinary expressions. They never become viewer or tap slots.
+    private readonly Slot[] reactions = [
+        new(Motion.All[0],0,"E03.0"), new(Motion.All[0],0,"E07.0"), new(Motion.All[0],0,"E08.0")
+    ];
+    internal Slot? NextReaction()
+    {
+        foreach(var slot in reactions)if(slot.Pending)return slot;
+        return null;
+    }
+    internal Frame? ReactionFace(int expression)
+    {
+        foreach(var slot in reactions)
+            if(slot.Frame is {Walkable:true,Art:0} image && image.Expression==expression)return image;
+        return null;
+    }
+    private void StoreReaction(Slot slot,Frame frame)
+    {
+        if(!frame.Walkable || frame.Art>=0 && (frame.Art!=0 || frame.Expression!=slot.Emotion[2]-'0'))
+        {
+            slot.Error="표정 이미지 오류";
+            return;
+        }
+        foreach(var group in library.Groups)
+            foreach(var original in group)
+                if(original.Frame?.Fingerprint==frame.Fingerprint){slot.Duplicate=original.Code;return;}
+        foreach(var original in Gestures)
+            if(original.Frame?.Fingerprint==frame.Fingerprint){slot.Duplicate=original.Emotion;return;}
+        foreach(var original in reactions)
+            if(original.Frame?.Fingerprint==frame.Fingerprint){slot.Duplicate=original.Emotion;return;}
+        slot.Frame=frame;
+    }
+
     // A07.0 faces are requested separately from the standing face kit.
     private readonly Slot[] seated = [
         new(Motion.All[7],0,"E02.0"), new(Motion.All[7],0,"E01.0"),
@@ -120,7 +232,8 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         blocked.Error = null;
         // A released A07 expression must not be replayed by a later standing
         // tap. An active seat or tap retains its own requested slot in Next.
-        replay = seatedRequest || Array.IndexOf(seated,blocked)>=0 || blocked.Motion.Id==4 ? null : blocked;
+        replay = seatedRequest || Array.IndexOf(seated,blocked)>=0 || blocked.Motion.Id==4 ||
+            blocked==SeatedSleepFace ? null : blocked;
         blocked = null;
         RetryMessage = null;
     }
@@ -173,6 +286,7 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     internal void CheckPose(Slot source)
     {
         if (source.Frame is not {} frame) return;
+        foreach(var slot in reactions)Check(slot);
         if(source.Motion.Id!=4)foreach(var slot in ProneEyes)Check(slot);
         if(source.Motion.Id==7)return;
         foreach (var slot in seated) Check(slot);
@@ -189,15 +303,29 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
     public void Store(Slot slot, Frame frame)
     {
         if (!slot.Pending) return;
-        if (slot==Seat || slot==Prone) library.Store(slot, frame);
+        if (Array.IndexOf(reactions,slot)>=0) StoreReaction(slot,frame);
+        else if (slot==Seat || slot==Prone) library.Store(slot, frame);
         else if (slot.Motion.Id is 7 or 4)
         {
             int pose=slot.Motion.Id;
             if (!frame.Walkable || frame.Fingerprint==(pose==7 ? Seat:Prone).Frame?.Fingerprint)
                 slot.Error="표정 이미지 오류";
             else if (OtherPose(frame,pose) is {} other) slot.Duplicate=other.Code;
-            else if (frame.Art>=0 && frame.Art!=pose) slot.Error="표정 이미지 오류";
+            else if (frame.Art>=0 && (frame.Art!=pose || frame.Body!=frame ||
+                frame.Expression!=(slot.Emotion[1]-'0')*10+slot.Emotion[2]-'0' || ReusesOtherEyelid()))
+                slot.Error="표정 이미지 오류";
             else slot.Frame=frame;
+
+            // Frame.Label records E06 but not its phase. A blink and closed
+            // eyes can have identical pixels, yet must own separate frames.
+            bool ReusesOtherEyelid()
+            {
+                var eyes=pose==4 ? ProneEyes:Expressions;
+                if(slot==eyes[1])return ReferenceEquals(frame,eyes[0].Frame) ||
+                    pose==7 && ReferenceEquals(frame,eyes[2].Frame);
+                return (slot==eyes[0] || pose==7 && slot==eyes[2]) &&
+                    ReferenceEquals(frame,eyes[1].Frame);
+            }
         }
         else if (slot.Motion.Id == 0 && frame.Fingerprint == library.Groups[0][0].Frame?.Fingerprint)
             slot.Duplicate = library.Groups[0][0].Code;
@@ -225,14 +353,31 @@ internal sealed class RestFrames(Library library, TimeProvider? time = null, Act
         else slot.Error = error.Message;
     }
 
-    public void Clear()
+    // A historical look changes body and facial pictures only. A current
+    // goal, its icon, and active equipment all retain independent lifetimes.
+    internal void ClearOutfit()
     {
         SetActive(false);
         blocked = replay = null;
         RetryMessage = null;
-        foreach (var slot in Expressions) slot.Frame = null;
-        foreach (var slot in ProneEyes) slot.Frame = null;
-        foreach (var slot in seated) slot.Frame = null;
+        foreach(var slot in Expressions)slot.Reset();
+        foreach(var slot in ProneEyes)slot.Reset();
+        foreach(var slot in Gestures)slot.Reset();
+        foreach(var slot in seated)slot.Reset();
+        foreach(var slot in reactions)slot.Reset();
+        ProneSleepFace.Reset();
+        SeatedSleepFace.Reset();
+        SleepFaces.Reset();
+        indoorSources=null;
+        indoorBounds=default;
+    }
+
+    public void Clear()
+    {
+        ClearOutfit();
+        foreach(var icon in DreamIcons)icon.Frame=null;
+        DreamIcons=[];
+        Stories.Clear();
     }
 }
 

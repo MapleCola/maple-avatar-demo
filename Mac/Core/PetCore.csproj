@@ -9,6 +9,7 @@
    <ServerGarbageCollection>false</ServerGarbageCollection>
  </PropertyGroup>
  <ItemGroup>
+   <Compile Include="../../Windows/GameMask.cs" Link="Shared/GameMask.cs"/>
    <Compile Condition="'$(SharedPath)' != ''" Include="$(SharedPath)/*.cs" Link="Shared/%(Filename)%(Extension)"/>
  </ItemGroup>
 </Project>

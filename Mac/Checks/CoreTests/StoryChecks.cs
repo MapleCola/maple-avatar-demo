@@ -18,6 +18,7 @@ internal static partial class Checks
         foreach(var group in lib.Groups)foreach(var slot in group)lib.Store(slot,Sample.Make(slot));
         var rest=new RestFrames(lib);
         var faces=new GreetingFrames(rest);
+        rest.Store(rest.ProneEyes[1],Sample.Make(rest.ProneEyes[1]));
         foreach(var s in rest.Expressions.Concat(faces.Slots))if(s.Pending)s.Frame=Sample.Make(s);
         var ids=new Dictionary<Frame,int>();
         foreach(var group in lib.Groups)foreach(var slot in group)ids.TryAdd(slot.Frame!,slot.Motion.Id);
@@ -62,7 +63,13 @@ internal static partial class Checks
                 frames++;
                 if(ids.TryGetValue(draw.Image,out int id))seen.Add(id);
                 if(emotions.TryGetValue(draw.Image,out string? e))visible.Add(e);
-                if(draw.Image.DreamArt>=0)dreams.Add(draw.Image.DreamArt);
+                if(draw.Image.DreamArt>=0)
+                {
+                    if(draw.Image.Body!=rest.ProneEyes[1].Frame || pet.Life.Current!=BreakPose.Nap)
+                        throw new Exception("a free-walking story leaked onto an awake pose");
+                    pet.Life.ConfirmNapDream(draw.Image);
+                    dreams.Add(draw.Image.DreamArt);
+                }
                 if(draw.Seated)seats++;
                 if(pet.Life.Decisions!=count && pet.Life.Current is {} act){
                     count=pet.Life.Decisions;
@@ -80,6 +87,7 @@ internal static partial class Checks
         Console.WriteLine($"STORY ticks={frames} transfers={transfers} choices={choices} adjacent={immediate} ABAB={abab} ABCABC={repeat3} walk={walk} seated={seats} ms={timer.Elapsed.TotalMilliseconds:F1} bytes={bytes} motions={string.Join(',',seen)} dreams={string.Join(',',dreams)} expressions={string.Join(',',visible)}");
         Check(seen.Contains(4) && seen.Contains(10) && seen.Contains(11) && seen.Count>=20,"varied grounded poses and gestures actually reach sprite layout");
         Check(visible.Contains("E01.0") && visible.Contains("E02.0") && visible.Contains("E06.1"),"smile, wink and sitting blink visible");
+        Check(dreams.Count>0,"free-walking dreams reach the sleeping body in the rendered story");
         CheckStoryImages(lib,rest,faces,pixels);
     }
 

@@ -276,8 +276,10 @@ internal static class SixRosterChecks
     {
         public readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Count;
+        public readonly System.Collections.Concurrent.ConcurrentQueue<long> Starts=new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
+            Starts.Enqueue(Stopwatch.GetTimestamp());
             Interlocked.Increment(ref Count);
             await Ready.Task.WaitAsync(token);
             var rows = new[] { 0,11,9,0,5,8,7,3,1,6,4,2,10 }.Select(i=>new {
@@ -308,6 +310,48 @@ internal static class SixRosterChecks
         Check(http.Count==5 && timer.ElapsedMilliseconds>=2*Nexon.RequestIntervalMs-20 &&
             results.All(r=>r.Members.Select(c=>c.Id).SequenceEqual(Enumerable.Range(0,10).Select(i=>i.ToString()))),
             "offline reads respect the existing pause and keep the ten highest distinct characters");
+        // The sixth quick authenticated read can come from another
+        // character in the same group. The two network slots alone aren't
+        // a five-per-second limit. No actual network is used here.
+        var fast = new OfflineList();
+        fast.Ready.SetResult();
+        var quota = new Nexon.RequestPool();
+        using var one = new Nexon(fast,quota);
+        using var two = new Nexon(fast,quota);
+        var burst=Enumerable.Range(0,8).Select(i=>(i%2==0?one:two)
+            .ListCharacters("offline-fixture",default)).ToArray();
+        await Task.WhenAll(burst).WaitAsync(TimeSpan.FromSeconds(6));
+        var starts=fast.Starts.Order().ToArray();
+        Check(starts.Length==8 && Enumerable.Range(5,3).All(i=>
+            Stopwatch.GetElapsedTime(starts[i-5],starts[i]).TotalMilliseconds>=1000),
+            "authenticated calls across six walkers and menu refreshes respect the one second limit");
+        await CheckArtworkQueue();
         return results[0];
+    }
+
+    private static async Task CheckArtworkQueue()
+    {
+        var pool=new Nexon.RequestPool();
+        var releases=new List<Task>();
+        for(int i=0;i<5;i++)
+        {
+            await pool.Enter(true,default);
+            releases.Add(pool.ReleaseAfterInterval(true));
+        }
+        using var abort=new CancellationTokenSource();
+        var sixth=pool.Enter(true,abort.Token);
+        var seventh=pool.Enter(true,abort.Token);
+        var art=pool.Enter(false,default);
+        var first=await Task.WhenAny(art,sixth,seventh).WaitAsync(TimeSpan.FromSeconds(4));
+        abort.Cancel();
+        try { await Task.WhenAll(sixth,seventh); } catch(OperationCanceledException) { }
+        Check(first==art && sixth.IsCanceled && seventh.IsCanceled,
+            "waiting for the key budget leaves public artwork flowing and a queued read can be cancelled");
+        releases.Add(pool.ReleaseAfterInterval(false));
+        await Task.WhenAll(releases);
+        var both=Task.WhenAll(pool.Enter(true,default),pool.Enter(true,default));
+        await both.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(both.IsCompletedSuccessfully,"both network slots remain available after quota cancellation");
+        await Task.WhenAll(pool.ReleaseAfterInterval(true),pool.ReleaseAfterInterval(true));
     }
 }

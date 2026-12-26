@@ -142,6 +142,21 @@ extension Inspection {
             expectActivity(false,"arc setup");return
         }
         let b=normal.bubbles
+        var press=ActivityPress()
+        let game=ActivityPress.Choice(index:0,maple:false,mode:.game)
+        let selected=ActivityPress.Choice(index:0,maple:false,mode:.free)
+        let boss=ActivityPress.Choice(index:0,maple:true,mode:.boss)
+        press.begin(game,at:1)
+        expectActivity(!press.finish(selected,at:2) && !press.finish(game,at:3),
+                       "same button with a different action consumes a stale press")
+        press.begin(game,at:4)
+        expectActivity(!press.finish(boss,at:5),"same slot on a different page cannot inherit a press")
+        press.begin(game,at:6)
+        press.cancel()
+        expectActivity(!press.finish(game,at:7),"a key or cancellation consumes the old selection")
+        press.begin(game,at:9)
+        expectActivity(!press.finish(game,at:8) && press.finish(game,at:10) && !press.finish(game,at:11),
+                       "an older release cannot steal a newer selection")
         expectActivity(abs(b[0].midX-body.midX)<=1 && b[0].minY>body.maxY &&
             b[1].maxX<body.minX && b[2].minX>body.maxX &&
             b[1].midY<body.maxY && b[1].midY>body.midY && b[2].midY==b[1].midY,
@@ -260,6 +275,9 @@ extension Inspection {
         case 3:
             expectActivity(panel.isVisible && !panel.showingHomework && panel.menuState?.items.count==5,
                            "back from homework")
+            let owner=m.info.people.first{$0.ticket==panel.pet?.ticket}
+            expectActivity(owner?.refreshing==false && owner?.refreshable==false,
+                           "back leaves the activity menu open without watching homework")
             save("choices");expectActivity(activityPreview("around-pet"),"pet visible through free menu")
             expectActivity(activityPixels(nil),"all five unlit bubbles have visible device glyphs")
             activityClick(3)

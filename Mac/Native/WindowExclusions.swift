@@ -40,6 +40,15 @@ enum WindowExclusions {
     // Bound the render-time cache to decisions, not names, paths or a list of apps.
     private static var cache=[pid_t:(until:Double,manual:Bool,game:Bool)]()
 
+    // Geometry beyond the normal desktop budget may use already-known
+    // owner rules, but must not fan out into extra process/window probes.
+    static func knownProtection(_ id:Int,owner:pid_t,now:Double)->(manual:Bool,game:Bool) {
+        if let saved=windows[id],saved != owner {windows[id]=0}
+        let picked=windows[id]==owner
+        guard let known=cache[owner],known.until>now else{return (picked,false)}
+        return (picked || known.manual,known.game)
+    }
+
     // Query only this ID, including minimized and off-screen windows.
     // An empty result means closed. A failed lookup must preserve a pause.
     static let probeOwner:@convention(c)(CGWindowID)->pid_t = { id in

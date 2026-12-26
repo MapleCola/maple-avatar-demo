@@ -1,4 +1,5 @@
 using System;
+using System.Windows;
 
 namespace Avatar;
 
@@ -7,6 +8,9 @@ namespace Avatar;
 // even when the two walkers have different tempos or draw in reverse order.
 internal readonly record struct MapleMeeting(DayMode Mode,int Revision,Bond Bond,int Turns,int FirstLane)
 {
+    internal bool ShowSwing {get;init;}
+    internal bool OfferGame {get;init;}=true;
+    internal bool Familiar {get;init;}
     internal double Beat=>Turns==1 ? 1.7 : Mode==DayMode.Boss ? 1.25 : 1.45;
     internal double Duration=>Turns==0 ? 2.05 : Turns*Beat;
 }
@@ -16,26 +20,47 @@ internal sealed partial class MeetingSpace
     internal MapleMeeting? MeetingFor(Walker actor) =>
         At(actor.Lane)==actor && partners[actor.Lane] is {} peer ? Pair(actor,peer).Meeting : null;
 
+    // A temporarily missing game window need not interrupt a safe greeting.
+    // Maple-specific replies, by contrast, require their live target.
+    internal int MeetingRevision=>Plan.Mode==DayMode.Game ? Plan.IntentRevision:Plan.Revision;
+    internal bool OwnsMeeting(MapleMeeting meeting)=>meeting.Mode==Plan.Mode && meeting.Revision==MeetingRevision;
+
     private MapleMeeting DrawMeeting(Walker a,Walker b,bool inCorner)
     {
         var mode=Plan.Mode;
-        var bond=(Bond)encounters.Next(3);
+        double now=Pair(a,b).Began;
+        bool familiar=a.AnsweredRecently(b,now) && b.AnsweredRecently(a,now);
+        // Play is optional. Neither a declined invitation nor a new roll
+        // turns a familiar face into a rival. Only react shyly to a recent
+        // surprise, and never infer a personality from a single meeting.
+        bool startled=a.Thought.Recent(now).Feeling==ThoughtFeeling.Surprise ||
+            b.Thought.Recent(now).Feeling==ThoughtFeeling.Surprise;
+        var bond=!familiar && startled && mode==DayMode.Free && !inCorner ? Bond.Shy:Bond.Friend;
+        bool playful=encounters.Next(3)==0;
         if(inCorner || mode is not (DayMode.Boss or DayMode.Hunt))
-            return new(mode,Plan.Revision,bond,0,-1);
+            return new(mode,MeetingRevision,bond,0,-1){OfferGame=playful,Familiar=familiar};
         int turns=encounters.Next(5)<(mode==DayMode.Boss ? 1 : 3) ? 3+encounters.Next(4) : 1;
         int first=encounters.Next(2)==0 ? Math.Min(a.Lane,b.Lane) : Math.Max(a.Lane,b.Lane);
-        return new(mode,Plan.Revision,bond,turns,first);
+        return new(mode,MeetingRevision,bond,turns,first)
+        {
+            // Choose a demonstration once for the exchange, never per frame.
+            Familiar=familiar,
+            OfferGame=false,
+            ShowSwing=mode==DayMode.Hunt && turns>1 && !startled &&
+                encounters.NextDouble()<(familiar ? .40:playful ? .29:.18)
+        };
     }
 
     private bool AllowsMeeting(Walker a,Walker b,double now,MapleMeeting? current)
     {
         if(!Plan.Automatic) return current==null && !Plan.StayOnFloor;
-        if(current is {} meeting && meeting.Revision!=Plan.Revision) return false;
+        if(current is {} meeting && !OwnsMeeting(meeting)) return false;
         if(Plan.Gathering(now,a.Lane) || Plan.Gathering(now,b.Lane) || a.GroupSeated || b.GroupSeated ||
             a.PointerDown || b.PointerDown || a.FinishingDrop || b.FinishingDrop ||
-            a.AwaitingLanding || b.AwaitingLanding || a.PartialCover!=0 || b.PartialCover!=0 ||
+            a.AwaitingLanding || b.AwaitingLanding ||
             Plan.Protects(a.Route.Platform.Window)) return false;
         bool outdoors=Plan.Mode is DayMode.Boss or DayMode.Hunt;
+        if((outdoors || Plan.Mode==DayMode.Game) && (!a.ClearOfFront || !b.ClearOfFront))return false;
         if(Plan.Target is not {Target:not 0} target || target.Frame.Width<=0 || target.Frame.Height<=0)
             return !outdoors;
         var box=target.Frame;
@@ -76,15 +101,7 @@ internal sealed partial class Walker
     {
         if(preparedTurn==turn) return;
         preparedTurn=turn;
-        bool leap=CanJump && !seatedGreeting;
-        var face=meeting.Bond switch
-        {
-            _ when leap && turn==0 && meeting.Mode==DayMode.Boss=>Greeting.Cheer,
-            Bond.Rival=>turn%3==1 ? Greeting.Flustered : Greeting.Glare,
-            Bond.Shy=>turn%3==0 ? Greeting.Flustered : Greeting.Smile,
-            _ when leap && turn%3==2=>Greeting.Cheer,
-            _=>turn%3==1 ? Greeting.Wink : Greeting.Smile
-        };
+        var face=turn%2==1 ? Greeting.Wink:Greeting.Smile;
         Reaction=face;
         frames.Request(face,seatedGreeting);
         if(frames.Next!=null || frames.RetryPending) schedule();
@@ -100,17 +117,11 @@ internal sealed partial class Walker
         double floor=Route.Platform.Floor;
         double top=MotionV4.Pixel(Math.Max(Route.Platform.Work.Top,floor-path.AnchorY-peak));
         double bottom=MotionV4.Pixel(floor-path.AnchorY);
-        if(frame==null) return center+path.Width/2<=box.Left || center-path.Width/2>=box.Right ||
-            top>=box.Bottom || bottom+path.Height<=box.Top;
-        var ink=SpriteLayout.Pixels(frame.Body.Bounds,center,top+path.AnchorY,path.Scale,right);
-        return ink.Right<box.Left || ink.Left>box.Right || ink.Top>box.Bottom || ink.Bottom+(bottom-top)<box.Top;
-    }
-
-    private bool FitsGesture(WalkTrack path,Slot[] clip)
-    {
-        if(!LocalLife.ThoughtReady(clip)) return false;
-        foreach(var slot in clip) if(!FitsReply(path,!facing,slot.Frame)) return false;
-        return true;
+        var ink=frame==null ? new Rect(center-path.Width/2,top,path.Width,path.Height)
+            : SpriteLayout.Pixels(frame.Body.Bounds,center,top+path.AnchorY,path.Scale,right);
+        bool Clear(Rect wall)=>ink.Right<wall.Left || ink.Left>wall.Right ||
+            ink.Top>wall.Bottom || ink.Bottom+(bottom-top)<wall.Top;
+        return Clear(box) && (gameFront is not {} front || front==box || Clear(front));
     }
 
     private Performance OutsideReply(MapleMeeting meeting,double now,WalkTrack path)
@@ -129,33 +140,66 @@ internal sealed partial class Walker
         listening=!answer || phase is <.06 or >=.92;
         var pose=new Pose(MotionV4.Stand(Math.Max(0,now-since)*1000),facing,0);
         Frame? seat=seatedGreeting ? frames.Seat : null;
+        var peer=space.Other(this);
+        if(peer is not {VisibleOnPath:true} || !VisibleOnPath)
+        {
+            listening=true;
+            return new(X,0,pose,seat,seatedGreeting);
+        }
+        // Start a quiet answer while the first face is still visible. Once
+        // begun, keep that same wink through the pause between the beats.
+        // A missed cue or a planned demonstration never starts it early.
+        bool continuing=shownTurn==1;
+        if(listening && !brief && !first && next==1 && meeting.Mode==DayMode.Hunt &&
+           !meeting.ShowSwing && time>=.76 && (turn==0 || phase<.06) &&
+           (continuing || (.92-time)*meeting.Beat>=.10 && peer.VisibleReaction==Greeting.Smile &&
+                peer.shownTurn==0 && now-since-peer.shownAt>=.06) &&
+           SawCue(peer,next) && frames.CurrentGreeting is {Expression:1 or 2} early &&
+           FitsReply(path,facing,early))
+        {
+            listening=false;
+            showingTurn=next;
+            return new(X,0,pose,early,seatedGreeting);
+        }
         if(listening) return new(X,0,pose,seat,seatedGreeting);
-        if(seatedGreeting) return new(X,0,pose,frames.Current ?? seat,true);
+        if(seatedGreeting) return new(X,0,pose,frames.CurrentGreeting ?? seat,true);
+
+        if(meeting.Mode==DayMode.Boss)
+        {
+            var face=frames.CurrentGreeting;
+            return new(X,0,pose,FitsReply(path,facing,face) ? face:null);
+        }
+        if(!brief && turn is 2 or 3 && FriendGesture(meeting,turn,phase,path) is {} signReply)
+        {
+            MarkReply(signReply);
+            return signReply;
+        }
 
         // Face away from the partner for a demonstration. These slots are
         // optional and already cached; no action is requested for a reply.
-        if(!brief && turn%2==1 && phase is >=.25 and <.75 && CanWalk)
+        if(meeting.ShowSwing && turn==1 && phase is >=.25 and <.75 && CanWalk &&
+           SawCue(peer,turn) && Life.Needs.Fatigue<.7 &&
+           (DisplayAllowed(false) || signTurn==turn && signStart==since && shownSign))
         {
-            var clip=frames.Cached(meeting.Mode==DayMode.Boss ? 30 : 13);
-            if(FitsGesture(path,clip))
+            var clip=frames.Cached(13);
+            if(FitsSwing(path,clip))
             {
                 int index=Math.Min(clip.Length-1,(int)((phase-.25)*2*clip.Length));
+                ShownSwing(turn);
+                listening=true;
                 return new(X,0,pose with {Right=!facing},clip[index].Frame,Gesture:true);
             }
         }
-        bool cheer=Reaction==Greeting.Cheer;
-        double progress=Math.Clamp((phase-.16)/.60,0,1);
-        if(Reaction==Greeting.Flustered && phase>.45) pose=pose with {Right=!facing};
-        double peak=CanJump ? (cheer ? 19 : 5)*Route.Dpi : 0;
-        var image=frames.Current;
-        if(!FitsReply(path,pose.Right,image,peak))
+        var image=frames.CurrentGreeting;
+        if(!FitsReply(path,pose.Right,image))image=null;
+        listening=image is not {Walkable:true,Expression:1 or 2};
+        if(!listening && !brief && !shownSign)
         {
-            peak=0;
-            if(cheer) image=frames.Slots[(int)Greeting.Smile].Frame;
-            if(!FitsReply(path,pose.Right,image)) image=null;
-            cheer=false;
+            // Confirm the two quiet faces after layout. An occluded or
+            // discarded opener cannot prompt the other character to wink.
+            if(!meeting.ShowSwing && turn<2)showingTurn=turn;
+            else MarkCue(turn);
         }
-        if(cheer && (!CanJump || progress is <=0 or >=1)) image=null;
-        return new(X,4*progress*(1-progress)*peak,pose,image,Gesture:cheer);
+        return new(X,0,pose,image);
     }
 }

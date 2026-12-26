@@ -32,6 +32,7 @@ internal static partial class Checks
 
         internal static void Run()
         {
+            TargetBindingChecks.Run();
             var first=new CoverWindow(4,40,new(-140,10,500,420));
             var other=new CoverWindow(7,70,new(-120,45,150,90));
             var game=new CoverWindow(9,90,new(-200,-30,700,570),Game:true,Ordinary:false);
@@ -81,6 +82,10 @@ internal static partial class Checks
                 activity.WithTarget([moved with {Game=true}],4.2)[0].Game &&
                 activity.WithTarget([moved with {Maximized=true}],4.3)[0].Maximized,
                 "independent explicit, game and display rules survive a lost activity target");
+            desk.Entries=[other,moved];
+            activity.Follow(plan,desk,4.5);
+            Check(plan.Target?.Target==first.Id && activity.WithTarget([other],4.5).Count==2,
+                "the original owner restores its target even between scans");
             var unrelated=moved with {Owner=400};
             desk.Entries=[other,unrelated];
             activity.Follow(plan,desk,5);
@@ -88,8 +93,12 @@ internal static partial class Checks
                 "a recycled handle cannot pin another process");
             desk.Entries=[other,moved];
             activity.Follow(plan,desk,6);
-            Check(plan.Target?.Target==first.Id && activity.WithTarget([other],6).Count==2,
-                "the original owner restores its target even between scans");
+            Check(plan.Target==null && activity.WithTarget([other],6).Count==1,
+                "after a confirmed owner change the previous handle cannot resume");
+            desk.Foreground=new(first.Id,first.Owner);
+            activity.Remember(desk);
+            Check(activity.Choose(plan,DayMode.Video,desk,6.5,out _) && plan.Target?.Target==first.Id,
+                "explicit selection can pin the original owner again");
             desk.Foreground=default;
             activity.Remember(desk);
             Check(!activity.Choose(plan,DayMode.Game,desk,7,out message) && message.Length>0 &&
@@ -307,6 +316,9 @@ internal static partial class Checks
         {
             var plan=new ActivityPlan();
             plan.SetHome(1,true);
+            // Foot positions on the three decks of the maple shelter at 336 by 360.
+            (int X,int Y)[] seats=[(98,326),(226,326),(118,222),(228,222),(96,118),(218,118)];
+            Check(seats.Length==HomeRoom.Seats,"one reference anchor per shelter seat");
             foreach(var (w,h,dpi,scale,width,height,inset) in new[]{
                 (1280,720,1d,.75,252,270,8), (1920,1080,1d,1d,336,360,10),
                 (1920,1215,1d,1.25,420,450,13), (1440,2560,1d,1.25,420,450,13),
@@ -324,11 +336,12 @@ internal static partial class Checks
                     host==new Rect(-width-inset,work.Bottom-height,width,height) &&
                     HomeRoom.Bounds(plan,peer.FloorArea)==host,
                     $"room on {w}x{h} at {dpi}x keeps the full monitor for every peer");
-                var lower=HomeRoom.Seat(host,0);
-                var upper=HomeRoom.Seat(host,5);
-                Check(lower==new Point(host.Left+104*width/336d,host.Top+326*height/360d) &&
-                    upper==new Point(host.Left+232*width/336d,host.Top+118*height/360d),
-                    "scaled ground and top seats coincide with the artwork");
+                for(int seat=0;seat<seats.Length;seat++)
+                {
+                    var (x,y)=seats[seat];
+                    Check(HomeRoom.Seat(host,seat)==new Point(host.Left+x*width/336d,host.Top+y*height/360d),
+                        $"shelter seat {seat} aligns with its deck at {w}x{h}, {dpi}x");
+                }
             }
             var primary=new DesktopArea(new(0,0,1920,1040),1,Monitor:new(0,0,1920,1080));
             var taskbar=primary with {Work=new(0,0,1920,900)};

@@ -40,6 +40,7 @@ internal static class ThoughtChecks
             CheckScenes(kit);
             CheckSignals(kit);
             CheckPortraits();
+            CheckAutomatic();
             CheckDreams(kit);
             CheckSparse();
             CheckBounds(kit);
@@ -127,6 +128,18 @@ internal static class ThoughtChecks
         Check(DeviceEmoji.Set(joy,Tile(joy)) && kit.Show(face,.1)==fallback &&
             kit.Show(face,5) is {Feeling:ThoughtFeeling.Joy,ThoughtArt:-1,DreamArt:-1},
             "a new glyph can appear on the next reaction without switching a running clip halfway");
+        var sparse=new SceneKit(false);
+        foreach(int id in new[]{10,30,31,32})
+            foreach(var clip in sparse.Library.Groups[id])sparse.Library.Store(clip,Sample.Make(clip));
+        foreach(var mode in new[]{DayMode.Hunt,DayMode.Boss})
+        {
+            sparse.Mode(mode);
+            var neutral=sparse.Body(0);
+            sparse.Show(neutral,0);
+            Check(sparse.Show(neutral,2) is {ThoughtArt:2,DreamArt:-1} && sparse.Requests==0,
+                $"awake {mode} never substitutes a cached skill or gunshot for an unavailable cue");
+        }
+        sparse.Room.Detach(sparse.Actor);
     }
 
     private static void CheckPixels(SceneKit kit)
@@ -183,7 +196,7 @@ internal static class ThoughtChecks
         var body=kit.Body(7);
         foreach(var (mode,feeling,art,gap) in new[]{
             (DayMode.Video,ThoughtFeeling.Focus,7,23),(DayMode.Work,ThoughtFeeling.Focus,11,55),
-            (DayMode.Game,ThoughtFeeling.Focus,11,36),(DayMode.Boss,ThoughtFeeling.Cheer,30,29),
+            (DayMode.Game,ThoughtFeeling.Focus,11,36),(DayMode.Boss,ThoughtFeeling.Cheer,11,29),
             (DayMode.Hunt,ThoughtFeeling.Joy,13,14),(DayMode.Rest,ThoughtFeeling.Sleepy,7,31)})
         {
             kit.Mode(mode);
@@ -236,7 +249,7 @@ internal static class ThoughtChecks
         var action=kit.Show(kit.Body(7),2);
         var left=kit.Show(smile,2.1);
         var right=kit.Show(smile,2.2,true);
-        Check(action.ThoughtArt==30 && left is {ThoughtArt:-1,Feeling:ThoughtFeeling.Joy} &&
+        Check(action.ThoughtArt==11 && left is {ThoughtArt:-1,Feeling:ThoughtFeeling.Joy} &&
             right.Feeling==left.Feeling && right!=left && kit.Show(smile,2.3)==left &&
             kit.Show(smile,2.4,true)==right,
             "a reaction replaces the entire action and caches both unmirrored glyph orientations");
@@ -313,8 +326,13 @@ internal static class ThoughtChecks
         var blank=new Frame(new System.Windows.Media.Imaging.BitmapSource(raw)){Art=0,Expression=2};
         Check(one.Show(blank,0) is {FaceEmote:false,Feeling:ThoughtFeeling.Joy,ThoughtArt:-1},
             "an empty portrait crop uses a single emoji, never a blank or stale face");
+        var glare=one.Faces.Slots[(int)Greeting.Glare];
+        glare.Frame=Sample.Make(glare,1);
+        one.Mode(DayMode.Work);
+        one.Show(ordinary,0);
+        Check(one.Show(ordinary,18,true) is {FaceEmote:false,Feeling:ThoughtFeeling.Focus,ThoughtArt:-1},
+            "work focus uses the matching device symbol even when a glare portrait is available");
         foreach(var (mode,feeling,source) in new[]{
-            (DayMode.Work,ThoughtFeeling.Focus,one.Faces.Slots[(int)Greeting.Glare]),
             (DayMode.Rest,ThoughtFeeling.Sleepy,one.Faces.Expressions[1]),
             (DayMode.Boss,ThoughtFeeling.Cheer,one.Faces.SeatedSlot(Greeting.Smile)!)})
         {
@@ -328,8 +346,61 @@ internal static class ThoughtChecks
                 throw new Exception($"wrong cached face for {mode}");
         }
         Check(one.Faces.Next==null && one.Requests==0 && one.Library.Loaded==7,
-            "a serious look, closed eyes and a seated smile use only this character's loaded slots");
+            "closed eyes and a seated smile use only this character's loaded slots");
         one.Room.Detach(one.Actor);
+    }
+
+    private static void CheckAutomatic()
+    {
+        var kit=new SceneKit();
+        kit.Room.Plan.Automatic=true;
+        foreach(bool portraits in new[]{true,false})
+        {
+            kit.Room.Plan.SetAppearance(100,portraits);
+            foreach(var mood in Enum.GetValues<Greeting>())
+            foreach(var slot in new[]{kit.Faces.Slots[(int)mood],kit.Faces.SeatedSlot(mood)})
+            {
+                if(slot==null)continue;
+                var body=slot.Frame=Sample.Make(slot);
+                kit.Mode(DayMode.Free);
+                if(kit.Show(body,0)!=body || kit.Show(body,100)!=body ||
+                    kit.Actor.Thought.Recent(100.1).Feeling==ThoughtFeeling.None)
+                    throw new Exception($"duplicated automatic {slot.Code} {mood}, portraits={portraits}");
+            }
+        }
+        Check(kit.Actor.Thought.Portrait(kit.Body(0),ThoughtFeeling.Focus)==null &&
+            kit.Actor.Thought.Portrait(kit.Body(0),ThoughtFeeling.Curious)==null &&
+            kit.Actor.Thought.Portrait(kit.Body(0),ThoughtFeeling.Stern)?.Expression==4 &&
+            kit.Actor.Thought.Portrait(kit.Body(0),ThoughtFeeling.Surprise)?.Expression==5,
+            "only anger and surprise can use glare and flustered portraits");
+        kit.Room.Plan.SetAppearance(100,true);
+        kit.Mode(DayMode.Work);
+        var plain=kit.Body(0);
+        kit.Show(plain,0);
+        var active=kit.Show(plain,100);
+        var smile=kit.Faces.Slots[(int)Greeting.Smile].Frame!;
+        Check(active is {Feeling:ThoughtFeeling.Focus,FaceEmote:false} &&
+              kit.Show(smile,100.1)==smile && active.Resident==null && kit.Show(plain,100.2)==plain,
+            "visible expression clears a different pending symbol without reviving it afterwards");
+        var lid=kit.Faces.Expressions[1];
+        var blink=lid.Frame=Sample.Make(lid);
+        var stale=DreamBubble.Compose(blink,kit.Body(5),5,true);
+        kit.Mode(DayMode.Rest);
+        Check(kit.Show(stale,0)==blink && kit.Show(blink,1)==blink && kit.Show(blink,100)==blink,
+            "closed eyes alone cannot start a dream or revive a sleep bubble");
+        foreach(var mode in new[]{DayMode.Free,DayMode.Game,DayMode.Hunt,DayMode.Boss,DayMode.Video})
+        {
+            kit.Mode(mode);
+            kit.Show(plain,0);
+            foreach(int id in new[]{2,6,10,30,31,32})
+            {
+                var body=kit.Body(id);
+                if(kit.Show(body,100*(id+1))!=body)
+                    throw new Exception($"unprompted automatic celebration in {mode} while showing A{id:00}");
+            }
+        }
+        Check(kit.Requests==0,"walking and selecting a game or video never imply a win or trigger new art");
+        kit.Room.Detach(kit.Actor);
     }
 
     private static void CheckDreams(SceneKit kit)
@@ -353,8 +424,8 @@ internal static class ThoughtChecks
         arc.Begin(body,kit.Library.Groups[5]);
         Frame first=arc.Picture(.1)!, second=arc.Picture(.4)!;
         Check(first.Body==body && first.Feeling==ThoughtFeeling.None && first.DreamArt==5 &&
-            first.ThoughtArt==5 && first!=second && kit.Show(first,31)==first,
-            "sleep preserves the action alone even when every system emoji is available");
+            first.ThoughtArt==5 && first!=second && kit.Show(first,31)==body,
+            "a composed clip animates but cannot make an awake prone actor dream");
         arc.End();
         Check(arc.Picture(0)==null && first.Resident==null && second.Resident==null,
             "interruption releases the dream and its miniature cache");

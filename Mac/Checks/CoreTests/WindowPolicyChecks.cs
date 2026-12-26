@@ -82,5 +82,24 @@ internal static partial class Checks
               source.Sync(Packet(a,b,[..popup,42])) && scene.ForegroundFrame==normal &&
               source.Sync(Packet(a,b)) && scene.ForegroundFrame==null,
               "only the marked extension resolves a front slot, and losing focus clears the rectangle");
+        const double work=-0x574F524B;
+        Check(source.Sync(Packet(a,b,[..popup,42,marker,1,work,2])) &&
+              source.ActiveWork(0)==WorkKind.Development && source.ActiveWorkFrame(0)==normal &&
+              source.ObservePopup(2.5,default).Id==39 && source.ActiveWindow(0)==42 &&
+              source.Sync(Packet(a,b,0,marker,2,work,6)) && source.ActiveWindow(0)==0 &&
+              source.ActiveWork(0)==WorkKind.Maple && source.ActiveWorkFrame(0)==excluded,
+              "work follows the verified foreground including protected zero-handle slots and popup trailers");
+        Check(source.Sync(Packet(a,b,42,marker,1,work,0)) && source.ActiveWork(0)==WorkKind.Unknown &&
+              source.ActiveWorkFrame(0)==normal && source.Sync(Packet(a,b,42,marker,1)) &&
+              source.ActiveWork(0)==WorkKind.Unknown && source.ActiveWorkFrame(0)==null && scene.ForegroundFrame==normal,
+              "an unclassified front app and an unverified retained foreground have distinct frame validity");
+        Check(source.Sync(Packet(a,b,42,marker,1,work,1)) && source.ActiveWork(0)==WorkKind.Writing &&
+              !source.Sync(Packet(a,b,42,marker,2,work,1)) && source.ActiveWork(0)==WorkKind.Unknown &&
+              source.ActiveWorkFrame(0)==null && !source.Sync(Packet(a,b,42,marker,1,work)) &&
+              !source.Sync(Packet(a,b,42,marker,1,work,7)) && !source.Sync(Packet(a,b,42,marker,1,work,-1)) &&
+              !source.Sync(Packet(a,b,42,marker,1,work,2.5)) && !source.Sync(Packet(a,b,42,work,1)) &&
+              source.Sync(Packet(a,b,42,marker,1,work,5)) && source.Sync([]) &&
+              source.ActiveWork(0)==WorkKind.Unknown && source.ActiveWorkFrame(0)==null,
+              "invalid and missing snapshots revoke work without guessing a category or reusing a rear window");
     }
 }

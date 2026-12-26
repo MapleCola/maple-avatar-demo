@@ -55,21 +55,32 @@ internal sealed class SampleFeed(int sampleIndex) : IPetFeed
 
 internal sealed class CharacterFeed(Selection selection, Nexon api) : IPetFeed
 {
-    private bool connected;
-    public int DelayMs => Nexon.RequestIntervalMs;
+    internal Task<StoryBatch> ReadStories(DateTimeOffset at,CancellationToken token) =>
+        api.CurrentStories(selection,at,token);
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
+    internal CharacterLook? Current { get; set; }
+    internal bool Owns(Selection? owner)=>owner!=null && selection.Id==owner.Id &&
+        selection.Key==owner.Key && selection.Name==owner.Name && selection.World==owner.World;
+    public int DelayMs => api.PictureDelay;
     public bool PrepareSeat=>true;
     public bool PrepareExtras=>true;
 
+    internal Task<CharacterLook> Look(DateOnly? date,CancellationToken token) =>
+        api.ReadLook(selection,date,Clock,token);
+    internal Task<Frame> Read(CharacterLook look,Slot slot,CancellationToken token) =>
+        api.LoadLook(look,slot,token);
+
     public async Task<Frame> Read(Slot slot, CancellationToken token)
     {
-        if (!connected)
+        if (Current==null)
         {
-            try { await api.Connect(selection, token); }
+            CharacterLook initial;
+            try { initial=await Look(null,token); }
             catch (LoadError ex) { throw new LoadError(ex.Message, Problem.Account); }
             token.ThrowIfCancellationRequested();
-            connected = true;
+            Current=initial;
         }
-        return await api.Load(slot, token);
+        return await Read(Current,slot,token);
     }
     public void Dispose() => api.Dispose();
 }
@@ -83,7 +94,7 @@ internal interface IWalkSurface
 
 // One serial loader per character. State changes and continuations run on the UI dispatcher.
 // A switch of the viewer never resets another character's clock, frames or walk window.
-internal sealed class PetSession : IDisposable
+internal sealed partial class PetSession : IDisposable
 {
     private readonly IPetFeed feed;
     private readonly Preferences settings;
@@ -105,12 +116,19 @@ internal sealed class PetSession : IDisposable
 
     // The UI keeps a reference to the exact session, never the selected row
     // index. The selection can change while a refresh is still in flight.
-    public bool MenuOpen => Actor.Checking;
+    public bool MenuOpen => Actor.Checking || Actor.PassiveMenu;
     private bool showingHomework;
     public bool OpenMenu(bool homework=true)
     {
         if (disposed || !Walking || MenuOpen || !DirectDrag.CanPress(Actor)) return false;
-        Actor.BeginMenu();
+        // The menu still offers mode and management commands while a
+        // private hand reveal or a nap owns the body. Do not wake either.
+        Actor.PassiveMenu=Actor.ProtectedMoment;
+        if(!Actor.PassiveMenu)
+        {
+            Actor.Thought.CancelReply();
+            Actor.BeginMenu();
+        }
         if(homework) BeginHomework();
         return true;
     }
@@ -121,14 +139,26 @@ internal sealed class PetSession : IDisposable
         Homework.Menu(true);
         return true;
     }
+    public bool EndHomework()
+    {
+        if(disposed || !MenuOpen || !showingHomework) return false;
+        showingHomework=false;
+        Homework.Menu(false);
+        return true;
+    }
     public void CloseMenu(bool respond=true)
     {
         if (!MenuOpen) return;
         respond &= showingHomework;
         showingHomework=false;
-        if (!respond) Actor.Home.Cancel();
-        Actor.EndMenu(respond && Homework.HasRemaining);
+        if(Actor.PassiveMenu)Actor.PassiveMenu=false;
+        else
+        {
+            if (!respond) Actor.Home.Cancel();
+            Actor.EndMenu(respond && Homework.HasRemaining);
+        }
         Homework.Menu(false);
+        OnStoryReturn();
     }
     public event Action<PetSession>? DetailRequested;
     public void ShowDetails()
@@ -146,11 +176,12 @@ internal sealed class PetSession : IDisposable
     {
         // A newer failure, rollover or changed target invalidates a queued
         // celebration, even if the menu is still holding the pet in place.
-        if (!Homework.CelebrationValid && Actor.Home.Celebrating) Actor.Home.Cancel();
+        if(lastAsk==PartnerAsk.Pending && !ReplyStillValid())Actor.Thought.CancelReply();
+        if (!Homework.CelebrationValid && (Actor.Home.Celebrating || Actor.Home.Deferred)) Actor.Home.Cancel();
     }
     private void OnCompleted()
     {
-        if (!disposed && Walking) Actor.CompleteSchedule();
+        if (!disposed && Walking && !Actor.PassiveMenu) Actor.CompleteSchedule();
     }
 
     public int Lane => Actor.Lane;
@@ -185,21 +216,26 @@ internal sealed class PetSession : IDisposable
         Greetings = new GreetingFrames(Rest);
         Actor = new Walker(lane, space, Greetings, () => Schedule()) {
             Refuge = preferences.Refuge(ProfileId),
-            // A profile's automatic rhythm stays recognizable across launches.
-            // Legacy explicit controls are kept on disk for earlier versions.
-            Trait = space.Plan.Automatic ? (Temper)(Convert.ToByte(ProfileId[..2],16)%3) : preferences.Personality(ProfileId),
+            // Every automatic walker shares a starting rule. Ongoing choices
+            // depend on what each has just seen and done, never the profile ID.
+            Trait = space.Plan.Automatic ? Temper.Steady : preferences.Personality(ProfileId),
             SpeedPercent = space.Plan.Automatic || preferences.HasGlobalAppearance ?
                 preferences.SpeedPercent : preferences.Speed(ProfileId),
             SizePercent = space.Plan.Automatic || preferences.HasGlobalAppearance ?
                 preferences.SizePercent : preferences.Size(ProfileId),
             Options = space.Plan.Automatic ? WalkOptions.Default : preferences.Options(ProfileId)
         };
+        replyOwner=spec;
+        Actor.Thought.ReplyValid=ReplyStillValid;
         Actor.Interactive += PreloadJump;
         Actor.MenuLost += OnMenuLost;
         if(feed.PrepareExtras || feed is SampleFeed) Actor.Life.PrepareMore=PrepareMore;
         Spec = spec;
         this.feed = feed;
+        if(feed is CharacterFeed character)character.Clock=clock ?? TimeProvider.System;
         this.makeWindow = makeWindow;
+        Actor.WatchOutfits=feed is CharacterFeed;
+        growth=new(clock ?? TimeProvider.System);
     }
 
     private Slot Air => Library.Groups[6][0];
@@ -254,6 +290,7 @@ internal sealed class PetSession : IDisposable
     {
         if (disposed || BlockedByPresence == blocked) return;
         BlockedByPresence = blocked;
+        if(blocked)CancelOutfit();
         if (blocked) Detach();
         Schedule();
     }
@@ -270,6 +307,11 @@ internal sealed class PetSession : IDisposable
         Failure = WalkError = null;
         airBlocked = false;
         optionalProblem = null;
+        if(failedReaction!=null)
+        {
+            failedReaction.Error=null;
+            failedReaction=null;
+        }
         Actor.Rails.Retry();
         Greetings.Retry();
         localCursor=loadedThrough=0;
@@ -289,8 +331,13 @@ internal sealed class PetSession : IDisposable
 
     private void Schedule(bool finishInFlight = false)
     {
-        if (disposed) return;
-        if (NeedWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
+        if (disposed || outfitExpired) return;
+        if (!NeedWalk) CancelReaction();
+        if (NeedWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending))
+        {
+            if (CheckOutfitExpiry()) return;
+            OpenWalk();
+        }
         if (!viewing && !NeedPortrait && (!NeedWalk || Walking && !NeedAir && !NeedSeat && LocalPose()==null && Ambient()==null && Actor.Rails.Next == null && Actor.Faces.Next == null && Rest.Next() == null && Greetings.Next == null))
         {
             if (finishInFlight || readingSeat && Walking) return;
@@ -312,7 +359,18 @@ internal sealed class PetSession : IDisposable
         34,15,32,27,41,21,39,16,36,28,18,31,22,37,23,29,33,19];
     private static readonly int[] Extras=[4,11,13,24,10,1,3,12];
     private int allowance,loadedThrough,localLimit=13,localCursor;
-    private Slot? dreamRequest;
+    private Slot? detailRequest, failedReaction;
+    private CancellationTokenSource? reactionRead;
+    private void CancelReaction()
+    {
+        if(detailRequest is {Pending:true,Emotion:not "E00"})detailRequest=null;
+        reactionRead?.Cancel();
+    }
+    private bool faceTurn;
+    private bool CanPrepareReaction=>Actor.Space.Plan.Automatic && Actor.Space.Plan.UseFaceEmotes &&
+        !Actor.Occluded && !Actor.PassingBehind && Actor.PartialCover==0 && !Actor.InTransit &&
+        !Actor.PointerDown && !Actor.Touching && !Actor.FinishingDrop && !Actor.Space.Moving &&
+        Actor.Reaction==null && !Actor.Idle;
     private string? optionalProblem;
     private void PrepareMore()
     {
@@ -322,18 +380,29 @@ internal sealed class PetSession : IDisposable
         {
             if(feed.PrepareExtras && Actor.Options.Lifestyle!=Intensity.Off && !Rest.Blocked) {
                 if(allowance<Extras.Length)allowance++;
-                // Only a new life decision may request another dream frame.
-                // Ambient() and Next() are also read repeatedly by the pump.
-                if(dreamRequest is not {Pending:true})
-                    dreamRequest=Actor.Life.NextDreamFrame(Greetings);
+                // Borrow the single dream-frame allowance on alternate breaks.
+                // No new startup burst and no queueing from render callbacks.
+                if(detailRequest is not {Pending:true} || detailRequest.Emotion!="E00" && !CanPrepareReaction)
+                {
+                    var reaction=faceTurn && CanPrepareReaction ? Rest.NextReaction():null;
+                    detailRequest=reaction ?? Actor.Life.NextDreamFrame(Greetings);
+                    faceTurn=reaction==null;
+                }
             }
-            if(feed is SampleFeed)localLimit=Math.Min(LocalMotions.Length,localLimit+3);
+            if(feed is SampleFeed)
+            {
+                localLimit=Math.Min(LocalMotions.Length,localLimit+3);
+                // The offline robot already has tearful eyes, but no E07/E08.
+                if(CanPrepareReaction && Rest.NextReaction() is {Emotion:"E03.0"} tear)
+                    detailRequest=tear;
+            }
         }
         if(load==null && (Rest.RetryPending || Ambient()!=null || LocalPose()!=null))Schedule();
     }
     internal void PrepareEmotes()
     {
-        if(Walking && Actor.Space.Plan.UseFaceEmotes && load==null && Ambient()!=null)Schedule();
+        if(!Actor.Space.Plan.UseFaceEmotes)CancelReaction();
+        else if(Walking && load==null && Ambient()!=null)Schedule();
     }
     private Slot? Ambient()
     {
@@ -355,7 +424,8 @@ internal sealed class PetSession : IDisposable
             foreach(var s in Library.Groups[Extras[loadedThrough]])if(s.Pending)return s;
             loadedThrough++;
         }
-        return dreamRequest is {Pending:true} ? dreamRequest : null;
+        return detailRequest is {Pending:true} && (detailRequest.Emotion=="E00" || CanPrepareReaction)
+            ? detailRequest : null;
     }
     // Store and Fail finish the slot. A cancelled read must remain eligible
     // when walking resumes, and reopening a failed slot must be sufficient.
@@ -364,6 +434,7 @@ internal sealed class PetSession : IDisposable
     private Slot? LocalPose()
     {
         if(!Walking || feed is not SampleFeed)return null;
+        if(ManualActive && ManualSamplePose() is {} pose)return pose;
         while(localCursor<localLimit)
         {
             int id=LocalMotions[localCursor];
@@ -414,6 +485,8 @@ internal sealed class PetSession : IDisposable
             await Task.Yield();
             while (!ct.IsCancellationRequested && Next() is { } slot)
             {
+                // The wall clock can pass the deadline before the dispatcher runs.
+                if (CheckOutfitExpiry()) return;
                 bool earlySeat=NeedSeat && slot==Rest.Seat;
                 readingSeat=earlySeat;
                 bool greeting = Greetings.Next == slot;
@@ -422,11 +495,25 @@ internal sealed class PetSession : IDisposable
                 bool grip = slot == Actor.Faces.Selected;
                 int version = Actor.Faces.Version;
                 bool ambient=!earlySeat && !flight && !climbing && !grip && !greeting && slot==Ambient();
+                bool reaction=ambient && slot==detailRequest && slot.Emotion!="E00";
                 bool optional = ambient || earlySeat || climbing || grip || flight || greeting || Rest.Next() == slot;
+                // The gallery and the walk share this pump. An optional
+                // expression alone can be retired without stopping either.
+                using var request=reaction ? CancellationTokenSource.CreateLinkedTokenSource(ct):null;
+                var token=request?.Token ?? ct;
+                if(reaction)reactionRead=request;
+                Task<Frame>? reading=null;
                 try
                 {
-                    var frame = await feed.Read(slot, ct);
-                    ct.ThrowIfCancellationRequested();
+                    // Optional reactions have a per-session ceiling. If the
+                    // walk stops during one, do not reissue it at restart.
+                    using var deferred=reaction ? token.Register(static value=>{
+                        if(value is Slot {Pending:true} pending)pending.Error="표정 불러오기 취소";
+                    },slot):default;
+                    reading=feed.Read(slot,token);
+                    var frame=reaction ? await reading.WaitAsync(token):await reading;
+                    token.ThrowIfCancellationRequested();
+                    if (CheckOutfitExpiry()) return;
                     if (grip) Actor.Faces.Complete(slot, version, frame);
                     else if (slot.Emotion != "E00")
                     {
@@ -436,12 +523,25 @@ internal sealed class PetSession : IDisposable
                     }
                     else
                     {
-                        Library.Store(slot, frame);
+                        if(feed is CharacterFeed)Library.StoreCharacterBody(slot,frame);
+                        else Library.Store(slot, frame);
                         Rest.CheckPose(slot);
                     }
                     consecutive = 0;
                 }
-                catch (LoadError error) when (optional && !grip && slot.Emotion != "E00" &&
+                catch (Exception error) when (reaction && token.IsCancellationRequested && error is not OutOfMemoryException)
+                {
+                    // A late response (including a 429) no longer owns the
+                    // queue. Preserve any existing, unrelated retry state.
+                    if(load==owner && slot.Pending)slot.Error="표정 불러오기 취소";
+                    // WaitAsync can finish before an uncooperative feed.
+                    // Observe its eventual fault without retaining the pet.
+                    if(reading!=null)_=reading.ContinueWith(static t=>{_ = t.Exception;},
+                        CancellationToken.None,TaskContinuationOptions.OnlyOnFaulted |
+                        TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+                    ct.ThrowIfCancellationRequested();
+                }
+                catch (LoadError error) when (optional && !grip && !reaction && slot.Emotion != "E00" &&
                     error.Kind is Problem.Connection or Problem.Limit or Problem.Account)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -462,7 +562,13 @@ internal sealed class PetSession : IDisposable
                     if (ambient)
                     {
                         if (slot.Emotion=="E00") Library.Fail(slot,error.Message);
-                        else slot.Error=error.Message;
+                        else
+                        {
+                            slot.Error=error.Message;
+                            // Do not keep retrying an optional reaction on a
+                            // timer. Only an explicit retry can reopen it.
+                            if(reaction && optionalProblem!=null)failedReaction=slot;
+                        }
                     }
                     else if (grip) Actor.Faces.Complete(slot, version, null, error.Kind);
                     else if (flight)
@@ -487,6 +593,13 @@ internal sealed class PetSession : IDisposable
                     consecutive = error.Kind == Problem.Connection ? consecutive + 1 : 0;
                     if (error.Kind is Problem.Account or Problem.Limit || consecutive >= 3) throw;
                     Library.Fail(slot, error.Message);
+                }
+                finally
+                {
+                    if(reaction && reactionRead==request)reactionRead=null;
+                    // The address was acquired before the picture. Track its
+                    // lifetime even if that very first picture failed or stopped.
+                    if(!disposed && feed is CharacterFeed && outfitFetched==null)ObserveOutfit();
                 }
                 readingSeat=false;
                 if (NeedWalk && !Walking && !Library.WalkSlots.Any(s => s.Pending)) OpenWalk();
@@ -522,6 +635,7 @@ internal sealed class PetSession : IDisposable
         {
             var frames = Library.ForWalk();
             surface = makeWindow(frames, Lane);
+            walkPictures=frames;
             if (surface is IRestSurface target) target.Bind(Rest, SetRest);
             Actor.Space.Attach(Actor);
             if (surface is WalkWindow window)
@@ -547,11 +661,13 @@ internal sealed class PetSession : IDisposable
         if (sender != surface) return;
         SetAirborne(false);
         CloseMenu(false);
+        ForgetReplies();
         Actor.Space.Detach(Actor);
         settings.SaveRefuge(Actor.Refuge);
         Rest.SetActive(false);
         surface!.Closed -= OnClosed;
         surface = null;
+        walkPictures=null;
         WantsWalk = false;
         Schedule();
         Changed?.Invoke(this);
@@ -563,10 +679,12 @@ internal sealed class PetSession : IDisposable
         if (surface == null) return;
         SetAirborne(false);
         CloseMenu(false);
+        ForgetReplies();
         Actor.Space.Detach(Actor);
         Rest.SetActive(false);
         var old = surface;
         surface = null;
+        walkPictures=null;
         old.Closed -= OnClosed;
         old.Close();
     }
@@ -576,6 +694,7 @@ internal sealed class PetSession : IDisposable
         if (disposed) return;
         disposed = true;
         Changed = null;
+        ReleaseOutfit();
         WantsWalk = false;
         var old = load;
         load = null;
@@ -584,8 +703,10 @@ internal sealed class PetSession : IDisposable
         DetailRequested=null;
         Homework.Completed -= OnCompleted;
         Homework.Changed -= CheckResponse;
+        DisposeStories();
         Homework.Dispose();
         feed.Dispose();
+        Actor.Thought.ReplyValid=null;
         Actor.Interactive -= PreloadJump;
         Actor.MenuLost -= OnMenuLost;
         Actor.Life.PrepareMore=null;
@@ -631,7 +752,7 @@ internal sealed class PetGroup : IDisposable
         Settings = preferences ?? new Preferences();
         Space.MotionFps=Settings.MotionFps;
         Space.Plan.SetAppearance(Settings.HomePercent,Settings.UseFaceEmotes);
-        var requests = new Nexon.RequestPool();
+        var requests = Nexon.RequestPool.Shared;
         schedules = scheduleFactory ?? (spec => new SchedulerSource(spec, requests: requests));
         clock = time;
         open = feeds ?? (s => s.Character is { } c
@@ -715,6 +836,10 @@ internal sealed class PetGroup : IDisposable
             {
                 var pet = slots[i];
                 if (!kept.Contains(pet)) continue;
+                pet.CancelOutfit();
+                if(pet.Spec.Character is {} previousOwner && specs[i].Character is {} nextOwner &&
+                   (previousOwner.Level!=nextOwner.Level || previousOwner.Job!=nextOwner.Job))
+                    pet.CancelStories();
                 pet.Spec = specs[i]; // Same credentials, possibly a newer level or job.
                 if (pet.Spec.Character != null)
                 {
@@ -729,6 +854,7 @@ internal sealed class PetGroup : IDisposable
             viewer = showViewer;
             foreach (var pet in Pets)
             {
+                pet.StandIn=false;
                 pet.BlockWalk(false);
                 if (startWalk) pet.SetWalk(true);
                 pet.View(viewer && pet == Current);
@@ -786,6 +912,7 @@ internal sealed class PetGroup : IDisposable
                 restingSlot = slot;
                 Park(restingOriginal);
                 if (next.Lane != restingOriginal.Lane) next.Actor.ChangeDetachedLane(restingOriginal.Lane);
+                next.StandIn=true;
                 slots[slot] = next;
             }
             Pets = slots;
@@ -851,7 +978,7 @@ internal sealed class PetGroup : IDisposable
         {
             pet.Actor.SpeedPercent=speed;
             pet.Actor.SizePercent=size;
-            if(useFaceEmotes)pet.PrepareEmotes();
+            pet.PrepareEmotes();
         }
         foreach (var pet in Pets) Apply(pet);
         // A parked player shares a lane with the replacement, not its actor.

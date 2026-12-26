@@ -84,6 +84,69 @@ internal static partial class Checks
         CheckPriorityMasks();
         CheckSupportDepth();
         CheckFocusedCover();
+        CheckDisplaySeams();
+    }
+
+    private static void CheckDisplaySeams()
+    {
+        var first=new Rect(-100,-10,100,100);
+        var extended=new CoverWindow(4,15,new(-100,-10,101,90),Maximized:true,Monitor:first);
+        var seam=new Rect(0,10,1,10);
+        var front=new CoverWindow(5,18,new(0,11,1,9));
+        var walker=new WindowPassage();
+        var active=walker.Update([front,extended with {Active=true}],0,seam,held:true);
+        Check(walker.CoversBody && GameMask.Covers(active,new(0,15)) &&
+            !GameMask.Covers(active,new(1,15)) && !GameMask.Covers(active,new(0,85)),
+            "a maximized active window protects its one-pixel overhang without filling the neighbouring taskbar");
+        var game=walker.Update([front,extended with {Game=true}],0,seam,held:true);
+        Check(walker.OverlapsBody && !walker.CoversBody && GameMask.Covers(game,new(0,10)) &&
+            !GameMask.Covers(game,new(0,11)) && GameMask.Covers(game,new(-1,85)),
+            "a one-pixel opening exposes the game beyond its maximized display");
+        var rear=front with {Id=6,Game=true,Bounds=seam};
+        var ordinary=walker.Update([extended,rear],0,seam,held:true);
+        Check(!walker.OverlapsBody && !GameMask.Covers(ordinary,new(0,10)),
+            "an ordinary overhang occludes a game but adds no new protection itself");
+        var workA=new Rect(-100,-10,100,90);
+        var second=new Rect(0,-10,110,90);
+        var workB=new Rect(0,-10,110,80);
+        var third=new Rect(110,-10,100,90);
+        var span=new CoverWindow(7,23,new(-60,-10,171,80),Game:true)
+            .OnDisplay(workA,first,true).OnDisplay(workB,second,false).OnDisplay(third,third,false);
+        var fresh=GameMask.Protected([span]);
+        Check(GameMask.Covers(fresh,new(-95,85)) && GameMask.Covers(fresh,new(106,78)) &&
+            GameMask.Covers(fresh,new(110,60)) && !GameMask.Covers(fresh,new(110,78)) &&
+            !GameMask.Covers(fresh,new(111,50)) && span.LayerCount==3,
+            "forced and work-filling screens expand independently while a third screen keeps only the visible column");
+        // A changing row of the work area can expose a whole taskbar.
+        var resized=new CoverWindow(7,23,span.Bounds,Game:true)
+            .OnDisplay(workA,first,true).OnDisplay(new(0,-10,110,81),second,false);
+        walker.Update([span],0,seam,held:true);
+        var now=walker.Update([resized],0,seam,held:true);
+        Check(!GameMask.Covers(now,new(106,78)) && GameMask.Covers(now,new(106,69)) &&
+            GameMask.Covers(now,new(-95,85)), "a one-row work area change removes only the second display's expansion");
+        int cells=0;
+        foreach(var role in new[]{extended,extended with {Active=true},extended with {Excluded=true},
+            extended with {Game=true},extended with {Game=true,Active=true}})
+        foreach(bool closer in new[]{true,false})
+        foreach(int width in new[]{1,21,100})
+        {
+            var current=role with {Bounds=new(-100,-10,100+width,90)};
+            var nearer=front with {Bounds=new(0,11,7,56)};
+            CoverWindow[] windows=closer ? [nearer,current] : [current,nearer];
+            var visual=walker.Update(windows,0,seam,held:true);
+            fresh=GameMask.Protected(windows);
+            foreach(double x in new double[]{-101,-100,-1,0,.5,1,6.99,7,width-.5,width})
+            foreach(double y in new double[]{-11,-10,10,11,66.99,67,79,80,89.5,90})
+            {
+                bool expected=x>=-100 && x<0 && y>=-10 && y<90 ||
+                    x>=0 && x<width && y>=-10 && y<80 && (role.Active || role.Excluded ||
+                    role.Game && !(closer && x<7 && y>=11 && y<67));
+                if(GameMask.Covers(visual,new(x,y))!=expected || GameMask.Covers(fresh,new(x,y))!=expected)
+                    throw new Exception($"display seam mismatch at {x},{y} for role {role} width {width} closer {closer}");
+                cells++;
+            }
+        }
+        Check(cells==3000,"3,000 boundary probes match an independent visible-layer oracle for painting and new input");
     }
 
     private static void CheckFocusedCover()

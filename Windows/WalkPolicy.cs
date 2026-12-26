@@ -79,7 +79,7 @@ internal static class WalkPolicy
         return best;
     }
 
-    // A small skip travels in the walking direction. Countdown only in eligible walking time.
+    // A running jump keeps the incoming stride. Only count time spent walking.
     // Energy: lively +1, neutral 0, calm -1. Draw a single random sample at each reset.
     public static double Delay(int energy, double roll) =>
         11 - 3 * Math.Clamp(energy,-1,1) + 6 * Math.Clamp(roll,0,1);
@@ -89,8 +89,9 @@ internal static class WalkPolicy
         double speed, double minFoot, int energy, double remaining, bool free)
     {
         if (!free || floor.Id != 0 || remaining > 0 || scale <= 0 || speed <= 0 || !floor.Supports(x)) return null;
-        double height = (22 + 5 * Math.Clamp(energy,-1,1)) * scale;
-        double seconds = .72 * Math.Sqrt(height / (65 * scale));
+        // Tempo changes when to jump. Running jumps use a constant impulse.
+        double height = MotionV4.JumpHeight * scale;
+        double seconds = MotionV4.JumpSeconds;
         double dx = speed * seconds;
         double dir = right ? 1 : -1;
         if (dx < 8 * scale || dx > 130 * scale || floor.Y - height < minFoot ||

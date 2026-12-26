@@ -156,7 +156,15 @@ internal static partial class Checks
         a.Time=release+300;
         a.Tick(0);
         Check(!a.Space.Avoids(6) && Route()?.Area.Target==6,"the same window is eligible exactly 300 seconds after the third mouse-up");
-        a.Wait(()=>a.At.Climbing?.Route.Area.Target==6);
+        // After expiry the other walker can be crossing the rail. Keep the
+        // same alternating updates and the original 120 second deadline.
+        b.Time=a.Time;
+        for(int i=0;i<2400 && a.At.Climbing?.Route.Area.Target!=6;i++)
+        {
+            if((i&1)==0) { b.Tick(); a.Tick(); } else { a.Tick(); b.Tick(); }
+        }
+        if(a.At.Climbing?.Route.Area.Target!=6)
+            throw new Exception("first walker did not resume window 6 within 120 seconds");
         Check(a.Actor.Rails.Active,"a normal climb resumes after the exclusion expires");
     }
 

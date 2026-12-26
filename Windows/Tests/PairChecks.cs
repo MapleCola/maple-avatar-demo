@@ -155,9 +155,12 @@ internal static partial class Checks
             "sample palettes are distinguishable in all walk slots");
         var first = group.Current;
         var other = group.Pets[1];
+        var background = other.Library.Groups.SelectMany(g => g).Select(s => s.Frame).ToArray();
         group.SetViewer(true);
         await Until(() => !first.Loading);
-        Check(first.Library.Loaded == 113 && other.Library.Loaded == 14 && other.Library.WalkSlots.All(s=>s.Frame!=null), "viewer fills only the focused sample");
+        Check(first.Library.Loaded == Motion.Total && other.Library.Loaded == 37 &&
+            other.Library.Groups.SelectMany(g => g).Select(s => s.Frame).SequenceEqual(background) &&
+            other.Library.WalkSlots.All(s => s.Frame != null), "viewer fills only the focused sample");
         first.Player.Select(31);
         first.Player.Freeze(3);
         group.Focus(other);
@@ -382,28 +385,45 @@ internal static partial class Checks
     {
         int failedCalls = 0, basic = 0, images = 0;
         var lib=new Library();
-        var slots = lib.WalkSlots.Append(lib.Groups[7][0]).ToDictionary(s => s.Code);
-        var seen=new List<string>();
-        var failing = new Nexon(new Stub(_ => { failedCalls++; return new(HttpStatusCode.Unauthorized); }));
+        var rest = new RestFrames(lib);
+        var slots = lib.WalkSlots.Append(rest.Seat).Concat(rest.Gestures).Concat(rest.Expressions.Take(3))
+            .ToDictionary(s => $"?action={s.Code}&emotion={s.Emotion}");
+        var expected = lib.WalkSlots.Append(rest.Seat).Select(s => $"?action={s.Code}&emotion=E00")
+            .Concat(new[] { "?action=A00.0&emotion=E02.0", "?action=A00.0&emotion=E01.0", "?action=A00.0&emotion=E05.0",
+                "?action=A07.0&emotion=E06.0", "?action=A07.0&emotion=E06.1", "?action=A07.0&emotion=E06.2",
+                "?action=A00.0&emotion=E04.0", "?action=A06.0&emotion=E09.0" });
+        var seen = new List<string>();
+        var failing = new Nexon(new Stub(request =>
+        {
+            if (request.RequestUri!.PathAndQuery != "/maplestory/v1/character/basic?ocid=A" ||
+                !request.Headers.Contains("x-nxopen-api-key")) throw new Exception("unexpected failed route");
+            failedCalls++;
+            return new(HttpStatusCode.Unauthorized);
+        }));
         var success = new Nexon(new Stub(request =>
         {
             var uri = request.RequestUri!;
             if (uri.AbsolutePath.EndsWith("/basic"))
             {
+                if (uri.Query != "?ocid=B" || !request.Headers.Contains("x-nxopen-api-key"))
+                    throw new Exception("unexpected successful route");
                 basic++;
                 return Json("""{"character_name":"B","world_name":"구름","character_image":"https://open.api.nexon.com/static/maplestory/character/look/fixture"}""");
             }
             if (request.Headers.Contains("x-nxopen-api-key")) throw new Exception("unexpected header");
-            string action = uri.Query.Split('&')[0].Split('=')[1];
             images++;
-            seen.Add(action);
-            return new(HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(Encode(Sample.Make(slots[action]).Image)) };
+            seen.Add(uri.Query);
+            return new(HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(Encode(Sample.Make(slots[uri.Query]).Image)) };
         }));
         using var group = new PetGroup(s => new CharacterFeed(s.Character!, s.Name == "A" ? failing : success),
             (f, i) => new Surface(f, i));
         group.Configure([Demo("A"), Demo("B")], false, true);
         await Until(() => group.Pets.All(p => !p.Loading));
         Check(failedCalls == 1 && group.Current.Failure != null && !group.Current.Walking, "invalid credentials do not trigger repeated basic requests");
-        Check(group.Pets[1].Walking && basic == 1 && images == 8 && seen.SequenceEqual(slots.Keys) && group.Pets[1].Rest.Seat.Frame?.Walkable==true, "mock character feed streams seven initial keyless frames then just one shared seat");
+        var peer = group.Pets[1];
+        Check(peer.Walking && basic == 1 && images == 16 && seen.SequenceEqual(expected) &&
+            peer.Library.Loaded == 8 && peer.Rest.Sitting != null &&
+            peer.Rest.Expressions.Concat(peer.Greetings.Slots).All(s => s.Frame?.Walkable == true),
+            "one basic look, seven keyless walk frames, one seat and eight distinct optional faces");
     }
 }

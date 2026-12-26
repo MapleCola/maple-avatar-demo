@@ -60,6 +60,13 @@ internal static class ThoughtLayoutChecks
             Point At(int x,int y)=>PointAt(draw.Center,draw.ContactY,scale,right,x,y);
             bool Hit(Point p)=>DirectDrag.Hits(draw,p,scale,right,pixel);
             var cloud=At(art.Bubble.X,art.Bubble.Y);
+            // An upper ledge can put the other face directly inside this
+            // bubble. Only its optional picture should be withdrawn.
+            var peer=new Rect(cloud.X-8,cloud.Y-8,16,16);
+            if(!draw.CoversPeer(peer,scale,right) || plain.CoversPeer(peer,scale,right) ||
+                draw.CoversPeer(new Rect(draw.Box.Right,cloud.Y,8,8),scale,right) ||
+                draw.CoversPeer(Rect.Empty,scale,right) || draw.CoversPeer(plain.Ink,scale,right))
+                throw new Exception("a decorative bubble hid a neighbour or affected the walking body");
             if(!draw.OverDecoration(cloud) || Hit(cloud) || Hit(At(151,150)) ||
                 !Hit(At(140,155)) || draw.OverDecoration(At(140,155)))
                 throw new Exception("a bubble or a transparent body pixel changed pointer capture");
@@ -67,31 +74,51 @@ internal static class ThoughtLayoutChecks
         }
         Check(cases==192,"192 size, direction, seated, monitor and Dock combinations preserve the body and its alpha");
         Boundaries(body,thought);
-        SixSeats(true);
-        SixSeats(false);
+        foreach(var shape in Enum.GetValues<Shape>())SixSeats(shape);
         Surface(body);
         Placement(body);
     }
 
-    private static void SixSeats(bool sample)
+    private enum Shape { Sample, Regular, Outfits, Oversized }
+
+    private static Frame SeatBody(Shape shape,int pose,int lane)
     {
-        int count=0;
+        if(shape==Shape.Sample)
+        {
+            var slot=new Slot(Motion.All[pose],0);
+            slot.Frame=Sample.Make(slot,lane);
+            return IndoorPortrait.Fit(slot.Frame);
+        }
+        // Anonymous envelopes only. Filling each rectangle makes overlap
+        // and clipping visible even where the original art was translucent.
+        ReadOnlySpan<(int,int,int,int)> seated=[(117,120,192,199),(127,133,174,199),
+            (123,118,176,198),(113,134,195,222),(125,134,188,197),(125,132,178,201)];
+        ReadOnlySpan<(int,int,int,int)> prone=[(99,144,179,203),(103,157,176,200),
+            (101,142,166,205),(77,154,188,205),(103,158,185,200),(101,156,166,205)];
+        var (left,top,right,bottom)=shape switch
+        {
+            Shape.Regular=>pose==7 ? (117,129,183,201):(114,136,186,213),
+            Shape.Outfits=>pose==7 ? seated[lane]:prone[lane],
+            _=>(80,80,220,240)
+        };
+        var pixels=new byte[360000];
+        for(int y=top;y<bottom;y++)
+        for(int x=left;x<right;x++)pixels[4*(300*y+x)+3]=255;
+        var body=IndoorPortrait.Fit(new Frame(new BitmapSource(pixels)){Art=pose});
+        if(body.Bounds.Width!=right-left || body.Bounds.Height!=bottom-top ||
+           body.Bounds.Y!=top || pose==7 && body.Bounds.X!=left)
+            throw new Exception($"trimmed {shape} silhouette in seat {lane}, A{pose}");
+        return body;
+    }
+
+    private static void SixSeats(Shape shape)
+    {
+        bool sample=shape==Shape.Sample;
+        int placed=0,omitted=0;
         var sizes=new Dictionary<(int height,int percent),List<double>>();
         foreach(int pose in new[]{7,4})
         {
-            var bodies=Enumerable.Range(0,HomeRoom.Seats).Select(i=>{
-                if(!sample)
-                {
-                    // A solid oversized silhouette forces the normal portrait
-                    // crop to use every possible pixel near the timber post.
-                    var pixels=new byte[360000];
-                    for(int y=80;y<240;y++)for(int x=80;x<220;x++)pixels[4*(300*y+x)+3]=255;
-                    return IndoorPortrait.Fit(new Frame(new BitmapSource(pixels)){Art=pose});
-                }
-                var slot=new Slot(Motion.All[pose],0);
-                slot.Frame=Sample.Make(slot,i);
-                return IndoorPortrait.Fit(slot.Frame);
-            }).ToArray();
+            var bodies=Enumerable.Range(0,HomeRoom.Seats).Select(i=>SeatBody(shape,pose,i)).ToArray();
             foreach(var (dpi,height,offset) in new[]{(1.0,810,0.0),(1.0,1080,1.0),(1.25,1350,.5),(2.0,4320,1.0)})
             for(int percent=65;percent<=180;percent+=5)
             foreach(bool right in new[]{false,true})
@@ -112,25 +139,32 @@ internal static class ThoughtLayoutChecks
                     var body=bodies[i];
                     var anchor=HomeRoom.Seat(room,i);
                     double center=Math.Round(anchor.X);
-                    // Match AtBench: a prone sample is wider than its chair
-                    // and cannot actually be drawn at its nominal scale.
-                    var bounds=body.Bounds;
-                    double radius=Math.Max(150-bounds.X,bounds.X+bounds.Width-150);
-                    double scale=Math.Min(IndoorPortrait.ChairScale(body,unit),
-                        (HomeRoom.Radius*unit-1)/radius);
+                    // House zoom never changes the scale of a visiting walker.
+                    double scale=WalkTrack.Place(area,new Rect(111,116,78,84),i,out _,false,80).Scale;
                     double contact=Math.Round(anchor.Y)+(pose==7 ? Math.Round(MotionV4.Seat*scale):0);
                     var site=SpriteLayout.Beside(room,i,body,center,contact,scale,right);
-                    if(site is not {} where)
-                        throw new Exception($"no side slot at seat {i} in {percent}% room, pose {pose} right {right}");
-                    var b=bubbles[i]=SpriteLayout.Pixels(where.Bounds,center,contact,scale,right);
                     var person=ink[i]=SpriteLayout.Pixels(body.Bounds,center,contact,scale,right);
+                    if(site is not {} where)
+                    {
+                        // The largest permitted side bubble and its gap fit
+                        // here only when the outward edge has enough clearance.
+                        double space=(i%2==0 ? person.Left-room.Left:room.Right-person.Right)-15*unit;
+                        double gap=Math.Max(1,Math.Floor(1.5*unit/scale));
+                        double diameter=Math.Round((sample ? 39.5:44.5)*unit/scale);
+                        if(diameter>=16 && space>=(diameter+gap)*scale+.001)
+                            throw new Exception($"lost clear side slot at seat {i} in {percent}% room, pose {pose} right {right}");
+                        bubbles[i]=Rect.Empty;
+                        omitted++;
+                        continue;
+                    }
+                    var b=bubbles[i]=SpriteLayout.Pixels(where.Bounds,center,contact,scale,right);
                     group.Add(b.Width);
                     if(b.Width!=b.Height || b.Left<room.Left+15*unit-.001 || b.Right>room.Right-15*unit+.001 ||
                        b.Top<anchor.Y-HomeRoom.Above*unit || b.Bottom>anchor.Y ||
                        !room.Contains(b) || b.Top>=person.Bottom || b.Bottom<=person.Top ||
                        (i%2==0 ? b.Right>=person.Left:b.Left<=person.Right))
                         throw new Exception($"side bubble left its row or covered seat {i} in {percent}% room");
-                    if(height==1350 && percent==100)
+                    if(height==1350 && percent==145)
                     {
                         var jump=new Slot(Motion.All[5],0);
                         jump.Frame=Sample.Make(jump,i);
@@ -148,18 +182,30 @@ internal static class ThoughtLayoutChecks
                                 !allowed.Contains(new Point(p/4%300+.5,p/4/300+.5)))
                                 throw new Exception("a side dream painted outside its allocated footprint");
                     }
-                    count++;
+                    placed++;
                 }
                 for(int i=0;i<bubbles.Length;i++)
+                {
+                    if(bubbles[i].IsEmpty)continue;
                     for(int j=0;j<ink.Length;j++)
-                        if(bubbles[i].IntersectsWith(ink[j]) || i!=j && bubbles[i].IntersectsWith(bubbles[j]))
+                    {
+                        // Tiny rooms can already put two fixed-size bodies
+                        // across the same deck. Check every distinct body.
+                        if((i==j || !ink[i].IntersectsWith(ink[j])) && bubbles[i].IntersectsWith(ink[j]) ||
+                           i!=j && !bubbles[j].IsEmpty && bubbles[i].IntersectsWith(bubbles[j]))
                             throw new Exception($"seats {i} and {j} intersect, room {percent}% pose {pose}");
+                    }
+                }
             }
         }
-        string kind=sample ? "sample":"cropped";
-        Check(count==2304,$"six {kind} bodies keep sitting and lying thoughts beside them across 24 room sizes and directions");
-        Check(sizes.Count==96 && sizes.Values.All(group=>group.Count==24 && group.Max()-group.Min()<=2.000001),
-            $"all {kind} postures, seats and facings in one room share the same diameter within two display pixels");
+        Check(placed+omitted==2304 && placed>0 && omitted>0,
+            $"six {shape} bodies keep their scale across 24 room sizes: {placed} side thoughts, {omitted} safe omissions");
+        // An untrimmed 140 x 160 silhouette can fill the whole bay even
+        // at 145%. It must obey the same clearance tests, without a quota.
+        Check(sizes.Count==96 && sizes.All(pair=>(shape==Shape.Oversized ||
+              pair.Key.percent<145 || pair.Value.Count>=12) &&
+              (pair.Value.Count==0 || pair.Value.Max()-pair.Value.Min()<=2.000001)),
+            $"all visible {shape} postures, seats and facings in one room share the same diameter within two display pixels");
     }
 
     private static void Boundaries(Frame body,Frame art)

@@ -16,8 +16,8 @@ internal static partial class Checks
         var walking=library.WalkSlots.Select(slot=>Sample.Make(slot)).ToArray();
         var seat=Sample.Make(library.Groups[7][0]);
         var bounds=Frame.Union(walking);
-        var screen=new Rect(-2560,-120,2560,1440);
-        DesktopArea Area(double dpi,int bar)=>new(new Rect(-2560,-120,2560,1440-bar),dpi,Monitor:screen);
+        DesktopArea Area(double dpi,int bar,int height=1440)=>new(
+            new Rect(-2560,-120,2560,height-bar),dpi,Monitor:new Rect(-2560,-120,2560,height));
         WalkResult PoseAt(DesktopArea area,bool sit,bool right)
         {
             var path=WalkTrack.Place(area,bounds,0,out bool onWindow);
@@ -37,7 +37,7 @@ internal static partial class Checks
             double scale=r.Path.Scale;
             double shift=size<=2 ? 0 : Math.Min(size,MotionV4.Pixel(11*scale));
             if(!layout.Seated || layout.ContactY!=area.Work.Bottom+shift || !layout.Box.Contains(layout.Ink) ||
-                layout.Ink.Bottom>screen.Bottom || layout.Box.Bottom>screen.Bottom ||
+                layout.Ink.Bottom>area.Monitor.Bottom || layout.Box.Bottom>area.Monitor.Bottom ||
                 layout.OverBottom!=(shift>0)) throw new Exception($"seat bounds {dpi} / {size}");
             var stand=SpriteLayout.Plan(area,PoseAt(area,false,right),walking[0],null);
             if(stand.Seated || stand.OverBottom || stand.ContactY!=area.Work.Bottom)
@@ -45,11 +45,13 @@ internal static partial class Checks
             samples++;
         }
         Check(samples==108,"108 bottom reservations, DPI and mirror combinations stay inside the physical display");
-        var bottom=Area(1,48);
+        // A 1080 logical-pixel display keeps the 2x boot probes at their intended scale.
+        var bottom=Area(1,48,1080);
+        var screen=bottom.Monitor;
         var sit=PoseAt(bottom,true,false);
         var draw=SpriteLayout.Plan(bottom,sit,walking[0],seat);
         int[] pixel=new int[1];
-        Check(draw.ContactY==bottom.Work.Bottom+22 && draw.Ink.Bottom==draw.ContactY &&
+        Check(sit.Path.Scale==2 && draw.ContactY==bottom.Work.Bottom+22 && draw.Ink.Bottom==draw.ContactY &&
             Grip.Hit(draw,new Point(draw.Center-10,draw.ContactY-5),2,false,pixel) &&
             Grip.Hit(draw,new Point(draw.Center+10,draw.ContactY-5),2,false,pixel),
             "both sample boot pixels lie in the reserved strip at 2x before shell compositing");
@@ -138,7 +140,8 @@ internal static partial class Checks
 
     private static void CheckFreeDrag(Rect bounds, Frame[] walking)
     {
-        var source=new DropSource();
+        // Keep 1080 logical pixels on both monitors so only DPI changes the grip scale.
+        var source=new DropSource {Left=new(new Rect(-2400,-160,2400,1560),1.5,Monitor:new Rect(-2400,-160,2400,1620))};
         var scene=new Scene(source);
         var home=source.Primary;
         var upper=home with {Target=101,Frame=new Rect(220,455,1220,150)};

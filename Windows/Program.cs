@@ -26,12 +26,12 @@ internal static class Program
     }
 
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
         if (args.FirstOrDefault() == "--maple-install")
         {
             WindowsInstall.Apply(args);
-            return;
+            return 0;
         }
         args = SampleArguments(args);
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
@@ -59,7 +59,8 @@ internal static class Program
             !args.Contains("--sample-check") && !args.Contains("--verify");
         app.MainWindow = window;
         window.Loaded += Start;
-        app.Run(window);
+        // Propagate the offline verification result, including a readiness timeout.
+        return app.Run(window);
 
         void Start(object sender, RoutedEventArgs e)
         {

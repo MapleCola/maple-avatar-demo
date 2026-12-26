@@ -27,9 +27,11 @@ internal partial class PetMenu : Window
     private bool maple, homework, issue;
     private bool closing, revealing, respond = true;
 
-    internal PetMenu(WalkWindow? owner, PetSession target, Point pointer, Rect ink)
+    internal PetMenu(WalkWindow? owner, PetSession target, Point pointer, Rect ink,
+        ActivityKey candidate=default,IReadOnlyList<CoverWindow>? opening=null)
     {
         pet = target;
+        openedFor = pet.Spec;
         anchor = pointer;
         sprite = ink;
         InitializeComponent();
@@ -58,23 +60,16 @@ internal partial class PetMenu : Window
         {
             if (closing || blocked) return;
             PositionWindow();
+            ClaimMenu(candidate,opening);
+            if (!OwnsMenu) return;
             FocusChoice();
             CaptureOutside();
         };
-        // Clicking a child button temporarily takes over WPF mouse capture.
-        PreviewMouseUp += (_, e) =>
-        {
-            if (!CoveredClick(e)) Dispatcher.InvokeAsync(CaptureOutside, DispatcherPriority.Input);
-        };
-        PreviewMouseDown += (_, e) =>
-        {
-            // A gap between the balloons is not a choice or a new drag.
-            if (!CoveredClick(e) && e.OriginalSource == this)
-            {
-                e.Handled = true;
-                Dismiss();
-            }
-        };
+        PreviewKeyUp+=(_,e)=>PartnerKey(e,false);
+        IsKeyboardFocusWithinChanged+=(_,_)=>{ if (Driving && !IsKeyboardFocusWithin) Dismiss(false); };
+        PreviewMouseDown+=StartSelection;
+        PreviewMouseUp+=FinishSelection;
+        LostMouseCapture+=(_,e)=>{ if (pressed?.Button==e.OriginalSource) pressed=null; };
         Mouse.AddPreviewMouseDownOutsideCapturedElementHandler(this, (_, _) => Dismiss());
         Deactivated += (_, _) =>
         {
@@ -82,9 +77,15 @@ internal partial class PetMenu : Window
             // the tab has rebound. Complete that handoff before releasing interest.
             if (!revealing) Dismiss();
         };
-        Closing += (_, _) => closing = true;
+        Closing += (_, _) =>
+        {
+            closing = true;
+            ReleasePartner();
+        };
         Closed += (_, _) =>
         {
+            ReleasePartner();
+            RetireMenu();
             if (source is { IsDisposed:false }) source.RemoveHook(HitMenu);
             source = null;
             if (IsMouseCaptureWithin) Mouse.Capture(null);
@@ -102,30 +103,35 @@ internal partial class PetMenu : Window
             Mouse.Capture(this, CaptureMode.SubTree);
     }
 
-    internal static bool IsButtonHit(IInputElement? hit)
-    {
-        for (var visual=hit as Visual; visual!=null; visual=VisualTreeHelper.GetParent(visual) as Visual)
-            if (visual is Button) return true;
-        return false;
-    }
+    internal static bool IsButtonHit(IInputElement? hit) => HitButton(hit)!=null;
 
     private nint HitMenu(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
+        if (message==0x1f || message==0x7e) // WM_CANCELMODE / WM_DISPLAYCHANGE
+        {
+            CancelSelection();
+            if (Driving) Dismiss(false);
+            else if (message==0x7e && partner!=null) Dispatcher.InvokeAsync(PositionWindow,DispatcherPriority.Loaded);
+        }
         // Ignore even the semi-transparent pixels of the selection glow.
         // A child already holding a press must still get its release.
         if (message!=0x84 || homework || IsMouseCaptureWithin || !IsLoaded || closing) return 0;
         long packed=lParam.ToInt64();
         var point=new Point(unchecked((short)packed),unchecked((short)(packed>>16)));
         if (!blocked && !(Owner is WalkWindow walk && GameMask.Covers(walk.MenuCuts,point)) &&
-            IsButtonHit(InputHitTest(PointFromScreen(point)))) return 0;
+            (partner!=null ? InputHitTest(PointFromScreen(point))!=null :
+                IsButtonHit(InputHitTest(PointFromScreen(point))))) return 0;
         handled=true;
         return -1; // HTTRANSPARENT
     }
 
-    private bool CoveredClick(MouseButtonEventArgs e)
+    private bool CoveredClick(MouseButtonEventArgs e,out IActivityWindows? input)
     {
+        input=null;
         if (closing || blocked) return true;
-        if (Owner is not WalkWindow owner || !GameMask.Covers(owner.MenuCuts,PointToScreen(e.GetPosition(this)))) return false;
+        if (Owner is not WalkWindow owner) return false;
+        var point=PointToScreen(e.GetPosition(this));
+        if (owner.MenuPointClear(point,out input)) return false;
         e.Handled = true;
         Dismiss(false);
         return true;
@@ -148,9 +154,15 @@ internal partial class PetMenu : Window
             Math.Clamp(Math.Round(anchor.Y - height / 2), work.Top, work.Bottom - height), width, height);
     }
 
-    internal void CheckCover(Rect[] cuts)
+    internal void CheckCover(Rect[] cuts,Rect ink,DesktopArea area)
     {
         if (closing || blocked || placing || frame.IsEmpty) return;
+        if (CoversPartner(ink,area))
+        {
+            if (Mouse.LeftButton==MouseButtonState.Pressed) Dismiss(false);
+            else PositionWindow();
+            return;
+        }
         foreach (var cut in cuts)
             if (GameMask.Overlaps(frame,cut))
             {
@@ -170,7 +182,7 @@ internal partial class PetMenu : Window
 
     private void Place()
     {
-        var area = display.At(anchor);
+        var area = Driving && drivingArea!=null ? drivingArea : display.At(anchor);
         if (area == null)
         {
             var monitor = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)anchor.X, (int)anchor.Y));
@@ -189,7 +201,26 @@ internal partial class PetMenu : Window
         }
         var cuts = Owner is WalkWindow window ? window.MenuCuts : Array.Empty<Rect>();
         Rect bounds;
-        if (homework)
+        if (partner!=null)
+        {
+            if (Driving) drivingArea=area.Value.Floor;
+            bounds=PartnerControls.Position(area.Value,partnerInk,cuts,neighbors,Driving);
+            if (bounds.IsEmpty)
+            {
+                if (Driving) { NoRoom(); return; }
+                ReleasePartner();
+                ChoicesView.Visibility=Visibility.Visible;
+                issue=true;
+                Hint.Text="함께하기를 열 공간이 부족해요. 창을 조금 옮겨 주세요.";
+                Hint.ToolTip=Hint.Text;
+                AutomationProperties.SetName(this,NameText.Text+" 활동");
+                ErrorBox.Visibility=Visibility.Visible;
+                Place();
+                Together.Focus();
+                return;
+            }
+        }
+        else if (homework)
         {
             var peer = pet.Actor.Space.Other(pet.Actor);
             double? other = peer is { Ready: true, Occluded: false } && peer.Route.Platform.Work == area.Value.Work
@@ -304,12 +335,13 @@ internal partial class PetMenu : Window
 
     private void ShowChoices(bool forMaple)
     {
+        CancelSelection();
         maple = forMaple;
         homework = issue = false;
         if (Mouse.Captured==this) Mouse.Capture(null);
         Checklist.Visibility = Visibility.Collapsed;
         ChoicesView.Visibility = Visibility.Visible;
-        Tasks.Visibility = maple ? Visibility.Collapsed : Visibility.Visible;
+        Together.Visibility = Tasks.Visibility = maple ? Visibility.Collapsed : Visibility.Visible;
         Back.Visibility = maple ? Visibility.Visible : Visibility.Collapsed;
         Release.Visibility = Plan.Mode == DayMode.Free ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(this, NameText.Text + (maple ? " 메이플 활동" : " 활동"));
@@ -340,7 +372,7 @@ internal partial class PetMenu : Window
             AutomationProperties.SetName(button,item.Label + (selected ? " · 현재 활동" : ""));
             AutomationProperties.SetAcceleratorKey(button,(i+1).ToString());
             AutomationProperties.SetHelpText(button,action);
-            button.Click += (_,_) => Select(item);
+            button.Click += (_,_) => { if (buttons.Contains(button)) Select(item); };
             buttons.Add(button);
             Stage.Children.Add(button);
         }
@@ -351,17 +383,19 @@ internal partial class PetMenu : Window
         }
     }
 
-    private void Select(ActivityBubble item)
+    private void Select(ActivityBubble item,IActivityWindows? input=null)
     {
-        if (closing || blocked || homework || !pet.MenuOpen) return;
-        if (item.Action(Plan.Mode) is { } action) Choose(action);
+        if (!OwnsMenu || homework || partner!=null) return;
+        CancelSelection();
+        if (item.Action(Plan.Mode) is { } action) Choose(action,input);
         else ShowChoices(true);
     }
 
-    private void Choose(DayMode action)
+    private void Choose(DayMode action,IActivityWindows? input=null)
     {
-        if (closing || blocked || homework || !pet.MenuOpen) return;
-        if (!DesktopActivities.TryChoose(Plan, action, out string message))
+        if (!OwnsMenu || homework || partner!=null) return;
+        CancelSelection();
+        if (!DesktopActivities.TryChoose(Plan, action, out string message,input))
         {
             issue = true;
             Hint.Text = message;
@@ -377,7 +411,9 @@ internal partial class PetMenu : Window
 
     private void OpenTasks(object sender, RoutedEventArgs e)
     {
-        if (closing || blocked || homework || maple || !pet.BeginHomework()) return;
+        if (!OwnsMenu || homework || maple || partner!=null) return;
+        CancelSelection();
+        if (!pet.BeginHomework()) return;
         homework = true;
         ChoicesView.Visibility = Visibility.Collapsed;
         Checklist.Visibility = Visibility.Visible;
@@ -391,18 +427,19 @@ internal partial class PetMenu : Window
 
     private void GoBack(object sender, RoutedEventArgs e)
     {
-        if (closing) return;
+        if (!OwnsMenu || partner!=null) return;
         if (homework)
         {
             Schedule.Unbind();
-            pet.Homework.Menu(false);
+            pet.EndHomework();
         }
         ShowChoices(false);
     }
 
     private void ShowDetails(object sender, RoutedEventArgs e)
     {
-        if (closing || blocked || !homework || !pet.MenuOpen) return;
+        if (!OwnsMenu || !homework) return;
+        CancelSelection();
         // Let home acquire the same snapshot before dropping menu interest.
         revealing = true;
         try { pet.ShowDetails(); }
@@ -415,10 +452,17 @@ internal partial class PetMenu : Window
 
     private void KeyPress(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) { e.Handled = true; Dismiss(); return; }
+        if (e.Key == Key.Escape && (partner==null || (Keyboard.Modifiers & ~ModifierKeys.Shift)==0))
+        {
+            e.Handled = true;
+            Dismiss();
+            return;
+        }
+        if (partner!=null) { TogetherKeyDown(e); return; }
         if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Back && (maple || homework)) { e.Handled = true; GoBack(sender,e); return; }
         if (homework) return;
+        if (e.Key == Key.T && !maple) { e.Handled=true; if (!e.IsRepeat) OpenTogether(sender,e); return; }
         if (e.Key == Key.H && !maple) { e.Handled = true; OpenTasks(sender,e); return; }
         var options = maple ? ActivityBubble.Maple : ActivityBubble.Main;
         int index = e.Key >= Key.NumPad1 ? e.Key-Key.NumPad1 : e.Key-Key.D1;

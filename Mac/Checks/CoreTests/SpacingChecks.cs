@@ -8,9 +8,9 @@ internal static class SpacingChecks
     private const double Dt=.025;
     private enum RouteCase { Steady, Tight, Brief, Resume, Slow, SlowLeft, Wall }
 
-    private static Walker[] Group(MeetingSpace space,int count)
+    private static Walker[] Group(MeetingSpace space,int count,bool automatic)
     {
-        space.Plan.Automatic=true;
+        space.Plan.Automatic=automatic;
         space.Plan.SetHome(1,false);
         var pets=Enumerable.Range(0,count).Select(i=>new Walker(i,space,
             new GreetingFrames(new RestFrames(new Library())),()=>{},new Random(13+i))
@@ -28,7 +28,9 @@ internal static class SpacingChecks
     private static void Follow(int count,bool reverse,RouteCase test)
     {
         var space=new MeetingSpace(new Random(104));
-        var pets=Group(space,count);
+        // Manual line walking retains the old no-overtaking policy. The native
+        // automatic policy is also exercised here and in PassingChecks.
+        var pets=Group(space,count,automatic:false);
         var desk=new DesktopArea(new Rect(0,0,12500,1040),1,Monitor:new Rect(0,0,12500,1080));
         var track=WalkTrack.Place(desk,Body,0,out _,false,80);
         var route=Corridor.For(desk,track,false);
@@ -108,10 +110,10 @@ internal static class SpacingChecks
 
     // No forced route. A shared destination during a pass must not insert
     // a single standing image between two steps in the same direction.
-    private static void Roam(int count,bool reverse)
+    private static void Roam(int count,bool reverse,bool automatic)
     {
         var scene=new Scene(new Desk());
-        var pets=Group(new MeetingSpace(new Random(104)),count);
+        var pets=Group(new MeetingSpace(new Random(104)),count,automatic);
         var motions=Enumerable.Range(0,count).Select(i=>new WalkMotion(Body,i,new Random(7+i))).ToArray();
         var order=reverse ? pets.Reverse().ToArray() : pets;
         var last=new (double step,bool walking)[count];
@@ -134,7 +136,7 @@ internal static class SpacingChecks
                 last[i]=(p.X-x,walking);
             }
         }
-        Checks.Check(flashes==0 && steps>count*2400,$"unforced passing count={count} reverse={reverse} flashes={flashes}");
+        Checks.Check(flashes==0 && steps>count*2400,$"unforced passing automatic={automatic} count={count} reverse={reverse} flashes={flashes}");
     }
 
     public static void Run()
@@ -143,7 +145,8 @@ internal static class SpacingChecks
         foreach (bool reverse in new[]{false,true})
         {
             foreach (var test in Enum.GetValues<RouteCase>()) Follow(n,reverse,test);
-            Roam(n,reverse);
+            Roam(n,reverse,false);
+            Roam(n,reverse,true);
         }
     }
 }

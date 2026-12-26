@@ -70,6 +70,25 @@ final class ActiveWindowCheck {
         scene.update([reused],foreground:ledge.token)
         expect(scene.foreground==nil && scene.fixedCover.isEmpty,
                "a reused window number cannot inherit another owner's focus")
+
+        // Switching to a different window does not end a crossing that
+        // began when the user moved their active window over the walker.
+        var crossing=GameClip.Passage(),sliding=front
+        let roomToPass=GameClip.Room(left:-1180,right:-40)
+        func coversPet(_ region:CGRect)->Bool {
+            GameClip.fullyCovered(region,by:crossing.regions(scene,body:region,support:0,
+                held:false,room:roomToPass,behindWithoutExit:false))
+        }
+        sliding.frame=frame.offsetBy(dx:-500,dy:0)
+        scene.update([sliding,ledge],foreground:sliding.token)
+        let beganClear = !coversPet(body)
+        scene.update([front,ledge],foreground:front.token)
+        let crossed=coversPet(body)
+        scene.update([ledge,front],foreground:ledge.token)
+        let stayed=coversPet(body)
+        let cleared = !coversPet(outside)
+        expect(beganClear && crossed && stayed && cleared && !coversPet(body),
+               "one ordinary crossing survives a focus change and ends on exit")
     }
 
     // Render this one sample's view into memory. No display capture.
@@ -232,6 +251,8 @@ final class ActiveWindowCheck {
             expect(a.desktop.clipScene.foreground?.id==front.windowNumber &&
                    !windows.contains{$0.id==rear.windowNumber} && opaque(layer)==0,
                    "transient focus and a translucent pass-through helper retain the actual document")
+            expect(a.desktop.externalFront==nil,
+                   "a retained focus mask is not a fresh game or video menu choice")
             rear.orderOut(nil)
             front.setFrame(flip(side,top),display:true)
             a.desktop.qaKeepFront=false

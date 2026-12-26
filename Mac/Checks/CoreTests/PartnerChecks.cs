@@ -99,6 +99,21 @@ internal static class PartnerChecks
         Check(IndoorPortrait.ChairScale(fit,1)==1.30 &&
               IndoorPortrait.ChairScale(fit,1.5)==IndoorPortrait.ChairScale(small,1.5),
             "identical body pixels retain an identical scale across accessories");
+        // A06 is pinned at the feet in the downloaded frame. Place the
+        // eyes below a tall opaque hat, so measuring any solid crop cannot pass.
+        var jumping=Fixture(9,false);
+        var normalJump=Fixture(0,false);
+        jumping.Art=normalJump.Art=6;
+        IndoorPortrait.Prepare(jumping,normalJump);
+        var cheer=IndoorPortrait.Tile(jumping);
+        Check(cheer!=null && cheer.Where((b,i)=>i%4==0).Count(v=>v==205)==40 &&
+              !cheer.Where((b,i)=>i%4==0).Any(v=>v>=240),
+            "jump portrait includes both eyes below the hat and excludes clothing");
+        var noNeutral=Fixture(9,true);
+        noNeutral.Art=6;
+        Check(IndoorPortrait.Tile(noNeutral) is {} both &&
+              both.Where((b,i)=>i%4==0).Count(v=>v==205)==40,
+            "a cheer retains its eyes when the ordinary jump frame is not cached");
         var invalid=Fixture(2,true,true);
         Check(IndoorPortrait.Tile(invalid)==null && IndoorPortrait.Fit(invalid)==invalid &&
               IndoorPortrait.Tile(neutral)==null,

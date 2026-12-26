@@ -5,6 +5,7 @@ namespace Avatar;
 
 internal sealed record Motion(int Id, string Name, string Official, int Count)
 {
+    public bool IsSelectable => Id != 10;
     public string Code => $"A{Id:00}";
     public string Action(int frame) => $"{Code}.{frame}";
     public double Interval => Count == 1 ? 2.65 : Id < 4 || Id >= 34 ? 0.23 : 0.21;
@@ -69,7 +70,10 @@ internal sealed class Player
 
     public void Select(int id)
     {
-        Current = (id % Motion.All.Length + Motion.All.Length) % Motion.All.Length;
+        int requested = (id % Motion.All.Length + Motion.All.Length) % Motion.All.Length;
+        // Keep the original library numbers. A10 is a skill cast, not a
+        // standalone reaction. Step over it in either gallery direction.
+        Current = Motion.All[requested].IsSelectable ? requested : (Current == 11 ? 9 : 11);
         start = 0;
         elapsed = 0;
     }
